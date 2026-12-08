@@ -27,12 +27,12 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BluetoothView, WifiView } from "../components/SystemMenu";
-import { PANEL_WIDTH, PanelGraph, PanelHeader, PanelLinks, PanelRow, PanelSection, Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
+import { PANEL_WIDTH, PanelGraph, PanelHeader, PanelLinks, PanelMirrorGraph, PanelRow, PanelSection, Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { formatBytesPerSecond, formatGb, formatPercent } from "../lib/format";
 import { errorMessage, ipc } from "../lib/ipc";
 import { patchSettings, usePolled, usePreview, useSettings, useTelemetry } from "../lib/hooks";
-import type { BatteryDetails, KeyboardLayoutEntry, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
+import type { BatteryDetails, KeyboardLayoutEntry, NetworkDetails, WifiNetwork, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
 
 // ---------------------------------------------------------------- quick toggles
 
@@ -195,6 +195,80 @@ export function batteryColor(s: TelemetrySample | undefined): string {
   if (!s || s.batteryPercent === null) return "var(--lb-text)";
   if (s.charging) return "var(--lb-green)";
   return s.batteryPercent <= 15 ? "var(--lb-red)" : "var(--lb-text)";
+}
+
+/** The Network panel: a mirrored up/down graph of the last minute, live and peak rates, the Wi-Fi
+ *  network (name, signal), the adapter's address and link speed, and Windows' own network controls. */
+export function NetworkPanel({ history, open, onBack }: { history: TelemetrySample[]; open: boolean; onBack?: () => void }) {
+  const [details, setDetails] = useState<NetworkDetails | null>(null);
+  const [wifi, setWifi] = useState<WifiNetwork | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void ipc.networkDetails().then((d) => alive && setDetails(d)).catch(() => undefined);
+    void ipc
+      .wifiNetworks(false)
+      .then((list) => alive && setWifi(list.find((n) => n.connected) ?? null))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [open]);
+  const last = history[history.length - 1];
+  const down = history.map((s) => s.netDownBps);
+  const up = history.map((s) => s.netUpBps);
+  const kind = details?.kind ?? last?.networkType ?? "disconnected";
+  const name = (kind === "wifi" ? wifi?.ssid : null) ?? last?.networkAdapter ?? details?.adapter ?? null;
+  const speed = details?.linkMbps != null ? (details.linkMbps >= 1000 ? `${(details.linkMbps / 1000).toFixed(1)} Gbps` : `${Math.round(details.linkMbps)} Mbps`) : null;
+  const open_ = (uri: string) => void ipc.openTarget(uri).catch(() => undefined);
+  const bars = wifi ? Math.max(1, Math.ceil(wifi.signal / 25)) : 0;
+  return (
+    <div data-testid="network-panel">
+      <PanelHeader
+        title="Network"
+        value={
+          kind === "disconnected" ? (
+            <span className="lb-muted font-normal">Offline</span>
+          ) : (
+            <span className="flex items-center gap-1.5 font-normal">
+              {kind === "wifi" && (
+                <span className="flex h-[11px] items-end gap-[2px]" aria-label={`Signal ${wifi?.signal ?? 0}%`} title={`Signal ${wifi?.signal ?? 0}%`}>
+                  {[1, 2, 3, 4].map((b) => (
+                    <span key={b} className="w-[3px] rounded-[1px]" style={{ height: `${b * 25}%`, background: b <= bars ? "var(--lb-text)" : "var(--lb-track)" }} />
+                  ))}
+                </span>
+              )}
+              <span className="max-w-[150px] truncate">{name ?? "Connected"}</span>
+            </span>
+          )
+        }
+        sub={[kind === "wifi" ? "Wi-Fi" : kind === "ethernet" ? "Ethernet" : "No connection", speed].filter(Boolean).join(" · ")}
+        onBack={onBack}
+      />
+      <PanelSection>
+        <PanelMirrorGraph down={down.slice(-60)} up={up.slice(-60)} title="Download above the line, upload below, last minute" />
+        <div className="mt-1 grid grid-cols-2 gap-x-4">
+          <PanelRow label={<span style={{ color: "var(--lb-accent)" }}>↓ Down</span>} value={last ? formatBytesPerSecond(last.netDownBps) : "–"} />
+          <PanelRow label="↑ Up" value={last ? formatBytesPerSecond(last.netUpBps) : "–"} />
+          <PanelRow label="Peak ↓" value={formatBytesPerSecond(Math.max(0, ...down))} />
+          <PanelRow label="Peak ↑" value={formatBytesPerSecond(Math.max(0, ...up))} />
+        </div>
+      </PanelSection>
+      {details && details.kind !== "disconnected" && (
+        <PanelSection title="Connection">
+          {details.ipv4 && <PanelRow label="IP address" value={details.ipv4} />}
+          {details.gateway && <PanelRow label="Router" value={details.gateway} />}
+          {details.adapter && <PanelRow label="Adapter" value={<span className="block max-w-[170px] truncate" title={details.description ?? undefined}>{details.adapter}</span>} />}
+        </PanelSection>
+      )}
+      <PanelLinks
+        links={[
+          { label: "Wi-Fi settings", onClick: () => open_("ms-settings:network-wifi") },
+          { label: "Windows Wi-Fi menu", onClick: () => open_("native-wifi") },
+        ]}
+      />
+    </div>
+  );
 }
 
 /** One wording for the battery state everywhere (panel header, control center): Windows' own. */
@@ -538,6 +612,10 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
     metric === "battery" ? (
       <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={PANEL_WIDTH} testId="battery-flyout">
         <BatteryPanel history={history} open={open} />
+      </Popover>
+    ) : metric === "network" ? (
+      <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={PANEL_WIDTH} testId="network-flyout">
+        <NetworkPanel history={history} open={open} />
       </Popover>
     ) : (
       <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={400} testId="system-monitor-flyout">

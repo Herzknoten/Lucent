@@ -534,6 +534,16 @@ export interface TrayIcon {
 }
 
 /** Keep awake (SetThreadExecutionState held by Lucent). */
+/** The Network panel's details (win32/telemetry.rs `network_details`). */
+export interface NetworkDetails {
+  kind: "wifi" | "ethernet" | "disconnected";
+  adapter: string | null;
+  description: string | null;
+  ipv4: string | null;
+  gateway: string | null;
+  linkMbps: number | null;
+}
+
 /** The Battery panel's details (win32/battery.rs). Unknown values are null. */
 export interface BatteryDetails {
   present: boolean;

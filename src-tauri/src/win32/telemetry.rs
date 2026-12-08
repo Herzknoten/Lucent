@@ -86,6 +86,27 @@ struct Adapter {
     up: bool,
     has_gateway: bool,
     name: String,
+    description: String,
+    ipv4: Option<std::net::Ipv4Addr>,
+    gateway: Option<std::net::Ipv4Addr>,
+    /// Receive link speed in bits per second (0 = unknown).
+    link_bps: u64,
+}
+
+/// An IPv4 address out of a SOCKET_ADDRESS (None for IPv6 or a null pointer).
+fn ipv4_of(sa: *const windows::Win32::Networking::WinSock::SOCKADDR) -> Option<std::net::Ipv4Addr> {
+    use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    if sa.is_null() {
+        return None;
+    }
+    unsafe {
+        if (*sa).sa_family != AF_INET {
+            return None;
+        }
+        let v4 = &*(sa as *const SOCKADDR_IN);
+        // S_addr is stored in network byte order: its in-memory bytes are the dotted quad.
+        Some(std::net::Ipv4Addr::from(v4.sin_addr.S_un.S_addr.to_ne_bytes()))
+    }
 }
 
 fn adapters() -> Vec<Adapter> {
@@ -112,6 +133,28 @@ fn adapters() -> Vec<Adapter> {
                 up: a.OperStatus == IfOperStatusUp,
                 has_gateway: !a.FirstGatewayAddress.is_null(),
                 name: unsafe { a.FriendlyName.to_string() }.unwrap_or_default(),
+                description: unsafe { a.Description.to_string() }.unwrap_or_default(),
+                ipv4: {
+                    let mut u = a.FirstUnicastAddress;
+                    let mut found = None;
+                    while !u.is_null() && found.is_none() {
+                        let ua = unsafe { &*u };
+                        found = ipv4_of(ua.Address.lpSockaddr);
+                        u = ua.Next;
+                    }
+                    found
+                },
+                gateway: {
+                    let mut g = a.FirstGatewayAddress;
+                    let mut found = None;
+                    while !g.is_null() && found.is_none() {
+                        let ga = unsafe { &*g };
+                        found = ipv4_of(ga.Address.lpSockaddr);
+                        g = ga.Next;
+                    }
+                    found
+                },
+                link_bps: if a.ReceiveLinkSpeed == u64::MAX { 0 } else { a.ReceiveLinkSpeed },
             });
             cur = a.Next;
         }
@@ -153,6 +196,37 @@ pub fn network_connection() -> (&'static str, Option<String>) {
     let mut index = 0u32;
     let best = (unsafe { GetBestInterface(dest, &mut index) } == 0).then_some(index);
     classify(best, &adapters())
+}
+
+/// The Network panel's details for the adapter the default route uses (fetched when the panel opens).
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDetails {
+    pub kind: String,
+    pub adapter: Option<String>,
+    pub description: Option<String>,
+    pub ipv4: Option<String>,
+    pub gateway: Option<String>,
+    pub link_mbps: Option<f64>,
+}
+
+pub fn network_details() -> NetworkDetails {
+    let dest = u32::from_ne_bytes([8, 8, 8, 8]);
+    let mut index = 0u32;
+    let best = (unsafe { GetBestInterface(dest, &mut index) } == 0).then_some(index);
+    let list = adapters();
+    let (kind, name) = classify(best, &list);
+    let Some(a) = name.as_ref().and_then(|n| list.iter().find(|a| &a.name == n && a.up)) else {
+        return NetworkDetails { kind: kind.into(), ..Default::default() };
+    };
+    NetworkDetails {
+        kind: kind.into(),
+        adapter: Some(a.name.clone()),
+        description: (!a.description.is_empty()).then(|| a.description.clone()),
+        ipv4: a.ipv4.map(|ip| ip.to_string()),
+        gateway: a.gateway.map(|ip| ip.to_string()),
+        link_mbps: (a.link_bps > 0).then(|| a.link_bps as f64 / 1e6),
+    }
 }
 
 fn ft_to_u64(ft: FILETIME) -> u64 {
@@ -894,8 +968,18 @@ mod monitor_tests {
 mod network_tests {
     use super::*;
 
+    #[test]
+    fn ipv4_comes_out_in_dotted_order() {
+        use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, IN_ADDR, IN_ADDR_0, SOCKADDR, SOCKADDR_IN};
+        let v4 = SOCKADDR_IN { sin_family: AF_INET, sin_addr: IN_ADDR { S_un: IN_ADDR_0 { S_addr: u32::from_ne_bytes([192, 168, 1, 20]) } }, ..Default::default() };
+        assert_eq!(ipv4_of(&v4 as *const SOCKADDR_IN as *const SOCKADDR), Some(std::net::Ipv4Addr::new(192, 168, 1, 20)));
+        let v6 = SOCKADDR_IN { sin_family: AF_INET6, ..Default::default() };
+        assert_eq!(ipv4_of(&v6 as *const SOCKADDR_IN as *const SOCKADDR), None);
+        assert_eq!(ipv4_of(std::ptr::null()), None);
+    }
+
     fn adapter(index: u32, if_type: u32, up: bool, has_gateway: bool, name: &str) -> Adapter {
-        Adapter { index, if_type, up, has_gateway, name: name.into() }
+        Adapter { index, if_type, up, has_gateway, name: name.into(), description: String::new(), ipv4: None, gateway: None, link_bps: 0 }
     }
 
     #[test]

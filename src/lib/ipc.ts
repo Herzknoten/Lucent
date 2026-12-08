@@ -19,7 +19,7 @@ import type {
   TopProcesses,
   PathHit,
   TrayAction,
-  BatteryDetails, KeepAwakeState,
+  BatteryDetails, KeepAwakeState, NetworkDetails,
   TrayIcon,
   TrayOutcome,
   AudioState,
@@ -147,6 +147,7 @@ export const ipc = {
   trayIconMenu: (id: string) => invoke<void>("tray_icon_menu", { id }),
   keepAwakeState: () => invoke<KeepAwakeState>("keep_awake_state"),
   batteryDetails: () => invoke<BatteryDetails>("battery_details"),
+  networkDetails: () => invoke<NetworkDetails>("network_details"),
   /** `minutes`: 0 = off, null = until turned off. */
   keepAwakeSet: (minutes: number | null, display: boolean) => invoke<KeepAwakeState>("keep_awake_set", { minutes, display }),
 

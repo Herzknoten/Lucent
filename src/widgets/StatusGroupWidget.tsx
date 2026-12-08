@@ -12,7 +12,8 @@ import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
 import { patchSettings, usePreview, useSettings, useTelemetry } from "../lib/hooks";
 import type { BrightnessDisplay, KeepAwakeState, WidgetProps } from "../types/lucent";
-import { BatteryPanel, batteryColor, batteryState, useRadios } from "./SystemWidgets";
+import { BatteryPanel, NetworkPanel, batteryColor, batteryState, useRadios } from "./SystemWidgets";
+import { formatBytesPerSecond } from "../lib/format";
 import { setAudio, useAudio, volumeLevel, VolumeGlyph, VolumeSlider } from "./VolumeWidget";
 
 function batteryGlyph(percent: number | null, charging: boolean): LucideIcon {
@@ -63,7 +64,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const audio = useAudio();
   const ref = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery">("main");
+  const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery" | "network">("main");
   const history = useTelemetry();
   const [awake, setAwake] = useState<KeepAwakeState | null>(null);
   const [brightness, setBrightness] = useState<BrightnessDisplay | null>(null);
@@ -131,6 +132,8 @@ export function StatusGroupWidget({ span }: WidgetProps) {
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={336} testId="control-center">
         {page === "wifi" ? (
           <WifiView radioOn={state("wifi")} openPage={openPage} radio={radio("wifi")} onBack={() => setPage("main")} />
+        ) : page === "network" ? (
+          <NetworkPanel history={history} open={open && page === "network"} onBack={() => setPage("main")} />
         ) : page === "battery" ? (
           <BatteryPanel history={history} open={open && page === "battery"} onBack={() => setPage("main")} />
         ) : page === "bluetooth" ? (
@@ -187,6 +190,19 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                 <span className="w-9 shrink-0 text-end text-[11.5px] font-semibold tabular-nums">{brightness.percent}%</span>
               </div>
             )}
+            <button
+              data-testid="cc-network"
+              className="lb-icon-btn lb-focus flex h-8 w-full items-center gap-2 px-2 text-[11.5px]"
+              title="Network details"
+              onClick={() => setPage("network")}
+            >
+              <NetIcon size={14} />
+              <span className="min-w-0 flex-1 truncate text-start">{netText}</span>
+              <span className="shrink-0 tabular-nums lb-muted">
+                ↓ {formatBytesPerSecond(history[history.length - 1]?.netDownBps ?? 0)} · ↑ {formatBytesPerSecond(history[history.length - 1]?.netUpBps ?? 0)}
+              </span>
+              <ChevronRight size={12} className="shrink-0 opacity-70" />
+            </button>
             <div className="flex items-center gap-1.5 border-t pt-2" style={{ borderColor: "var(--lb-track)" }}>
               {percent !== null && (
                 <button

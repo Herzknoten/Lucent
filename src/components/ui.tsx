@@ -631,3 +631,28 @@ export function PanelLinks(props: { links: { label: ReactNode; onClick: () => vo
     </div>
   );
 }
+
+/** iStat-style mirrored traffic graph: one series rises above a centre line, the other hangs below it,
+ *  both on one shared scale so their sizes compare. */
+export function PanelMirrorGraph(props: { up: number[]; down: number[]; upColor?: string; downColor?: string; title?: string }) {
+  const w = PANEL_WIDTH - 32;
+  const h = PANEL_GRAPH_HEIGHT + 12;
+  const mid = h / 2;
+  const n = Math.max(props.up.length, props.down.length, 2);
+  const peak = Math.max(1, ...props.up, ...props.down);
+  const path = (values: number[], dir: 1 | -1) => {
+    if (values.length < 2) return "";
+    const step = w / (n - 1);
+    const off = n - values.length;
+    const pts = values.map((v, i) => `${((i + off) * step).toFixed(1)},${(mid - dir * (v / peak) * (mid - 1)).toFixed(1)}`);
+    return `M${((off) * step).toFixed(1)},${mid} L${pts.join(" L")} L${w},${mid} Z`;
+  };
+  return (
+    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={props.title} style={{ display: "block" }}>
+      <title>{props.title}</title>
+      <path d={path(props.down, 1)} fill={props.downColor ?? "var(--lb-accent)"} opacity={0.75} />
+      <path d={path(props.up, -1)} fill={props.upColor ?? "var(--lb-muted)"} opacity={0.6} />
+      <line x1={0} x2={w} y1={mid} y2={mid} stroke="var(--lb-track)" strokeWidth={1} />
+    </svg>
+  );
+}

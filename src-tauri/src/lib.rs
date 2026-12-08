@@ -241,6 +241,7 @@ pub fn run() {
             commands::tray_icon_menu,
             commands::keep_awake_state,
             commands::battery_details,
+            commands::network_details,
             commands::keep_awake_set,
             commands::network_reach,
             commands::complete_path,

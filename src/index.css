@@ -2123,3 +2123,34 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-pill[data-full] .lb-winbtn:hover {
   background: var(--lb-card-hover) !important;
 }
+
+/* Background-apps card (tray overflow): 36 px tiles, 6 px radius, Windows 11 flyout metrics. Icons are
+   a touch calmer at rest (slightly desaturated) and come to full colour under the pointer, so thirty
+   full-colour logos do not shout at once. */
+.lb-tray-tile {
+  border-radius: 6px;
+  transition: background-color 120ms ease;
+}
+.lb-tray-tile:hover,
+.lb-tray-tile:focus-visible {
+  background: var(--lb-card-hover);
+}
+.lb-tray-tile:active {
+  background: var(--lb-card);
+}
+.lb-tray-glyph {
+  image-rendering: auto;
+  filter: saturate(0.7) opacity(0.88);
+  transition: filter 140ms ease, transform 140ms ease;
+}
+.lb-tray-tile:hover .lb-tray-glyph,
+.lb-tray-cell:hover .lb-tray-glyph {
+  filter: none;
+  transform: scale(1.08);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lb-tray-tile:hover .lb-tray-glyph,
+  .lb-tray-cell:hover .lb-tray-glyph {
+    transform: none;
+  }
+}

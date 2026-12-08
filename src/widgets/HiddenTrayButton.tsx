@@ -16,7 +16,7 @@
 import { AppWindow, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, Pin, PinOff, Power, Settings, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { Popover, placeBeside } from "../components/ui";
+import { PanelHeader, Popover, placeBeside } from "../components/ui";
 import { UsbDriveRows, useUsbDrives } from "./UsbEjectWidget";
 import { getHub, useHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
@@ -33,24 +33,16 @@ const SAMPLE: TrayIcon[] = [
 ];
 
 /** Card geometry: 5 columns of 24px icons, 8px gaps, 10px padding (about half the first 30 / 22 / 22 card). */
-const COLUMNS = 5;
-const ICON = 24;
-const GAP = 8;
-const PAD = 10;
-const CARD_WIDTH = COLUMNS * ICON + (COLUMNS - 1) * GAP + 2 * PAD + 2;
+// Windows 11's overflow flyout metrics: 16 px glyphs in 36 px hover tiles.
+const COLUMNS = 7;
+const ICON = 16;
+const TILE = 36;
+const GAP = 2;
+const PAD = 12;
+const CARD_WIDTH = COLUMNS * TILE + (COLUMNS - 1) * GAP + 2 * PAD + 2;
 /** While the card is open the list is refreshed this often. */
 const REFRESH_MS = 3000;
 
-const CARD_SURFACE: CSSProperties = {
-  borderRadius: "var(--lb-menu-radius)",
-  // The theme's popover finish (clear glossy sheen on the liquid-glass themes).
-  background: "var(--lb-menu)",
-  backdropFilter: "blur(30px) saturate(160%)",
-  WebkitBackdropFilter: "blur(30px) saturate(160%)",
-  border: "var(--lb-border)",
-  boxShadow: "0 18px 50px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgb(255 255 255 / 0.14)",
-  padding: PAD,
-};
 
 /** While icons are pinned on the bar (card closed) the list is refreshed this often, so a pinned app
  * appears when it starts and disappears when it quits. */
@@ -87,7 +79,7 @@ interface DragState {
 
 function TrayGlyph({ icon, size }: { icon: TrayIcon; size: number }) {
   return icon.iconPng ? (
-    <img src={icon.iconPng} alt="" draggable={false} style={{ width: size, height: size }} />
+    <img src={icon.iconPng} alt="" draggable={false} className="lb-tray-glyph" style={{ width: size, height: size }} />
   ) : (
     <AppWindow size={size - 2} color="rgba(255, 255, 255, 0.72)" />
   );
@@ -448,7 +440,7 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
               data-testid="tray-pinned-icon"
               data-tray-key={trayKey(icon)}
               className="lb-tray-cell lb-focus flex items-center justify-center border-none bg-transparent p-0"
-              style={{ width: "calc(var(--lb-icon) + 4px)", height: "calc(var(--lb-icon) + 4px)", opacity: dragging === trayKey(icon) ? 0.35 : 1, touchAction: "none" }}
+              style={{ width: 28, height: 28, opacity: dragging === trayKey(icon) ? 0.35 : 1, touchAction: "none" }}
               aria-label={icon.name}
               onPointerEnter={(e) => showTip(e, icon)}
               onPointerLeave={() => setTip(null)}
@@ -465,28 +457,29 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
                 contextMenu(icon, e.currentTarget.getBoundingClientRect(), e.shiftKey);
               }}
             >
-              <TrayGlyph icon={icon} size={18} />
+              <TrayGlyph icon={icon} size={16} />
             </button>
           ))}
           {pinnedIcons.length === 0 && <span className="lb-muted px-1 text-[11px]">Drop here</span>}
         </div>
       )}
-      <Popover anchor={anchor} open={open} onClose={closeCardUnlessQuitting} width={CARD_WIDTH} surface={CARD_SURFACE} testId="tray-card">
+      <Popover anchor={anchor} open={open} onClose={closeCardUnlessQuitting} width={CARD_WIDTH} testId="tray-card">
         <div data-testid="tray-panel" className="relative">
+          <PanelHeader title={<span title="Right-click: the app's menu · Shift+right-click: Lucent's options">Background apps</span>} value={<span className="lb-muted text-[12px] font-normal">{cardIcons.length}</span>} />
           {cardIcons.length > 0 ? (
             <div
               ref={gridRef}
               data-testid="tray-grid"
-              className="grid justify-items-center"
-              style={{ gridTemplateColumns: `repeat(${COLUMNS}, 1fr)`, gap: GAP }}
+              className="lb-tray-grid grid justify-items-center border-t pt-1.5"
+              style={{ gridTemplateColumns: `repeat(${COLUMNS}, ${TILE}px)`, gap: GAP, borderColor: "var(--lb-track)" }}
             >
               {cardIcons.map((icon) => (
                 <button
                   key={icon.id}
                   data-testid="tray-icon"
                   data-self={icon.isSelf ? "" : undefined}
-                  className="lb-tray-cell lb-focus flex items-center justify-center border-none bg-transparent p-0"
-                  style={{ width: ICON, height: ICON, opacity: dragging === trayKey(icon) ? 0.35 : 1, touchAction: "none" }}
+                  className="lb-tray-tile lb-focus flex items-center justify-center border-none bg-transparent p-0"
+                  style={{ width: TILE, height: TILE, opacity: dragging === trayKey(icon) ? 0.35 : 1, touchAction: "none" }}
                   aria-label={icon.name}
                   onPointerEnter={(e) => showTip(e, icon)}
                   onPointerLeave={() => setTip(null)}
@@ -508,13 +501,13 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
               ))}
             </div>
           ) : (
-            <div className="py-1 text-center" style={{ fontSize: "var(--lb-small)", color: "rgba(255, 255, 255, 0.6)" }}>
+            <div className="border-t py-3 text-center text-[12px] lb-muted" style={{ borderColor: "var(--lb-track)" }}>
               {!loaded ? t("tray.loading") : list.length > 0 ? "All icons are on the bar" : t("tray.none")}
             </div>
           )}
           {list.length > 0 && (
-            <div className="mt-2 text-center text-[10.5px]" style={{ color: "rgba(255, 255, 255, 0.45)" }}>
-              Drag onto the bar to pin · Shift+right-click for options
+            <div className="mt-1.5 border-t px-1 pt-1.5 text-[11px] lb-faint" style={{ borderColor: "var(--lb-track)" }}>
+              Drag an icon onto the bar to pin it
             </div>
           )}
           {tip &&
@@ -526,8 +519,8 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
             )}
         </div>
         {usb.drives && usb.drives.length > 0 && (
-          <div data-testid="tray-usb" className="mt-3">
-            <div className="mb-1.5 text-[11px] font-semibold" style={{ color: "rgba(255, 255, 255, 0.6)" }}>{t("widget.usb.name")}</div>
+          <div data-testid="tray-usb" className="mt-1.5 border-t px-1 pt-1.5" style={{ borderColor: "var(--lb-track)" }}>
+            <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-wide lb-faint">{t("widget.usb.name")}</div>
             {usb.error && <div className="mb-1.5 text-[11.5px]" style={{ color: "var(--lb-red)" }}>{usb.error}</div>}
             <UsbDriveRows drives={usb.drives} busy={usb.busy} onEject={usb.eject} />
           </div>
