@@ -77,10 +77,11 @@ impl WinKey {
                 (false, true) => (WinKey::default(), Verdict::Pass),
             };
         }
-        // Win+digit while Win is held back: the dock's Nth app; its key-up is ours too.
-        if self.down != 0 && !self.chord {
+        // Win+digit while Win is held back: the dock's Nth app. Digit releases and repeats are not decided here: the
+        // hook remembers which digit presses it swallowed (`OWNED_DIGITS`) and treats each key's events alike.
+        if pressed && self.down != 0 && !self.chord {
             if let Some(n) = digit(vk) {
-                return if pressed { (WinKey { digits: true, ..self }, Verdict::Digit(n)) } else { (self, Verdict::Swallow) };
+                return (WinKey { digits: true, ..self }, Verdict::Digit(n));
             }
         }
         // Any other key (or the other Win key) pressed while Win is held back: a shortcut.
@@ -268,6 +269,22 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let pressed = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let is_win = info.vkCode == VK_LWIN || info.vkCode == VK_RWIN;
+        // A digit whose press the hook took (Win+N): its repeats and its release are ours too, whatever Win does
+        // meanwhile; a digit pressed before Win keeps going to the app that got its press.
+        if info.flags.0 & LLKHF_INJECTED.0 == 0 {
+            if let Some(n) = digit(info.vkCode) {
+                let bit = 1u16 << n;
+                if OWNED_DIGITS.load(Ordering::SeqCst) & bit != 0 {
+                    if !pressed {
+                        OWNED_DIGITS.fetch_and(!bit, Ordering::SeqCst);
+                    }
+                    return LRESULT(1);
+                }
+                if !pressed {
+                    return unsafe { CallNextHookEx(None, code, wp, lp) };
+                }
+            }
+        }
         let state = WinKey { down: WIN_DOWN.load(Ordering::SeqCst), chord: WIN_CHORD.load(Ordering::SeqCst), digits: WIN_DIGITS.load(Ordering::SeqCst) };
         // Only a fresh Win press asks whether the hook may take over (the checks open a process handle).
         let fresh = info.flags.0 & LLKHF_INJECTED.0 == 0 && is_win && pressed && state.down == 0;
@@ -284,9 +301,6 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
                 let _ = writeln!(f, "{:?} helper vk {:#x} down {pressed} fresh {fresh} take_over {take_over} fg {fg:#x} -> {verdict:?}", std::time::SystemTime::now(), info.vkCode);
             }
         }
-        if !pressed && digit(info.vkCode).is_some() {
-            LAST_DIGIT_DOWN.store(false, Ordering::SeqCst);
-        }
         match verdict {
             Verdict::Pass => {}
             Verdict::Swallow => return LRESULT(1),
@@ -300,12 +314,16 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
                 return LRESULT(1);
             }
             Verdict::Digit(n) => {
-                // Auto-repeat of a held digit: one launch per press.
-                if !LAST_DIGIT_DOWN.swap(true, Ordering::SeqCst) {
+                // Shift / Ctrl / Alt held (Shift+Win+1 = new instance…): Windows' shortcut, replayed as such.
+                if modifier_held() {
+                    WIN_CHORD.store(true, Ordering::SeqCst);
+                    send(&[(state.down as u16, 0, false, true)]);
+                } else {
+                    OWNED_DIGITS.fetch_or(1 << n, Ordering::SeqCst);
                     let tid = TARGET_THREAD.load(Ordering::SeqCst);
                     let _ = unsafe { PostThreadMessageW(tid, WM_DIGIT, WPARAM(n as usize), LPARAM(0)) };
+                    return LRESULT(1);
                 }
-                return LRESULT(1);
             }
         }
     }
@@ -445,8 +463,14 @@ fn open_search() {
     }
 }
 
-/// Helper: a digit is held (its auto-repeat must not launch the app again).
-static LAST_DIGIT_DOWN: AtomicBool = AtomicBool::new(false);
+/// Helper: digits (bit n = vk '0' + n) whose press the hook swallowed for Win+N, until their release.
+static OWNED_DIGITS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// Shift, Ctrl or Alt physically held: a Win+digit chord with one of them belongs to Windows.
+fn modifier_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL as CTRL, VK_MENU, VK_SHIFT};
+    [VK_SHIFT, CTRL, VK_MENU].iter().any(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0)
+}
 
 /// Off the hook thread, after Win+digit: the dock process sends the last input (so Windows lets it bring the
 /// app's window forward), then the dock page opens or focuses its Nth app (`winkey:digit`).
@@ -517,8 +541,9 @@ mod tests {
         const ONE: u32 = 0x31;
         const ZERO: u32 = 0x30;
         const E: u32 = 0x45;
-        // Win+1, release: digit swallowed, the Win release swallowed too (no menu toggle, no Start).
-        assert_eq!(run(&[(VK_LWIN, true), (ONE, true), (ONE, false), (VK_LWIN, false)]), [Swallow, Digit(1), Swallow, Swallow]);
+        // Win+1, release: the Win release is swallowed too (no menu toggle, no Start). Digit releases pass the state
+        // machine: the hook swallows the ones whose press it took (`OWNED_DIGITS`).
+        assert_eq!(run(&[(VK_LWIN, true), (ONE, true), (ONE, false), (VK_LWIN, false)]), [Swallow, Digit(1), Pass, Swallow]);
         // Win held: 1 then 0 (the 10th app); release order does not matter.
         assert_eq!(run(&[(VK_LWIN, true), (ONE, true), (ZERO, true), (VK_LWIN, false), (ONE, false)]), [Swallow, Digit(1), Digit(0), Swallow, Pass]);
         // A shortcut after a digit still reaches Windows with its Win press.

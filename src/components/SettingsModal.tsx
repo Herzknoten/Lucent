@@ -398,8 +398,8 @@ function ScreenPicker({ s }: { s: Settings }) {
         })),
       );
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- labels follow the language only
-  }, [lang]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- labels follow the language (and its lazy chunk arriving: `t`)
+  }, [lang, t]);
   if (screens.length < 2) return null;
   const value = s.monitorPinned ? (s.monitor ?? screens[0].name) : "";
   return (

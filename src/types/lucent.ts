@@ -841,7 +841,6 @@ export interface NtfyMessage {
   id: string;
   /** Unix seconds. */
   time: number;
-  topic: string | null;
   title: string | null;
   message: string;
   priority: number;

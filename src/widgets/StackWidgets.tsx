@@ -168,21 +168,30 @@ export function TodoistWidget({ span }: WidgetProps) {
   );
   if (!view.data) return <ProviderState span={span} providerId="todoist" glyph={glyph} name="Todoist" status={view.status} error={view.error} tab="integrations" />;
 
+  // `done` holds completions in flight only: once the refreshed list arrives the task is gone from it.
   const tasks = view.data.tasks.filter((t) => !done.has(t.id));
-  const remaining = Math.max(0, view.data.total - done.size);
+  const remaining = Math.max(0, view.data.total - (view.data.tasks.length - tasks.length));
   const overdue = tasks.filter((t) => t.overdue).length;
   const next = tasks[0];
   const complete = (task: TodoistTask) => {
     setDone((d) => new Set(d).add(task.id));
     setError(null);
-    ipc.todoistClose(task.id).catch((e) => {
+    const settle = () =>
       setDone((d) => {
         const n = new Set(d);
         n.delete(task.id);
         return n;
       });
-      setError(errorMessage(e));
-    });
+    ipc
+      .todoistClose(task.id)
+      .then((result) => {
+        // Simulation keeps sample tasks: leave the ticked one hidden there; live data dropped it already.
+        if (result?.status !== "simulated") settle();
+      })
+      .catch((e) => {
+        settle();
+        setError(errorMessage(e));
+      });
   };
 
   return (

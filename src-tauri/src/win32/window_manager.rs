@@ -378,7 +378,7 @@ pub fn modal_url(label: &str, tab: Option<&str>) -> String {
 
 /// WebView2 refuses to create a webview whose browser arguments differ from the ones its
 /// user-data folder was first opened with, so runtime-created windows reuse the dock's verbatim.
-fn shared_browser_args(app: &AppHandle) -> Option<String> {
+pub fn shared_browser_args(app: &AppHandle) -> Option<String> {
     app.config().app.windows.iter().find_map(|w| w.additional_browser_args.clone())
 }
 

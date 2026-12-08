@@ -174,11 +174,19 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState { db, settings: RwLock::new(settings) })
         // Image-frame widget files (read-only, our own file names only).
-        .register_asynchronous_uri_scheme_protocol("wgmedia", |_ctx, request, responder| {
+        .register_asynchronous_uri_scheme_protocol("wgmedia", |ctx, request, responder| {
+            // The web panel shows remote pages: none of Lucent's own resources are served to it.
+            if ctx.webview_label() == web_panel::LABEL {
+                return responder.respond(web_panel::forbidden());
+            }
             let path = request.uri().path().to_string();
             std::thread::spawn(move || responder.respond(storage::media::response(&path)));
         })
-        .register_asynchronous_uri_scheme_protocol("glass", |_ctx, request, responder| {
+        .register_asynchronous_uri_scheme_protocol("glass", |ctx, request, responder| {
+            // Desktop captures never reach the remote pages of the web panel.
+            if ctx.webview_label() == web_panel::LABEL {
+                return responder.respond(web_panel::forbidden());
+            }
             let query = request.uri().query().unwrap_or("");
             let panel = query.split('&').any(|p| p == "panel=1");
             let dock = query.split('&').find_map(|p| p.strip_prefix("dock="));
@@ -328,7 +336,11 @@ pub fn run() {
                 // Picker / settings are created on demand and simply close (their webview is
                 // destroyed with them). Closing the dock or toast overlay (Alt+F4, `taskkill`)
                 // quits, restoring the taskbar first.
-                if window_manager::modal_spec(window.label(), Lang::Fr).is_none() {
+                if window.label() == web_panel::LABEL {
+                    // Alt+F4 on the web panel closes the panel, not Lucent.
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else if window_manager::modal_spec(window.label(), Lang::Fr).is_none() {
                     api.prevent_close();
                     restore_and_quit(window.app_handle(), &format!("close requested on the {} window (Alt+F4 / WM_CLOSE / taskkill)", window.label()));
                 }

@@ -792,6 +792,10 @@ pub fn account_login(app: AppHandle, provider: String) -> Result<(), String> {
 /// Tasks widget: complete a Todoist task, then refresh the list.
 #[tauri::command]
 pub async fn todoist_close(app: AppHandle, id: String) -> Result<ProviderResult, String> {
+    // Simulation: sample tasks are never sent to Todoist (the tile hides the ticked one itself).
+    if app.state::<AppState>().settings.read().simulation {
+        return Ok(api_poller::refresh(&app, "todoist").await);
+    }
     let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
     crate::providers::stack::todoist_close(&token, &id).await?;
     Ok(api_poller::refresh(&app, "todoist").await)

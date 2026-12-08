@@ -29,10 +29,28 @@ pub struct StackFeed {
     pub url: String,
 }
 
-/// https:// anywhere, plain http only to this machine.
+/// https:// to any host, plain http only to this machine. Parsed, not prefix-matched:
+/// `http://localhost.example` is a remote host.
 pub fn url_allowed(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://localhost") || url.starts_with("http://127.0.0.1")
+    let Ok(u) = reqwest::Url::parse(url.trim()) else { return false };
+    match u.scheme() {
+        "https" => u.host_str().is_some_and(|h| !h.is_empty()),
+        "http" => matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        _ => false,
+    }
 }
+
+/// Requests that carry user secrets (feed headers, ntfy topic and token) never follow redirects:
+/// reqwest strips only standard auth headers on a cross-origin hop, not custom ones such as
+/// Cloudflare Access service tokens. A redirect shows as an HTTP 3xx error instead.
+static NO_REDIRECT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::Lazy::new(|| {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("Lucent/", env!("CARGO_PKG_VERSION"), " (Windows)"))
+        .build()
+        .expect("build HTTP client")
+});
 
 fn s(v: &Value, key: &str) -> Option<String> {
     match v.get(key)? {
@@ -95,10 +113,24 @@ pub fn parse_todoist(v: &Value, today: &str) -> Value {
     json!({ "total": total, "overdue": overdue, "tasks": tasks })
 }
 
+/// Pages of 200 followed through `next_cursor` (at most 5: 1,000 tasks), so counts cover the whole filter.
 pub async fn fetch_todoist(token: &str, filter: &str, today: &str) -> R<Value> {
     let query = if filter.trim().is_empty() { "today | overdue" } else { filter.trim() };
-    let v = send_json(CLIENT.get("https://api.todoist.com/api/v1/tasks/filter").bearer_auth(token).query(&[("query", query), ("limit", "100")])).await?;
-    Ok(parse_todoist(&v, today))
+    let mut all: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..5 {
+        let mut params = vec![("query", query.to_string()), ("limit", "200".to_string())];
+        if let Some(c) = &cursor {
+            params.push(("cursor", c.clone()));
+        }
+        let v = send_json(CLIENT.get("https://api.todoist.com/api/v1/tasks/filter").bearer_auth(token).query(&params)).await?;
+        all.extend(v.get("results").and_then(Value::as_array).cloned().unwrap_or_default());
+        cursor = v.get("next_cursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(String::from);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(parse_todoist(&json!({ "results": all }), today))
 }
 
 pub async fn todoist_close(token: &str, id: &str) -> R<()> {
@@ -183,8 +215,13 @@ pub async fn fetch_github_prs(token: &str) -> R<Value> {
 // ---------------------------------------------------------------------------------------------
 
 /// ntfy's poll endpoint answers newline-delimited JSON; keep `message` events, newest first.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_ntfy(ndjson: &str) -> Value {
-    let mut messages: Vec<Value> = ndjson
+    json!({ "messages": merge_ntfy(Vec::new(), parse_ntfy_lines(ndjson), i64::MAX) })
+}
+
+fn parse_ntfy_lines(ndjson: &str) -> Vec<Value> {
+    ndjson
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|m| m.get("event").and_then(Value::as_str) == Some("message"))
@@ -192,7 +229,6 @@ pub fn parse_ntfy(ndjson: &str) -> Value {
             json!({
                 "id": s(&m, "id").unwrap_or_default(),
                 "time": m.get("time").and_then(Value::as_i64).unwrap_or(0),
-                "topic": s(&m, "topic"),
                 "title": s(&m, "title"),
                 "message": s(&m, "message").unwrap_or_default(),
                 "priority": m.get("priority").and_then(Value::as_u64).unwrap_or(3),
@@ -200,13 +236,34 @@ pub fn parse_ntfy(ndjson: &str) -> Value {
                 "url": safe_url(s(&m, "click")),
             })
         })
-        .collect();
-    messages.sort_by_key(|m| std::cmp::Reverse(m["time"].as_i64().unwrap_or(0)));
-    messages.truncate(MAX_ITEMS);
-    json!({ "messages": messages })
+        .collect()
 }
 
+/// New messages over the kept ones: deduplicated by id, newer than `cutoff` (unix s), newest first, bounded.
+pub fn merge_ntfy(kept: Vec<Value>, fresh: Vec<Value>, cutoff: i64) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut all: Vec<Value> = fresh
+        .into_iter()
+        .chain(kept)
+        .filter(|m| cutoff == i64::MAX || m["time"].as_i64().unwrap_or(0) > cutoff)
+        .filter(|m| seen.insert(m["id"].as_str().unwrap_or_default().to_string()))
+        .collect();
+    all.sort_by_key(|m| std::cmp::Reverse(m["time"].as_i64().unwrap_or(0)));
+    all.truncate(MAX_ITEMS);
+    all
+}
+
+/// Last poll per subscription: the next one asks only for what is newer (ntfy `since=<unix time>`)
+/// instead of re-downloading 24 hours every minute.
+struct NtfyCache {
+    key: String,
+    messages: Vec<Value>,
+    newest: i64,
+}
+static NTFY: once_cell::sync::Lazy<parking_lot::Mutex<Option<NtfyCache>>> = once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(None));
+
 /// `topics` is one or more topic names separated by commas (ntfy subscribes to all in one call).
+/// The topic names are secrets: they appear neither in the payload nor in error messages.
 pub async fn fetch_ntfy(server: &str, topics: &str, token: Option<&str>, since: &str) -> R<Value> {
     let server = server.trim().trim_end_matches('/');
     let server = if server.is_empty() { "https://ntfy.sh" } else { server };
@@ -217,17 +274,26 @@ pub async fn fetch_ntfy(server: &str, topics: &str, token: Option<&str>, since: 
     if topics.iter().any(|t| !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
         return Err("ntfy topics may only use letters, digits, - and _".into());
     }
-    let mut req = CLIENT.get(format!("{server}/{}/json", topics.join(","))).query(&[("poll", "1"), ("since", since)]);
+    let key = format!("{server}|{}", topics.join(","));
+    let now = chrono::Utc::now().timestamp();
+    let (kept, since) = match NTFY.lock().as_ref() {
+        Some(c) if c.key == key && c.newest > 0 => (c.messages.clone(), c.newest.to_string()),
+        _ => (Vec::new(), since.to_string()),
+    };
+    let mut req = NO_REDIRECT.get(format!("{server}/{}/json", topics.join(","))).query(&[("poll", "1"), ("since", since.as_str())]);
     if let Some(token) = token {
         req = req.bearer_auth(token);
     }
-    let resp = req.send().await.map_err(|e| format!("network error: {e}"))?;
+    let resp = req.send().await.map_err(|e| format!("network error: {}", e.without_url()))?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
         return Err(format!("HTTP {}", status.as_u16()));
     }
-    Ok(parse_ntfy(&text))
+    let messages = merge_ntfy(kept, parse_ntfy_lines(&text), now - 24 * 3600);
+    let newest = messages.iter().filter_map(|m| m["time"].as_i64()).max().unwrap_or(0);
+    *NTFY.lock() = Some(NtfyCache { key, messages: messages.clone(), newest });
+    Ok(json!({ "messages": messages }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -272,7 +338,7 @@ pub async fn fetch_feed(feed: &StackFeed, headers: Option<&HashMap<String, Strin
     if !url_allowed(url) {
         return Err("feed URL must be https:// (or localhost)".into());
     }
-    let mut req = CLIENT.get(url).header("Accept", "application/json");
+    let mut req = NO_REDIRECT.get(url).header("Accept", "application/json");
     for (name, value) in headers.into_iter().flatten() {
         req = req.header(name.as_str(), value.as_str());
     }
@@ -310,8 +376,8 @@ pub fn simulate(id: &str) -> Option<Value> {
             { "number": 401, "title": "Lazy-load locales", "url": "https://github.com", "repo": "you/web", "draft": true, "review": null, "ci": "running" },
         ]}),
         "ntfy" => json!({ "messages": [
-            { "id": "a", "time": now - 600, "topic": "alerts", "title": "Disk 85% on build box", "message": "/ is at 85%", "priority": 4, "tags": ["warning"], "url": null },
-            { "id": "b", "time": now - 7200, "topic": "alerts", "title": "Backup finished", "message": "Nightly backup OK", "priority": 2, "tags": [], "url": null },
+            { "id": "a", "time": now - 600, "title": "Disk 85% on build box", "message": "/ is at 85%", "priority": 4, "tags": ["warning"], "url": null },
+            { "id": "b", "time": now - 7200, "title": "Backup finished", "message": "Nightly backup OK", "priority": 2, "tags": [], "url": null },
         ]}),
         "stack_feeds" => json!({ "feeds": [{ "id": "sample", "name": "Backlog", "error": null, "data": parse_feed(&json!({
             "title": "Backlog", "value": 7, "unit": "open", "status": "warn", "detail": "2 due today",
@@ -380,6 +446,16 @@ mod tests {
     }
 
     #[test]
+    fn ntfy_merge_dedupes_drops_old_and_never_leaks_topics() {
+        let m = |id: &str, t: i64| json!({ "id": id, "time": t });
+        let out = merge_ntfy(vec![m("a", 100), m("b", 50)], vec![m("a", 100), m("c", 200)], 60);
+        let ids: Vec<&str> = out.iter().map(|x| x["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["c", "a"]);
+        let parsed = parse_ntfy(r#"{"id":"1","event":"message","time":1,"topic":"secret-topic","message":"m"}"#);
+        assert!(!parsed.to_string().contains("secret-topic"));
+    }
+
+    #[test]
     fn feed_is_lenient_and_safe() {
         let out = parse_feed(&json!({ "value": 12, "status": "WARNING", "url": "file:///c:/x", "items": [
             { "label": "via label", "status": "failure" }, { "detail": "no title" }
@@ -406,6 +482,10 @@ mod tests {
         assert!(url_allowed("https://a.b"));
         assert!(url_allowed("http://localhost:8080/x"));
         assert!(!url_allowed("http://evil.example"));
+        assert!(!url_allowed("http://localhost.example/x"));
+        assert!(!url_allowed("http://127.0.0.1.nip.io/"));
+        assert!(url_allowed("http://127.0.0.1:9000/feed"));
+        assert!(!url_allowed("https://"));
         assert!(!url_allowed("file:///c:/"));
     }
 }

@@ -118,8 +118,8 @@ export const SAMPLE_PROVIDER_DATA: Partial<Record<ProviderId, unknown>> = {
   } satisfies GithubPrsData,
   ntfy: {
     messages: [
-      { id: "a", time: Math.floor(Date.now() / 1000) - 600, topic: "alerts", title: "Disk 85% on build box", message: "/ is at 85%", priority: 4, tags: [], url: null },
-      { id: "b", time: Math.floor(Date.now() / 1000) - 7200, topic: "alerts", title: "Backup finished", message: "Nightly backup OK", priority: 2, tags: [], url: null },
+      { id: "a", time: Math.floor(Date.now() / 1000) - 600, title: "Disk 85% on build box", message: "/ is at 85%", priority: 4, tags: [], url: null },
+      { id: "b", time: Math.floor(Date.now() / 1000) - 7200, title: "Backup finished", message: "Nightly backup OK", priority: 2, tags: [], url: null },
     ],
   } satisfies NtfyData,
   stack_feeds: {
