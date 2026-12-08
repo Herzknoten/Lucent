@@ -716,7 +716,7 @@ pub fn tray_host(class: &str) -> Option<TrayHost> {
         Some(TrayHost::Wpf)
     } else if class == "QTrayIconMessageWindowClass" {
         Some(TrayHost::Qt)
-    } else if class == "Electron_NotifyIconHostWindow" {
+    } else if class == "Electron_NotifyIconHostWindow" || class == "Chrome_StatusTrayWindow" {
         Some(TrayHost::Electron)
     } else {
         None
@@ -748,8 +748,10 @@ pub fn tray_menu_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, is
         TrayHost::Wpf => vec![(WM_USER, 0, down), (WM_USER, 0, up)],
         // Version 4 reports a right click as WM_CONTEXTMENU, anchor in wParam.
         TrayHost::Qt => vec![(WM_APP + 101, ((y as u16 as usize) << 16) | x as u16 as usize, WM_CONTEXTMENU as isize)],
-        // Chromium's host treats the right button down as the context click.
-        TrayHost::Electron => vec![(WM_APP + 1, 3, down)],
+        // Chromium's host (Electron, and Chromium browsers such as Vivaldi) treats the right button down as the context
+        // click, for the icon whose id is in wParam. Ids are 2 + a counter, so an app that made more than one icon, or
+        // rebuilt it, is not at 3: post to ids 1..=8, the host ignores ids it does not have.
+        TrayHost::Electron => (1..=8).map(|id| (WM_APP + 1, id, down)).collect(),
     }
 }
 
@@ -864,6 +866,22 @@ pub fn open_menu(id: &str) -> Result<Vec<isize>, String> {
         return Err("this app is no longer running".into());
     }
     let shown = post_tray_click(&target.pids, true);
+    if shown.is_none() {
+        // No known tray host answered: record the app's hidden window classes (names only) so a host can be added.
+        let mut classes: Vec<String> = windows_of(&target.pids)
+            .iter()
+            .filter(|w| !w.visible)
+            .map(|w| {
+                let mut buf = [0u16; 128];
+                let len = unsafe { GetClassNameW(w.hwnd, &mut buf) }.max(0) as usize;
+                from_wide(&buf[..len])
+            })
+            .collect();
+        classes.sort();
+        classes.dedup();
+        classes.truncate(24);
+        crate::win32::exit_log(&format!("tray menu: {} hidden classes: {}", target.exe, classes.join(", ")));
+    }
     if let Some(windows) = &shown {
         raise_menus(windows);
     }
@@ -1032,6 +1050,14 @@ mod tests {
         // Version 4: NIN_SELECT with icon id 0 in the high word, the cursor in wParam (negative x on a left screen).
         assert_eq!(tray_click_messages(TrayHost::Qt, -5, 20), vec![(0x8065, (20 << 16) | 0xFFFB, 0x400)]);
         assert_eq!(tray_click_messages(TrayHost::Electron, 10, 20), vec![(0x8001, 3, 0x201)]);
+        // Chromium browsers (Vivaldi, Chrome, Edge) host their tray icon in the same StatusTray code as Electron.
+        assert_eq!(tray_host("Chrome_StatusTrayWindow"), Some(TrayHost::Electron));
+        // The right click goes to every plausible icon id: only the icon that exists reacts, so an app that
+        // numbered its icon differently (Vivaldi) still opens its menu.
+        let menu = tray_menu_messages(TrayHost::Electron, 0, 0);
+        assert_eq!(menu.len(), 8);
+        assert!(menu.iter().all(|&(m, _, l)| m == WM_APP + 1 && l == WM_RBUTTONDOWN as isize));
+        assert_eq!(menu.iter().map(|&(_, w, _)| w).collect::<Vec<_>>(), (1..=8).collect::<Vec<usize>>());
     }
 
     #[test]
