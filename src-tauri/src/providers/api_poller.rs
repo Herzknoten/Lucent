@@ -144,30 +144,68 @@ fn epoch_to_iso(secs: f64) -> Option<String> {
 /// from the response, not hard-coded. A limit that comes back null (a model turned off for the
 /// plan, like Opus) is not shown.
 fn parse_claude_usage(v: &Value) -> Value {
-    let mut keys: Vec<&str> = v
+    // (rank, name, tier): the bar tile shows the first two rows, so the session comes first, then a
+    // model's own weekly limit (Fable: the one that runs out), then the overall weekly limit.
+    let mut rows: Vec<(u8, String, Value)> = v
         .as_object()
-        .map(|o| o.iter().filter(|(_, t)| t.get("utilization").and_then(num).is_some() && t.get("resets_at").is_some()).map(|(k, _)| k.as_str()).collect())
-        .unwrap_or_default();
-    let rank = |k: &str| match k {
-        // The bar tile shows two rows: the session, then the Fable limit (the one that runs out).
-        "five_hour" => 0,
-        FABLE_KEY => 1,
-        "seven_day" => 2,
-        k if k.starts_with("five_hour") => 3,
-        _ => 4,
-    };
-    keys.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.cmp(b)));
-    let tiers: Vec<Value> = keys
-        .into_iter()
-        .map(|key| {
-            let t = &v[key];
-            let pct = t.get("utilization").and_then(num).unwrap_or(0.0);
-            let resets = t.get("resets_at").and_then(|r| r.as_str()).map(String::from);
-            let window = if key.starts_with("five_hour") { 5.0 * 3600.0 } else { 7.0 * 86400.0 };
-            tier(key, &claude_tier_label(key), pct, resets, Some(window))
+        .map(|o| {
+            o.iter()
+                .filter(|(_, t)| t.get("utilization").and_then(num).is_some() && t.get("resets_at").is_some())
+                .map(|(key, t)| {
+                    let rank = match key.as_str() {
+                        "five_hour" => 0,
+                        FABLE_KEY => 1,
+                        "seven_day" => 2,
+                        k if k.starts_with("five_hour") => 3,
+                        _ => 4,
+                    };
+                    let pct = t.get("utilization").and_then(num).unwrap_or(0.0);
+                    let resets = t.get("resets_at").and_then(|r| r.as_str()).map(String::from);
+                    let window = if key.starts_with("five_hour") { 5.0 * 3600.0 } else { 7.0 * 86400.0 };
+                    (rank, key.clone(), tier(key, &claude_tier_label(key), pct, resets, Some(window)))
+                })
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
+    // Newer accounts list per-model limits in `limits` instead: { kind: "weekly_scoped",
+    // scope: { model: { display_name: "Fable", id } }, percent, percent_precise, resets_at }.
+    let has_weekly = rows.iter().any(|(_, k, _)| k == "seven_day");
+    for limit in v.get("limits").and_then(|l| l.as_array()).into_iter().flatten() {
+        let kind = limit.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+        let Some(pct) = scoped_percent(limit) else { continue };
+        let resets = limit.get("resets_at").and_then(|r| r.as_str()).map(String::from);
+        let window = if kind.starts_with("weekly") { Some(7.0 * 86400.0) } else { None };
+        let model = limit.pointer("/scope/model");
+        let name = model.and_then(|m| m.get("display_name")).and_then(|n| n.as_str());
+        match (kind, name) {
+            ("weekly_all", _) if !has_weekly => rows.push((2, "seven_day".into(), tier("seven_day", "Weekly", pct, resets, window))),
+            (_, Some(name)) => {
+                let id = model.and_then(|m| m.get("id")).and_then(|i| i.as_str()).unwrap_or(name).to_lowercase();
+                let key = format!("{kind}_{id}");
+                // A model the old top-level keys already reported is not listed twice.
+                if !rows.iter().any(|(_, _, t)| t["label"] == name) {
+                    rows.push((1, key.clone(), tier(&key, name, pct, resets, window)));
+                }
+            }
+            _ => {}
+        }
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let tiers: Vec<Value> = rows.into_iter().map(|(_, _, t)| t).collect();
     json!({ "provider": "Claude", "plan": Value::Null, "tiers": tiers })
+}
+
+/// A `limits` entry's percentage: `percent_precise` when it agrees with the rounded `percent` (so a
+/// 0-1 fraction is never read as a percentage), otherwise `percent`.
+fn scoped_percent(limit: &Value) -> Option<f64> {
+    let rounded = limit.get("percent").and_then(num);
+    let precise = limit.get("percent_precise").and_then(num);
+    match (precise, rounded) {
+        (Some(p), Some(r)) if (p - r).abs() <= 1.0 => Some(p),
+        (_, Some(r)) => Some(r),
+        (Some(p), None) => Some(p),
+        (None, None) => None,
+    }
 }
 
 /// The usage API's key for the Fable weekly limit (Claude Code labels it "Fable limit").
@@ -1484,6 +1522,33 @@ mod claude_usage_tests {
         assert_eq!(labels, ["Session", "Fable", "Weekly", "Sonnet"]);
         assert_eq!(tiers[1]["key"], "seven_day_overage_included");
         assert_eq!(tiers[1]["percent"], 55.5);
+    }
+
+    /// Shape logged from Richard's account by 2.1.5-5 (2026-12-08): the top-level per-model keys are
+    /// all null, five_hour is null, and the Fable weekly limit is a `limits` entry of kind
+    /// "weekly_scoped" whose scope names the model. Values below are made up; the field names are real.
+    #[test]
+    fn claude_usage_reads_model_scoped_limits() {
+        let v = json!({
+            "five_hour": null,
+            "seven_day": { "utilization": 61.0, "resets_at": "2026-12-12T00:00:00Z" },
+            "seven_day_opus": null,
+            "limits": [
+                { "group": "weekly", "is_active": true, "kind": "weekly_all", "percent": 61, "percent_precise": 61.2,
+                  "resets_at": "2026-12-12T00:00:00Z", "scope": null, "severity": "normal" },
+                { "group": "weekly", "is_active": true, "kind": "weekly_scoped", "percent": 47, "percent_precise": 46.8,
+                  "resets_at": "2026-12-12T00:00:00Z", "scope": { "model": { "display_name": "Fable", "id": "fable" }, "surface": null },
+                  "severity": "normal" },
+            ],
+        });
+        let out = parse_claude_usage(&v);
+        let tiers = out["tiers"].as_array().unwrap();
+        let labels: Vec<&str> = tiers.iter().map(|t| t["label"].as_str().unwrap()).collect();
+        // The overall weekly limit is not listed twice (weekly_all repeats seven_day).
+        assert_eq!(labels, ["Fable", "Weekly"]);
+        assert_eq!(tiers[0]["percent"], 46.8);
+        assert_eq!(tiers[0]["resetsAt"], "2026-12-12T00:00:00Z");
+        assert_eq!(tiers[0]["windowSeconds"], 604800.0);
     }
 
     #[test]
