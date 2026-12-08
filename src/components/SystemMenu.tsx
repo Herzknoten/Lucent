@@ -957,9 +957,24 @@ export function WindowsButton() {
       >
         {!shown ? (
           // The mark keeps its square-tile size when the button is stretched.
-          <span className="flex aspect-square h-full shrink-0 items-center justify-center">
-            <BrandGlyph />
-          </span>
+          <>
+            <span className="lb-start-brand flex aspect-square h-full shrink-0 items-center justify-center">
+              <BrandGlyph />
+            </span>
+            {/* Full bar: a plain four-tile Start mark at app-icon size, like the taskbar's first button. */}
+            <span className="lb-start-grid shrink-0 items-center justify-center" aria-hidden>
+              <svg viewBox="0 0 20 20" style={{ width: "calc(var(--lb-icon) - 4px)", height: "calc(var(--lb-icon) - 4px)" }}>
+                {[
+                  [0, 0],
+                  [10.5, 0],
+                  [0, 10.5],
+                  [10.5, 10.5],
+                ].map(([x, y]) => (
+                  <rect key={`${x}-${y}`} x={x} y={y} width="9.5" height="9.5" rx="1.6" fill="var(--lb-accent)" />
+                ))}
+              </svg>
+            </span>
+          </>
         ) : !url ? (
           <img src={appCapsuleUrl(iconTheme ?? undefined)} alt="" draggable={false} className="aspect-square h-full shrink-0" />
         ) : hidden ? null : eco && !hover && mayAnimate(shown) ? (

@@ -290,6 +290,30 @@ export function DockContainer() {
     void ipc.saveLayout(next);
   }, []);
 
+  // Full bar, once per machine: separate volume / battery / network tiles become the one combined
+  // status button (Windows 11's quick-settings button), placed where the first of them was. A layout
+  // that already has it, or a user who re-adds a separate tile later, is left alone.
+  useEffect(() => {
+    if (!full || vertical || !rawLayout) return;
+    const FLAG = "lucent.migrated.statusGroup";
+    try {
+      if (localStorage.getItem(FLAG)) return;
+      localStorage.setItem(FLAG, "1");
+    } catch {
+      return;
+    }
+    const separate = new Set(["volume", "battery", "network"]);
+    if (rawLayout.some((i) => i.widgetId === "status") || !rawLayout.some((i) => separate.has(i.widgetId))) return;
+    let placed = false;
+    const next = rawLayout.flatMap((i) => {
+      if (!separate.has(i.widgetId)) return [i];
+      if (placed) return [];
+      placed = true;
+      return [{ instanceId: `status-${Date.now().toString(36)}`, widgetId: "status", span: "1x1" } as LayoutItem];
+    });
+    persist(next);
+  }, [full, vertical, rawLayout, persist]);
+
   // ------------------------------------------------------------ liquid glass capture rect
 
   useEffect(() => {

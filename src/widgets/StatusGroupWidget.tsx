@@ -122,7 +122,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
           {percent !== null && (
             <span className="flex items-center gap-0.5">
               <BatIcon size={16} strokeWidth={2} style={{ color: charging || (percent ?? 100) <= 15 ? batteryColor(last ?? undefined) : undefined }} />
-              <span className="text-[11px] font-semibold tabular-nums">{percent}%</span>
+              <span className="lb-caption text-[11px] font-semibold tabular-nums">{percent}%</span>
             </span>
           )}
         </div>

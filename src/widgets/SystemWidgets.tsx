@@ -490,13 +490,13 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
           </div>
           {/* 1x1 capsules hug icon + value; the label stays in the tooltip. */}
           {metric !== "network" && span !== "1x1" && (
-            <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>
+            <div className="lb-caption truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>
               {label}
             </div>
           )}
         </div>
         {span !== "1x1" && (
-          <div className="ms-auto shrink-0">
+          <div className="lb-spark ms-auto shrink-0">
             <Sparkline values={values.slice(-40)} width={span === "3x1" ? 170 : 72} height={22} color={color} max={max} />
           </div>
         )}
@@ -621,7 +621,7 @@ export function KeyboardLayoutWidget({ span }: WidgetProps) {
     <>
       <WidgetCard span={span} cardRef={cardRef} title={t("widget.keyboard.name")} onClick={() => !preview && setOpen((o) => !o)} className="cursor-pointer">
         <div className="flex w-full items-center justify-center gap-1.5">
-          <Keyboard size={15} className="lb-muted" />
+          <Keyboard size={15} className="lb-caption lb-muted" />
           <span className="font-semibold tracking-wide">{layout}</span>
         </div>
       </WidgetCard>
