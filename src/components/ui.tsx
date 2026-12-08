@@ -125,11 +125,11 @@ export function usageColor(percent: number, base = "var(--lb-green)"): string {
   return base;
 }
 
-export function Sparkline(props: { values: number[]; width: number; height: number; color?: string; fill?: boolean; max?: number }) {
-  const { values, width, height, color = "var(--lb-accent)", fill = true, max } = props;
+export function Sparkline(props: { values: number[]; width: number; height: number; color?: string; fill?: boolean; max?: number; min?: number }) {
+  const { values, width, height, color = "var(--lb-accent)", fill = true, max, min } = props;
   if (values.length < 2) return <svg width={width} height={height} aria-hidden />;
   const hi = max ?? Math.max(...values, 1e-9);
-  const lo = max !== undefined ? 0 : Math.min(...values, 0);
+  const lo = min ?? (max !== undefined ? 0 : Math.min(...values, 0));
   const span = hi - lo || 1;
   const step = width / (values.length - 1);
   const pts = values.map((v, i) => [i * step, height - 1 - ((v - lo) / span) * (height - 2)] as const);

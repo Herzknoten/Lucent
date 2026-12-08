@@ -285,7 +285,18 @@ function duration(seconds: number): string {
 
 /** The Battery tile's panel: charge, state, time left, power, capacity and wear, a charge graph, the
  *  apps using the most CPU (Windows has no per-app energy API), and Windows' own power settings. */
-export function BatteryPanel({ history, open, onBack }: { history: TelemetrySample[]; open: boolean; onBack?: () => void }) {
+export function BatteryPanel({
+  history,
+  open,
+  onBack,
+  barDetail,
+}: {
+  history: TelemetrySample[];
+  open: boolean;
+  onBack?: () => void;
+  /** The status button's "show % and curve on the bar" option, when the panel is opened from it. */
+  barDetail?: { on: boolean; toggle: () => void };
+}) {
   const [details, setDetails] = useState<BatteryDetails | null>(null);
   const [top, setTop] = useState<TopProcesses | null>(null);
   useEffect(() => {
@@ -340,6 +351,14 @@ export function BatteryPanel({ history, open, onBack }: { history: TelemetrySamp
           {top.cpu.slice(0, 3).map((p) => (
             <PanelRow key={p.name} label={p.name} value={`${p.percent.toFixed(1)}%`} />
           ))}
+        </PanelSection>
+      )}
+      {barDetail && (
+        <PanelSection>
+          <label className="flex h-[22px] cursor-pointer items-center justify-between gap-3 text-[12px]" data-testid="battery-bar-detail">
+            <span className="lb-muted">Show % and curve on the bar</span>
+            <input type="checkbox" checked={barDetail.on} onChange={barDetail.toggle} style={{ accentColor: "var(--lb-accent)" }} />
+          </label>
         </PanelSection>
       )}
       <PanelLinks

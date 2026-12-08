@@ -2085,7 +2085,7 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-pill[data-full] [data-zone="4"] .font-bold {
   font-weight: 400;
 }
-.lb-pill[data-full] [data-zone="4"] .lb-card svg:not(.lb-keep-size) {
+.lb-pill[data-full] [data-zone="4"] .lb-card svg:not(.lb-keep-size, .lb-keep-size *) {
   width: 16px;
   height: 16px;
 }

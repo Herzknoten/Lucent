@@ -7,14 +7,16 @@
 import { BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BluetoothView, WifiView } from "../components/SystemMenu";
-import { Popover, WidgetCard } from "../components/ui";
+import { Popover, Sparkline, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
-import { patchSettings, usePreview, useSettings, useTelemetry } from "../lib/hooks";
+import { patchSettings, useLocalState, usePreview, useSettings, useTelemetry } from "../lib/hooks";
 import type { BrightnessDisplay, KeepAwakeState, WidgetProps } from "../types/lucent";
 import { BatteryPanel, NetworkPanel, batteryColor, batteryState, useRadios } from "./SystemWidgets";
 import { formatBytesPerSecond } from "../lib/format";
 import { setAudio, useAudio, volumeLevel, VolumeGlyph, VolumeSlider } from "./VolumeWidget";
+
+const BATTERY_DETAIL_KEY = "lucent.status.batteryDetail";
 
 function batteryGlyph(percent: number | null, charging: boolean): LucideIcon {
   if (charging) return BatteryCharging;
@@ -66,6 +68,17 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery" | "network">("main");
   const history = useTelemetry();
+  // Optional: battery % and a small charge curve on the bar itself (off by default, as on Windows).
+  const batteryCurve = history.map((h) => h.batteryPercent).filter((v): v is number => v !== null).slice(-60);
+  const [batteryDetail, setBatteryDetail] = useLocalState<boolean>(BATTERY_DETAIL_KEY, false);
+  useEffect(() => {
+    // Other monitors' bars follow a change made on this one.
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === BATTERY_DETAIL_KEY) setBatteryDetail(e.newValue === "true");
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [setBatteryDetail]);
   const [awake, setAwake] = useState<KeepAwakeState | null>(null);
   const [brightness, setBrightness] = useState<BrightnessDisplay | null>(null);
 
@@ -121,10 +134,23 @@ export function StatusGroupWidget({ span }: WidgetProps) {
         <div data-testid="status-group" className="flex h-full items-center gap-2 px-0.5">
           <NetIcon size={15} strokeWidth={2.1} />
           {audio.available && <VolumeGlyph level={level} size={15} />}
+          {percent !== null && batteryDetail && (
+            <span className="lb-keep-size flex items-center" style={{ order: 1 }} data-testid="status-battery-detail">
+              <Sparkline
+                values={batteryCurve}
+                width={28}
+                height={14}
+                // A window of at least 10 points around the recent range, so a slow drain still shows a slope.
+                min={Math.max(0, Math.min(...batteryCurve, percent) - 5)}
+                max={Math.min(100, Math.max(Math.max(...batteryCurve, percent) + 5, Math.min(...batteryCurve, percent) + 10))}
+                color={charging ? "var(--lb-green)" : percent <= 15 ? "var(--lb-red)" : "var(--lb-text)"}
+              />
+            </span>
+          )}
           {percent !== null && (
             <span className="flex items-center gap-0.5">
               <BatIcon size={16} strokeWidth={2} style={{ color: charging || (percent ?? 100) <= 15 ? batteryColor(last ?? undefined) : undefined }} />
-              <span className="lb-caption text-[11px] font-semibold tabular-nums">{percent}%</span>
+              <span className={`${batteryDetail ? "" : "lb-caption "}text-[11px] font-semibold tabular-nums`}>{percent}%</span>
             </span>
           )}
         </div>
@@ -135,7 +161,12 @@ export function StatusGroupWidget({ span }: WidgetProps) {
         ) : page === "network" ? (
           <NetworkPanel history={history} open={open && page === "network"} onBack={() => setPage("main")} />
         ) : page === "battery" ? (
-          <BatteryPanel history={history} open={open && page === "battery"} onBack={() => setPage("main")} />
+          <BatteryPanel
+            history={history}
+            open={open && page === "battery"}
+            onBack={() => setPage("main")}
+            barDetail={{ on: batteryDetail, toggle: () => setBatteryDetail((v) => !v) }}
+          />
         ) : page === "bluetooth" ? (
           <BluetoothView radioOn={state("bluetooth")} openPage={openPage} radio={radio("bluetooth")} onBack={() => setPage("main")} />
         ) : (
