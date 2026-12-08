@@ -482,6 +482,8 @@ pub fn open_target(target: String) -> Result<(), String> {
         "calendar-app" => apps_enum::shell_open("outlookcal:", None),
         t if t.starts_with("https://") || t.starts_with("http://") => apps_enum::shell_open(t, None),
         t if t.starts_with("ms-settings:") => apps_enum::shell_open(t, None),
+        // Windows' own network flyout (Wi-Fi list, password entry, its captive-portal prompt).
+        "ms-availablenetworks:" => apps_enum::shell_open("ms-availablenetworks:", None),
         _ => Err(format!("target '{target}' is not allowed")),
     }
 }
@@ -1239,6 +1241,12 @@ pub async fn wifi_networks(rescan: bool) -> Result<Vec<crate::win32::wifi::WifiN
 #[tauri::command]
 pub async fn wifi_connect(ssid: String) -> Result<(), String> {
     blocking(move || crate::win32::wifi::connect(&ssid)).await
+}
+
+/// Captive-portal check (net_probe): "online" | "portal" | "offline".
+#[tauri::command]
+pub async fn network_reach() -> crate::net_probe::Reach {
+    crate::net_probe::check().await
 }
 
 #[tauri::command]

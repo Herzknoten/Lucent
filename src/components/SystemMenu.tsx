@@ -38,6 +38,7 @@ import {
   SlidersHorizontal,
   User,
   Wifi,
+  Globe,
   WifiOff,
   type LucideIcon,
 } from "lucide-react";
@@ -227,6 +228,11 @@ function SubHeader({ title, onBack, action, radio }: { title: string; onBack?: (
   );
 }
 
+/** Opening this in the browser lands on the network's sign-in page (what Windows itself opens). */
+const PORTAL_TRIGGER = "http://www.msftconnecttest.com/redirect";
+/** Windows' own network flyout: its Wi-Fi list, password prompt and captive-portal sign-in. */
+const NATIVE_FLYOUT = "ms-availablenetworks:";
+
 const signalIcon = (signal: number): LucideIcon => (signal >= 75 ? Wifi : signal >= 50 ? WifiHigh : signal >= 25 ? WifiLow : WifiZero);
 
 /** « Wi-Fi … »: visible networks, connect with a saved (or open) profile, disconnect. A secured network
@@ -237,6 +243,8 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  /** Set when the connected network shows a sign-in page instead of the internet. */
+  const [portal, setPortal] = useState(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -267,6 +275,28 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
     if (radioOn !== false) load(true);
   }, [load, radioOn]);
 
+  // Probe once per open while connected, and after each connect from here (a portal network opens its
+  // sign-in page right away, like Windows does).
+  const probe = useCallback(
+    (openIfPortal: boolean) =>
+      void ipc
+        .networkReach()
+        .then((reach) => {
+          if (!alive.current) return;
+          setPortal(reach === "portal");
+          if (reach === "portal" && openIfPortal) openPage(PORTAL_TRIGGER);
+        })
+        .catch(() => undefined),
+    [openPage],
+  );
+  const connectedSsid = nets?.find((n) => n.connected)?.ssid ?? null;
+  const probed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!connectedSsid || probed.current === connectedSsid) return;
+    probed.current = connectedSsid;
+    probe(false);
+  }, [connectedSsid, probe]);
+
   const act = (net: WifiNetwork) => {
     setBusy(net.ssid);
     const call = net.connected ? ipc.wifiDisconnect() : ipc.wifiConnect(net.ssid);
@@ -276,11 +306,16 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
           if (!alive.current) return;
           setBusy(null);
           load(false);
+          if (!net.connected) {
+            probed.current = net.ssid;
+            probe(true);
+          } else setPortal(false);
         }, 2500),
       )
       .catch((e) => {
         setBusy(null);
-        if (errorMessage(e) === "password") openPage("ms-settings:network-wifi");
+        // Windows' own flyout takes the password (and remembers the network) for us.
+        if (errorMessage(e) === "password") openPage(NATIVE_FLYOUT);
         else setError(errorMessage(e));
       });
   };
@@ -300,6 +335,20 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
     <div role="dialog" aria-label={t("sysmenu.wifi")} data-testid="wifi-view">
       <SubHeader title={t("sysmenu.wifi")} onBack={onBack} radio={radio} action={radioOn === false ? undefined : { label: t("net.rescan"), icon: RefreshCw, onClick: () => load(true), spinning: scanning }} />
       <Separator />
+      {portal && connectedSsid && (
+        <button
+          data-testid="wifi-portal"
+          className="lb-focus mx-1.5 my-1.5 flex w-[calc(100%-12px)] items-center gap-2 border-none px-2.5 py-2 text-start text-[12px] font-semibold"
+          style={{ borderRadius: INNER, background: "var(--lb-accent)", color: "#fff" }}
+          onClick={() => openPage(PORTAL_TRIGGER)}
+        >
+          <Globe size={14} strokeWidth={2.2} className="shrink-0" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">Sign in to {connectedSsid}</span>
+            <span className="block text-[10.5px] font-normal opacity-85">This network needs you to accept or log in on its web page</span>
+          </span>
+        </button>
+      )}
       {radioOn === false ? (
         note(t("net.wifiOff"))
       ) : error === "location" ? (
@@ -344,6 +393,7 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
         </div>
       )}
       <Separator />
+      <WinxRow testId="wifi-native" label="Windows Wi-Fi menu" chevron onClick={() => openPage(NATIVE_FLYOUT)} />
       <WinxRow testId="wifi-settings" label={t("sysmenu.openSettings", { label: t("sysmenu.wifi") })} chevron onClick={() => openPage("ms-settings:network-wifi")} />
     </div>
   );

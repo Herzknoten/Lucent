@@ -7,6 +7,7 @@ mod lru;
 mod providers;
 mod storage;
 mod updater;
+mod net_probe;
 mod web_panel;
 mod win32;
 
@@ -239,6 +240,7 @@ pub fn run() {
             commands::tray_icon_action,
             commands::keep_awake_state,
             commands::keep_awake_set,
+            commands::network_reach,
             commands::complete_path,
             commands::open_path,
             commands::get_brightness,

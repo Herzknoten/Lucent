@@ -212,6 +212,8 @@ export const ipc = {
   /** Rejects with "password" for a secured network Windows has no profile for. */
   wifiConnect: (ssid: string) => invoke<void>("wifi_connect", { ssid }),
   wifiDisconnect: () => invoke<void>("wifi_disconnect"),
+  /** Captive-portal check, like Windows' NCSI: is a sign-in page in the way? */
+  networkReach: () => invoke<"online" | "portal" | "offline">("network_reach"),
   bluetoothDevices: () => invoke<BtDevice[]>("bluetooth_devices"),
   bluetoothNearby: () => invoke<BtDevice[]>("bluetooth_nearby"),
   bluetoothPair: (id: string) => invoke<void>("bluetooth_pair", { id }),
