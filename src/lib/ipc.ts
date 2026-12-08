@@ -143,6 +143,8 @@ export const ipc = {
 
   getTrayIcons: () => invoke<TrayIcon[]>("get_tray_icons"),
   trayIconAction: (id: string, action: TrayAction) => invoke<TrayOutcome>("tray_icon_action", { id, action }),
+  /** The app's own tray menu; `tray:menu-closed` follows when it is dismissed. */
+  trayIconMenu: (id: string) => invoke<void>("tray_icon_menu", { id }),
   keepAwakeState: () => invoke<KeepAwakeState>("keep_awake_state"),
   /** `minutes`: 0 = off, null = until turned off. */
   keepAwakeSet: (minutes: number | null, display: boolean) => invoke<KeepAwakeState>("keep_awake_set", { minutes, display }),
@@ -281,6 +283,7 @@ export interface AppEvents {
   /** Win+1 … Win+9 (1-9) and Win+0 (10): open or focus the dock's Nth app. */
   "winkey:digit": number;
   "keepawake:update": KeepAwakeState;
+  "tray:menu-closed": null;
   /** The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent. */
   "brightness:changed": number;
   /** The launcher index changed (app installed / removed); payload = app count. */

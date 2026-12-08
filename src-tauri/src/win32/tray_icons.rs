@@ -57,7 +57,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongW,
+    AllowSetForegroundWindow, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongW, SetForegroundWindow,
     GetWindowRect, GetWindowTextLengthW, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, SW_SHOW, ShowWindow, WM_APP, WM_CLOSE,
     WM_CONTEXTMENU, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WS_CAPTION, WS_EX_TOOLWINDOW,
 };
@@ -765,7 +765,7 @@ fn host_rank(host: TrayHost) -> u8 {
 /// raise its window, `PostMessageW` only (a hung app never blocks Lucent). False when no known host exists or Windows
 /// refused the post (an elevated app: UIPI), and when nothing of the app showed within `CLICK_ANSWER` (wrong host
 /// guessed, or an app that opens on double-click only): the caller then tries its next way.
-fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> bool {
+fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> Option<Vec<isize>> {
     const CLICK_ANSWER: Duration = Duration::from_millis(900);
     struct Ctx<'a> {
         pids: &'a HashSet<u32>,
@@ -789,31 +789,64 @@ fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> bool {
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
     }
-    let Some((hwnd, pid, host)) = ctx.found else { return false };
+    let Some((hwnd, pid, host)) = ctx.found else { return None };
     let shown_before: HashSet<isize> = windows_of(pids).iter().filter(|w| w.visible).map(|w| w.hwnd.0 as isize).collect();
     let fg_before = unsafe { GetForegroundWindow() };
     let mut cursor = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut cursor);
         let _ = AllowSetForegroundWindow(pid);
+        // A menu needs its app in front or it opens behind / closes at once: hand the foreground over
+        // while the dock still holds it from the click (apps do the same before TrackPopupMenu).
+        if menu {
+            let _ = SetForegroundWindow(hwnd);
+        }
     }
     let messages = if menu { tray_menu_messages(host, cursor.x, cursor.y) } else { tray_click_messages(host, cursor.x, cursor.y) };
     let posted = messages
         .into_iter()
         .all(|(msg, w, l)| unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), LPARAM(l)) }.is_ok());
     if !posted {
-        return false;
+        return None;
     }
     // PostMessage succeeds whether or not the app reacts: wait for a window (panel, menu) of the app to appear.
     let start = Instant::now();
     while start.elapsed() < CLICK_ANSWER {
         std::thread::sleep(Duration::from_millis(50));
         let fg = unsafe { GetForegroundWindow() };
-        if (fg != fg_before && pids.contains(&apps_enum::window_pid(fg))) || windows_of(pids).iter().any(|w| w.visible && !shown_before.contains(&(w.hwnd.0 as isize))) {
-            return true;
+        let fresh: Vec<isize> = windows_of(pids).iter().filter(|w| w.visible && !shown_before.contains(&(w.hwnd.0 as isize))).map(|w| w.hwnd.0 as isize).collect();
+        if !fresh.is_empty() {
+            return Some(fresh);
+        }
+        if fg != fg_before && fg != hwnd && pids.contains(&apps_enum::window_pid(fg)) {
+            return Some(vec![fg.0 as isize]);
         }
     }
-    false
+    None
+}
+
+/// Wait (at most `max`) until every window in `shown` is hidden or gone: the app's menu was dismissed.
+pub fn wait_closed(shown: &[isize], max: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < max {
+        let open = shown.iter().any(|&h| unsafe { IsWindowVisible(HWND(h as *mut _)).as_bool() });
+        if !open {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+/// Open the app's own tray menu; Ok(the menu's windows) to wait on, Err("menu-unavailable") when the app
+/// has no known tray host or did not answer (the dock shows Lucent's menu instead).
+pub fn open_menu(id: &str) -> Result<Vec<isize>, String> {
+    let target = target_by_id(id)?;
+    if target.pids.is_empty() {
+        return Err("this app is no longer running".into());
+    }
+    let shown = post_tray_click(&target.pids, true);
+    crate::win32::exit_log(&format!("tray menu: {} answered={}", target.exe, shown.as_ref().map_or(0, Vec::len)));
+    shown.ok_or_else(|| "menu-unavailable".into())
 }
 
 /// What an action needs to know about its target app.
@@ -837,7 +870,7 @@ fn open_target(t: &Target) -> Result<Outcome, String> {
         return Ok(Outcome::Invoked);
     }
     // The click the user meant: the app's own tray handler opens whatever it opens (G-Helper's panel).
-    if post_tray_click(&t.pids, false) {
+    if post_tray_click(&t.pids, false).is_some() {
         return Ok(Outcome::Invoked);
     }
     // Packaged apps (WindowsApps) cannot be started from their image path.
@@ -933,7 +966,7 @@ pub fn act(id: &str, action: Action) -> Result<Outcome, String> {
             if target.pids.is_empty() {
                 return Err("this app is no longer running".into());
             }
-            if post_tray_click(&target.pids, true) { Ok(Outcome::Invoked) } else { Err("menu-unavailable".into()) }
+            if post_tray_click(&target.pids, true).is_some() { Ok(Outcome::Invoked) } else { Err("menu-unavailable".into()) }
         }
         Action::Quit => {
             let out = quit_target(&target);

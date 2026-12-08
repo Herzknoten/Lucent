@@ -482,8 +482,16 @@ pub fn open_target(target: String) -> Result<(), String> {
         "calendar-app" => apps_enum::shell_open("outlookcal:", None),
         t if t.starts_with("https://") || t.starts_with("http://") => apps_enum::shell_open(t, None),
         t if t.starts_with("ms-settings:") => apps_enum::shell_open(t, None),
-        // Windows' own network flyout (Wi-Fi list, password entry, its captive-portal prompt).
-        "ms-availablenetworks:" => apps_enum::shell_open("ms-availablenetworks:", None),
+        // Windows' own network controls (Wi-Fi list, password entry, its captive-portal prompt). With the
+        // taskbar hidden, Windows 11 does not show the taskbar-anchored network flyout
+        // (ms-availablenetworks:), so it opens Quick Settings on its Wi-Fi page instead.
+        "native-wifi" => {
+            if crate::win32::os::version().build >= 22000 {
+                apps_enum::shell_open("ms-actioncenter:controlcenter/&showFooter=true&allowPageNavigation=true", None)
+            } else {
+                apps_enum::shell_open("ms-availablenetworks:", None)
+            }
+        }
         _ => Err(format!("target '{target}' is not allowed")),
     }
 }
@@ -579,6 +587,18 @@ pub async fn get_tray_icons() -> Result<Vec<TrayIcon>, String> {
 /// `action`: "open" | "settings" | "quit" act on the app itself; "menu" posts the app's own right
 /// click to its tray host window (Err "menu-unavailable" when it has none or did not answer). The
 /// Windows tray and its overflow are never shown or clicked.
+/// The app's own tray menu. Resolves once the menu is open; `tray:menu-closed` follows when it is
+/// dismissed, so the dock keeps the ^ card open under it meanwhile.
+#[tauri::command]
+pub async fn tray_icon_menu(app: AppHandle, id: String) -> Result<(), String> {
+    let shown = blocking(move || tray_icons::open_menu(&id)).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        tray_icons::wait_closed(&shown, std::time::Duration::from_secs(120));
+        let _ = app.emit("tray:menu-closed", ());
+    });
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn tray_icon_action(id: String, action: String) -> Result<tray_icons::Outcome, String> {
     let action = tray_icons::Action::parse(&action).ok_or_else(|| format!("unknown action '{action}'"))?;

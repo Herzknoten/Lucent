@@ -230,8 +230,8 @@ function SubHeader({ title, onBack, action, radio }: { title: string; onBack?: (
 
 /** Opening this in the browser lands on the network's sign-in page (what Windows itself opens). */
 const PORTAL_TRIGGER = "http://www.msftconnecttest.com/redirect";
-/** Windows' own network flyout: its Wi-Fi list, password prompt and captive-portal sign-in. */
-const NATIVE_FLYOUT = "ms-availablenetworks:";
+/** Windows' own network controls (open_target picks Quick Settings on 11, the flyout on 10). */
+const NATIVE_FLYOUT = "native-wifi";
 
 const signalIcon = (signal: number): LucideIcon => (signal >= 75 ? Wifi : signal >= 50 ? WifiHigh : signal >= 25 ? WifiLow : WifiZero);
 
@@ -314,8 +314,9 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
       )
       .catch((e) => {
         setBusy(null);
-        // Windows' own flyout takes the password (and remembers the network) for us.
-        if (errorMessage(e) === "password") openPage(NATIVE_FLYOUT);
+        // Settings' Wi-Fi page lists the networks and takes the password (the flyout may not show
+        // while the taskbar is hidden).
+        if (errorMessage(e) === "password") openPage("ms-settings:network-wifi");
         else setError(errorMessage(e));
       });
   };

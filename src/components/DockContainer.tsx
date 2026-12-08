@@ -130,7 +130,7 @@ const SEARCH_PALETTE: LayoutItem = { instanceId: "search-palette", widgetId: "se
 /** Full-width bar, Windows-style: apps on the left, widgets in the middle, the tray side (status, toggles, clock)
  * on the right. Zones are CSS `order` inside the one strip, so drag-reorder and the magnifier work as before. */
 const LEFT_ZONE = new Set(["apps", "search", "desktops"]);
-const RIGHT_ZONE = new Set(["hidden-tray", "keep-awake", "quick-toggles", "network", "battery", "volume", "brightness", "mic", "keyboard", "usb", "alerts", "clock"]);
+const RIGHT_ZONE = new Set(["hidden-tray", "keep-awake", "status", "quick-toggles", "network", "battery", "volume", "brightness", "mic", "keyboard", "usb", "alerts", "clock"]);
 function zoneOrder(widgetId: string): number {
   return LEFT_ZONE.has(widgetId) ? 0 : RIGHT_ZONE.has(widgetId) ? 4 : 2;
 }

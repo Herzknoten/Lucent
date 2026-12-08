@@ -139,19 +139,45 @@ fn epoch_to_iso(secs: f64) -> Option<String> {
 // AI usage
 // ---------------------------------------------------------------------------------------------
 
+/// Every limit the usage endpoint reports for this plan, session and weekly first: the per-model
+/// weekly limits (`seven_day_<model>`, e.g. Fable) are whatever the account has, so they are read
+/// from the response, not hard-coded. A limit that comes back null (a model turned off for the
+/// plan, like Opus) is not shown.
 fn parse_claude_usage(v: &Value) -> Value {
-    let mut tiers = Vec::new();
-    for (key, label) in [("five_hour", "Session"), ("seven_day", "Weekly"), ("seven_day_opus", "Opus")] {
-        if let Some(t) = v.get(key).filter(|t| !t.is_null()) {
+    let mut keys: Vec<&str> = v
+        .as_object()
+        .map(|o| o.iter().filter(|(_, t)| t.get("utilization").and_then(num).is_some() && t.get("resets_at").is_some()).map(|(k, _)| k.as_str()).collect())
+        .unwrap_or_default();
+    let rank = |k: &str| match k {
+        "five_hour" => 0,
+        "seven_day" => 1,
+        k if k.starts_with("five_hour") => 2,
+        _ => 3,
+    };
+    keys.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.cmp(b)));
+    let tiers: Vec<Value> = keys
+        .into_iter()
+        .map(|key| {
+            let t = &v[key];
             let pct = t.get("utilization").and_then(num).unwrap_or(0.0);
             let resets = t.get("resets_at").and_then(|r| r.as_str()).map(String::from);
-            let window = if key == "five_hour" { 5.0 * 3600.0 } else { 7.0 * 86400.0 };
-            tiers.push(tier(key, label, pct, resets, Some(window)));
-        } else if key == "seven_day_opus" {
-            tiers.push(tier(key, label, 0.0, None, Some(7.0 * 86400.0)));
+            let window = if key.starts_with("five_hour") { 5.0 * 3600.0 } else { 7.0 * 86400.0 };
+            tier(key, &claude_tier_label(key), pct, resets, Some(window))
+        })
+        .collect();
+    json!({ "provider": "Claude", "plan": Value::Null, "tiers": tiers })
+}
+
+/// "five_hour" → Session, "seven_day" → Weekly, "seven_day_fable" → Fable.
+fn claude_tier_label(key: &str) -> String {
+    match key {
+        "five_hour" => "Session".into(),
+        "seven_day" => "Weekly".into(),
+        _ => {
+            let rest = key.trim_start_matches("seven_day_").trim_start_matches("five_hour_");
+            rest.split('_').filter(|w| !w.is_empty()).map(|w| w[..1].to_uppercase() + &w[1..]).collect::<Vec<_>>().join(" ")
         }
     }
-    json!({ "provider": "Claude", "plan": Value::Null, "tiers": tiers })
 }
 
 async fn claude_oauth_usage(token: &str) -> R<Value> {
@@ -1143,7 +1169,7 @@ fn simulate(id: &str, settings: &Settings) -> Option<Value> {
         "claude" => json!({ "provider": "Claude", "plan": "Max", "tiers": [
             tier("five_hour", "Session", 46.0 + 20.0 * wave(3600.0, 0.3), sim_reset(2), Some(18000.0)),
             tier("seven_day", "Weekly", 86.0 + 3.0 * wave(7200.0, 1.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
-            tier("seven_day_opus", "Opus", 31.0 + 6.0 * wave(5400.0, 2.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
+            tier("seven_day_fable", "Fable", 31.0 + 6.0 * wave(5400.0, 2.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
         ]}),
         "chatgpt" => json!({ "provider": "ChatGPT", "plan": "plus", "tiers": [
             tier("primary_window", "5h", 38.0 + 15.0 * wave(2400.0, 0.0), sim_reset(3), Some(18000.0)),
@@ -1354,5 +1380,27 @@ mod gemini_tests {
         assert_eq!(gemini_error(raw), GEMINI_NO_PROJECT);
         assert!(gemini_error("HTTP 401: x".into()).contains("Sign in"));
         assert_eq!(gemini_error("network error: x".into()), "network error: x");
+    }
+}
+
+#[cfg(test)]
+mod claude_usage_tests {
+    use super::*;
+
+    #[test]
+    fn claude_usage_shows_the_limits_the_plan_has() {
+        let v = json!({
+            "five_hour": { "utilization": 12.0, "resets_at": "2026-12-08T15:00:00Z" },
+            "seven_day": { "utilization": 40.0, "resets_at": "2026-12-12T00:00:00Z" },
+            "seven_day_opus": null,
+            "seven_day_fable": { "utilization": 55.5, "resets_at": "2026-12-12T00:00:00Z" },
+            "extra_usage": { "is_enabled": false, "utilization": null },
+        });
+        let out = parse_claude_usage(&v);
+        let tiers = out["tiers"].as_array().unwrap();
+        let labels: Vec<&str> = tiers.iter().map(|t| t["label"].as_str().unwrap()).collect();
+        assert_eq!(labels, ["Session", "Weekly", "Fable"]);
+        assert_eq!(tiers[2]["key"], "seven_day_fable");
+        assert_eq!(tiers[2]["percent"], 55.5);
     }
 }

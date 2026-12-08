@@ -1,0 +1,207 @@
+// « Status »: the network, volume and battery icons as ONE button at the right of the bar, as on the
+// Windows 11 taskbar. Clicking it opens a control center in the same spirit as Windows' Quick
+// Settings: Wi-Fi / Bluetooth / Hotspot / Focus / Keep awake tiles (a tile's chevron opens Lucent's
+// network or device list, captive-portal sign-in included), volume and brightness sliders, the battery
+// level, and a way into Windows' own Quick Settings and Settings.
+
+import { BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { BluetoothView, WifiView } from "../components/SystemMenu";
+import { Popover, WidgetCard } from "../components/ui";
+import { useI18n } from "../i18n";
+import { ipc, subscribe } from "../lib/ipc";
+import { patchSettings, usePreview, useSettings } from "../lib/hooks";
+import type { BrightnessDisplay, KeepAwakeState, WidgetProps } from "../types/lucent";
+import { useRadios } from "./SystemWidgets";
+import { setAudio, useAudio, volumeLevel, VolumeGlyph, VolumeSlider } from "./VolumeWidget";
+
+function batteryGlyph(percent: number | null, charging: boolean): LucideIcon {
+  if (charging) return BatteryCharging;
+  const p = percent ?? 100;
+  return p > 70 ? BatteryFull : p > 30 ? BatteryMedium : BatteryLow;
+}
+
+function Tile(props: { icon: LucideIcon; label: string; sub?: string; on: boolean | null; busy?: boolean; onToggle: () => void; onMore?: () => void; testId: string }) {
+  const { icon: Icon, on } = props;
+  const active = on === true;
+  return (
+    <div
+      data-testid={props.testId}
+      className="flex h-[52px] min-w-0 overflow-hidden"
+      style={{ borderRadius: 10, background: active ? "var(--lb-accent)" : "rgb(255 255 255 / 0.07)", color: active ? "#fff" : "var(--lb-text)", opacity: on === null ? 0.45 : 1 }}
+    >
+      <button
+        className="lb-focus flex min-w-0 flex-1 flex-col items-start justify-center gap-0.5 border-none bg-transparent px-2.5 text-start"
+        style={{ color: "inherit" }}
+        disabled={on === null || props.busy}
+        aria-pressed={active}
+        onClick={props.onToggle}
+      >
+        <Icon size={15} strokeWidth={2.1} />
+        <span className="w-full truncate text-[11px] font-semibold leading-tight">{props.label}</span>
+        {props.sub && <span className="w-full truncate text-[10px] leading-tight opacity-80">{props.sub}</span>}
+      </button>
+      {props.onMore && (
+        <button
+          className="lb-focus flex w-6 shrink-0 items-center justify-center border-none bg-transparent"
+          style={{ color: "inherit", borderInlineStart: "1px solid rgb(255 255 255 / 0.12)" }}
+          aria-label={`${props.label}: more`}
+          onClick={props.onMore}
+        >
+          <ChevronRight size={13} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function StatusGroupWidget({ span }: WidgetProps) {
+  const { t } = useI18n();
+  const preview = usePreview();
+  const settings = useSettings();
+  const { state, toggle, busy, last } = useRadios();
+  const audio = useAudio();
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState<"main" | "wifi" | "bluetooth">("main");
+  const [awake, setAwake] = useState<KeepAwakeState | null>(null);
+  const [brightness, setBrightness] = useState<BrightnessDisplay | null>(null);
+
+  useEffect(() => {
+    if (preview) return;
+    void ipc.keepAwakeState().then(setAwake).catch(() => undefined);
+    return subscribe("keepawake:update", setAwake);
+  }, [preview]);
+  useEffect(() => {
+    if (!open || preview) return;
+    // The laptop panel first: the slider a quick-settings user expects.
+    void ipc
+      .getBrightness()
+      .then((list) => setBrightness(list.find((d) => d.internal) ?? list[0] ?? null))
+      .catch(() => setBrightness(null));
+  }, [open, preview]);
+
+  const networkType = last?.networkType ?? "wifi";
+  const adapter = last?.networkAdapter ?? null;
+  const NetIcon = networkType === "ethernet" ? EthernetPort : networkType === "disconnected" ? WifiOff : Wifi;
+  const netText = networkType === "ethernet" ? adapter ?? "Ethernet" : networkType === "disconnected" ? t("network.offline") : adapter ?? t("toggle.wifi");
+  const percent = last?.batteryPercent ?? null;
+  const charging = last?.charging ?? false;
+  const BatIcon = batteryGlyph(percent, charging);
+  const level = volumeLevel(audio.volume, audio.muted);
+
+  const openPage = (uri: string) => {
+    setOpen(false);
+    void ipc.openTarget(uri).catch(() => undefined);
+  };
+  const radio = (key: "wifi" | "bluetooth") => ({ on: state(key), busy: busy === key, onToggle: () => void toggle(key) });
+  const title = [netText, audio.available ? (audio.muted ? t("volume.mute") : `${audio.volume}%`) : null, percent !== null ? `${percent}%${charging ? " ⚡" : ""}` : null].filter(Boolean).join(" · ");
+
+  return (
+    <>
+      <WidgetCard
+        span={span}
+        cardRef={ref}
+        title={title}
+        fit="value"
+        className="cursor-pointer"
+        onClick={() => {
+          if (preview) return;
+          setPage("main");
+          setOpen((o) => !o);
+        }}
+        onWheel={(e) => {
+          // Like the Windows volume icon: the wheel over the group changes the volume.
+          if (preview || !audio.available) return;
+          void ipc.audioStep(e.deltaY < 0 ? 2 : -2).then(setAudio).catch(() => undefined);
+        }}
+      >
+        <div data-testid="status-group" className="flex h-full items-center gap-2 px-0.5">
+          <NetIcon size={15} strokeWidth={2.1} />
+          {audio.available && <VolumeGlyph level={level} size={15} />}
+          {percent !== null && (
+            <span className="flex items-center gap-0.5">
+              <BatIcon size={16} strokeWidth={2} />
+              <span className="text-[11px] font-semibold tabular-nums">{percent}%</span>
+            </span>
+          )}
+        </div>
+      </WidgetCard>
+      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={336} testId="control-center">
+        {page === "wifi" ? (
+          <WifiView radioOn={state("wifi")} openPage={openPage} radio={radio("wifi")} onBack={() => setPage("main")} />
+        ) : page === "bluetooth" ? (
+          <BluetoothView radioOn={state("bluetooth")} openPage={openPage} radio={radio("bluetooth")} onBack={() => setPage("main")} />
+        ) : (
+          <div className="flex flex-col gap-3 p-1">
+            <div className="grid grid-cols-3 gap-1.5">
+              <Tile testId="cc-wifi" icon={NetIcon} label={t("toggle.wifi")} sub={networkType === "wifi" ? adapter ?? undefined : undefined} on={state("wifi")} busy={busy === "wifi"} onToggle={() => void toggle("wifi")} onMore={() => setPage("wifi")} />
+              <Tile testId="cc-bluetooth" icon={Bluetooth} label={t("toggle.bluetooth")} on={state("bluetooth")} busy={busy === "bluetooth"} onToggle={() => void toggle("bluetooth")} onMore={() => setPage("bluetooth")} />
+              <Tile testId="cc-hotspot" icon={RadioTower} label={t("toggle.hotspot")} on={state("hotspot")} busy={busy === "hotspot"} onToggle={() => void toggle("hotspot")} />
+              <Tile testId="cc-focus" icon={Moon} label={t("toggle.focus")} on={settings?.doNotDisturb ?? false} onToggle={() => !preview && void patchSettings((s) => ({ ...s, doNotDisturb: !s.doNotDisturb }))} />
+              <Tile
+                testId="cc-awake"
+                icon={Coffee}
+                label="Keep awake"
+                on={awake ? awake.active : null}
+                onToggle={() => !preview && void ipc.keepAwakeSet(awake?.active ? 0 : null, awake?.display ?? true).then(setAwake).catch(() => undefined)}
+              />
+            </div>
+            {audio.available && (
+              <div className="flex items-center gap-2">
+                <button className="lb-icon-btn h-8 w-8 shrink-0" aria-label={audio.muted ? t("volume.unmute") : t("volume.mute")} onClick={() => void ipc.audioSetMute(!audio.muted).then(setAudio).catch(() => undefined)}>
+                  <VolumeGlyph level={level} size={16} />
+                </button>
+                <VolumeSlider
+                  testId="cc-volume"
+                  value={audio.muted ? 0 : audio.volume}
+                  onChange={(v) => void ipc.audioSetVolume(v).then(setAudio).catch(() => undefined)}
+                  onStep={(d) => void ipc.audioStep(d).then(setAudio).catch(() => undefined)}
+                  label={t("volume.title")}
+                />
+                <span className="w-9 shrink-0 text-end text-[11.5px] font-semibold tabular-nums">{audio.muted ? "0%" : `${audio.volume}%`}</span>
+              </div>
+            )}
+            {brightness && (
+              <div className="flex items-center gap-2">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center">
+                  <SunMedium size={16} />
+                </span>
+                <VolumeSlider
+                  testId="cc-brightness"
+                  value={brightness.percent}
+                  onChange={(v) => {
+                    setBrightness({ ...brightness, percent: v });
+                    void ipc.setBrightness(brightness.id, v).catch(() => undefined);
+                  }}
+                  onStep={(d) => {
+                    const v = Math.min(100, Math.max(0, brightness.percent + d));
+                    setBrightness({ ...brightness, percent: v });
+                    void ipc.setBrightness(brightness.id, v).catch(() => undefined);
+                  }}
+                  label={brightness.name}
+                />
+                <span className="w-9 shrink-0 text-end text-[11.5px] font-semibold tabular-nums">{brightness.percent}%</span>
+              </div>
+            )}
+            <div className="flex items-center gap-1.5 border-t pt-2" style={{ borderColor: "var(--lb-track)" }}>
+              {percent !== null && (
+                <span className="flex items-center gap-1 px-1 text-[11.5px] font-semibold tabular-nums" title={charging ? "Charging" : "On battery"}>
+                  <BatIcon size={15} />
+                  {percent}%{charging ? " · charging" : ""}
+                </span>
+              )}
+              <button className="lb-icon-btn lb-focus ms-auto flex h-7 items-center gap-1 px-2 text-[11px]" title="Windows Quick Settings" onClick={() => openPage("native-wifi")}>
+                <SlidersHorizontal size={13} />
+                Windows
+              </button>
+              <button className="lb-icon-btn lb-focus h-7 w-7" title="Settings" aria-label="Windows Settings" onClick={() => openPage("ms-settings:")}>
+                <Settings2 size={14} />
+              </button>
+            </div>
+          </div>
+        )}
+      </Popover>
+    </>
+  );
+}

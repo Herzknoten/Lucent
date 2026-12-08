@@ -836,8 +836,13 @@ mod control_panel_probe {
     #[test]
     fn control_panel_is_in_the_index() {
         let entries = build_index();
-        let cp = entries.iter().find(|e| e.hit.path.eq_ignore_ascii_case(&format!("{APPS_FOLDER_PREFIX}Microsoft.Windows.ControlPanel")));
-        let cp = cp.expect("Control Panel is listed in the AppsFolder");
+        // Either the AppsFolder shell item, or (when a Start-menu "Control Panel.lnk" exists, which wins the
+        // dedup by folded name) that shortcut: Control Panel is findable either way.
+        let cp = entries
+            .iter()
+            .find(|e| e.hit.path.eq_ignore_ascii_case(&format!("{APPS_FOLDER_PREFIX}Microsoft.Windows.ControlPanel")))
+            .or_else(|| entries.iter().find(|e| e.hit.path.to_ascii_lowercase().ends_with("\\control panel.lnk")));
+        let cp = cp.expect("Control Panel is listed in the AppsFolder or as a Start-menu shortcut");
         let hits = rank(&entries, &cp.hit.name, MAX_RESULTS);
         assert!(hits.iter().any(|h| h.path == cp.hit.path), "{} is searchable", cp.hit.name);
         eprintln!("control panel: {} -> {}", cp.hit.name, cp.hit.path);

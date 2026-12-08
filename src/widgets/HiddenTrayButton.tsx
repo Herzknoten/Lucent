@@ -21,7 +21,7 @@ import { UsbDriveRows, useUsbDrives } from "./UsbEjectWidget";
 import { getHub, useHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { useCapture } from "../lib/hitRegions";
-import { errorMessage, ipc } from "../lib/ipc";
+import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { patchSettings, usePreview, useSettings } from "../lib/hooks";
 import type { TrayAction, TrayIcon, WidgetProps } from "../types/lucent";
 
@@ -267,6 +267,14 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
   const holdOpenUntil = useRef(0);
   // USB drives live in this card too: listed under the icons while something is plugged in.
   const usb = useUsbDrives(preview);
+  useEffect(() => {
+    if (preview) return;
+    return subscribe("tray:menu-closed", () => {
+      if (holdOpenUntil.current !== Number.POSITIVE_INFINITY) return;
+      holdOpenUntil.current = 0;
+      closeCard();
+    });
+  }, [preview, closeCard]);
   const closeCardUnlessQuitting = useCallback(() => Date.now() > holdOpenUntil.current && !dragRef.current?.active && closeCard(), [closeCard]);
 
   const run = (icon: TrayIcon, action: TrayAction) => {
@@ -301,9 +309,14 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
       setMenu({ icon, rect });
       return;
     }
-    // The app's menu takes focus: fold the card first so it does not sit under the menu.
-    closeCard();
-    ipc.trayIconAction(icon.id, "menu").catch(() => setMenu({ icon, rect }));
+    // The app's menu takes the focus, which would fold the card at once and leave the menu floating
+    // alone: hold the card open under it until the menu is dismissed (tray:menu-closed), as Windows does.
+    const fromCard = open;
+    if (fromCard) holdOpenUntil.current = Number.POSITIVE_INFINITY;
+    ipc.trayIconMenu(icon.id).catch(() => {
+      if (fromCard) holdOpenUntil.current = 0;
+      setMenu({ icon, rect });
+    });
   };
 
   const togglePin = (icon: TrayIcon) => {
@@ -425,6 +438,7 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
         <div
           ref={stripRef}
           data-testid="tray-pinned"
+          data-no-drag
           className={`lb-card lb-tray-strip flex h-full shrink-0 items-center gap-1 px-1.5 ${vertical ? "flex-col py-1.5" : ""}`}
           data-drop={dragging && drag?.from === "card" ? "" : undefined}
         >

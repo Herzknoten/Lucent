@@ -238,6 +238,7 @@ pub fn run() {
             commands::set_app_mute,
             commands::get_tray_icons,
             commands::tray_icon_action,
+            commands::tray_icon_menu,
             commands::keep_awake_state,
             commands::keep_awake_set,
             commands::network_reach,
