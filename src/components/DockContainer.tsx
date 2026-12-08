@@ -134,6 +134,13 @@ const RIGHT_ZONE = new Set(["hidden-tray", "quick-toggles", "network", "battery"
 function zoneOrder(widgetId: string): number {
   return LEFT_ZONE.has(widgetId) ? 0 : RIGHT_ZONE.has(widgetId) ? 4 : 2;
 }
+/** Stable: the user's order is kept inside each zone. */
+function zoneSorted(items: LayoutItem[]): LayoutItem[] {
+  return items
+    .map((item, i) => ({ item, i, z: zoneOrder(item.widgetId) }))
+    .sort((a, b) => a.z - b.z || a.i - b.i)
+    .map((x) => x.item);
+}
 
 export function DockContainer() {
   const settings = useSettings();
@@ -147,7 +154,10 @@ export function DockContainer() {
   // « Pleine largeur »: a top / bottom bar across the whole edge, flush with it, square corners (like the taskbar).
   const full = !vertical && (settings?.fullWidth ?? false);
   const edgeGap = useHub((s) => s.dockLayout?.edgeMargin) ?? (full ? 0 : settings?.dockOffset ?? 10);
-  const [layout, setLayout] = useState<LayoutItem[] | null>(null);
+  const [rawLayout, setLayout] = useState<LayoutItem[] | null>(null);
+  // Full-width bar: the strip shows zone order (left, middle, right), so drag-reorder, the context menu and persist
+  // all work on that same order; a reorder then saves the layout zone-sorted.
+  const layout = useMemo(() => (full && rawLayout ? zoneSorted(rawLayout) : rawLayout), [rawLayout, full]);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [instant, setInstant] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number; instanceId: string | null } | null>(null);
