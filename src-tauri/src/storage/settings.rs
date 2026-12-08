@@ -374,7 +374,8 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(db: &Db) -> Settings {
-        let Some(json) = db.kv_get("settings") else { return Settings::default() };
+        // First run: the interface follows the Windows display language (upstream defaulted to French).
+        let Some(json) = db.kv_get("settings") else { return Settings { language: crate::i18n::windows_ui_language().into(), ..Settings::default() } };
         let (settings, migrated) = Settings::parse(&json);
         if migrated {
             let _ = settings.save(db);
@@ -382,8 +383,6 @@ impl Settings {
         settings
     }
 
-    /// Parse a stored document, upgrading older revisions. Returns `(settings, changed)`.
-    /// Cut an oversized custom stylesheet at a character boundary.
     /// At most 32 pinned tray apps, each key at most 600 bytes, no duplicates.
     pub fn cap_tray_pinned(&mut self) {
         let mut seen = std::collections::HashSet::new();
@@ -391,6 +390,8 @@ impl Settings {
         self.tray_pinned.truncate(32);
     }
 
+    /// Parse a stored document, upgrading older revisions. Returns `(settings, changed)`.
+    /// Cut an oversized custom stylesheet at a character boundary.
     pub fn cap_custom_css(&mut self) {
         if self.custom_css.len() > MAX_CUSTOM_CSS {
             let mut end = MAX_CUSTOM_CSS;
