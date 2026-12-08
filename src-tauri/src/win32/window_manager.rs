@@ -1095,6 +1095,9 @@ pub struct ForegroundInfo {
     pub has_caption: bool,
     /// WS_THICKFRAME: a resizable frame (normal maximized apps keep it, borderless games drop it).
     pub has_thick_frame: bool,
+    /// The client area is the whole window: the app draws its own title bar (Terminal, Explorer,
+    /// Store / WinUI apps), or has none. A classic captioned window's client area sits below its caption.
+    pub client_fills: bool,
     pub rect: RECT,
     pub monitor: RECT,
 }
@@ -1122,7 +1125,9 @@ pub fn should_hide_for(fg: Option<&ForegroundInfo>, dock_monitor: RECT, d3d_full
     // reserved bar, so it never covers the monitor at all).
     let exact = fg.rect.left == fg.monitor.left && fg.rect.top == fg.monitor.top && fg.rect.right == fg.monitor.right && fg.rect.bottom == fg.monitor.bottom;
     // Not maximized: a maximized custom-frame app (Electron, WinUI) may also fit the monitor exactly.
-    if exact && !fg.zoomed {
+    // The caption bits alone prove nothing: a classic window the user sized to exactly the screen
+    // keeps a real (non-client) title bar, so its client area is smaller than the window.
+    if exact && !fg.zoomed && (!fg.has_caption || fg.client_fills) {
         return true;
     }
     // With a hidden taskbar a *maximized* app window also covers the whole monitor, even while a
@@ -1152,12 +1157,21 @@ pub fn foreground_info(hwnd: HWND) -> Option<ForegroundInfo> {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let mut rect = RECT::default();
         GetWindowRect(hwnd, &mut rect).ok()?;
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        let client_fills = GetClientRect(hwnd, &mut client).is_ok()
+            && ClientToScreen(hwnd, &mut origin).as_bool()
+            && origin.x == rect.left
+            && origin.y == rect.top
+            && client.right == rect.right - rect.left
+            && client.bottom == rect.bottom - rect.top;
         Some(ForegroundInfo {
             class: class_name(hwnd),
             own_process: pid == GetCurrentProcessId(),
             zoomed: IsZoomed(hwnd).as_bool(),
             has_caption: style & WS_CAPTION.0 == WS_CAPTION.0,
             has_thick_frame: style & WS_THICKFRAME.0 != 0,
+            client_fills,
             rect,
             monitor: monitor_rect_of(hwnd)?,
         })
@@ -2172,7 +2186,7 @@ mod tests {
     const MON2: RECT = RECT { left: 1920, top: 0, right: 4480, bottom: 1440 };
 
     fn fg(class: &str, rect: RECT) -> ForegroundInfo {
-        ForegroundInfo { class: class.into(), own_process: false, zoomed: false, has_caption: false, has_thick_frame: false, rect, monitor: MON }
+        ForegroundInfo { class: class.into(), own_process: false, zoomed: false, has_caption: false, has_thick_frame: false, client_fills: true, rect, monitor: MON }
     }
 
     #[test]
@@ -2200,6 +2214,10 @@ mod tests {
         // A normal maximized window overhangs by its frame: the dock stays.
         let maximized = ForegroundInfo { zoomed: true, has_caption: true, has_thick_frame: true, ..fg("Chrome_WidgetWin_1", RECT { left: -8, top: -8, right: 1928, bottom: 1088 }) };
         assert!(!should_hide_for(Some(&maximized), MON, false));
+        // A classic captioned window the user dragged to exactly the screen size is not F11: its
+        // title bar is real non-client area (laptop test run on 9532d8d caught this).
+        let sized = ForegroundInfo { has_caption: true, has_thick_frame: true, client_fills: false, ..fg("Notepad", MON) };
+        assert!(!should_hide_for(Some(&sized), MON, false));
     }
 
     #[test]
