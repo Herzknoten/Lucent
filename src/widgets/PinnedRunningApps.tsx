@@ -11,7 +11,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AppWindow as AppWindowIcon, Clock, FolderOpen, OctagonX, Pin, PinOff, Plus, ShieldCheck, UserRound, VolumeX, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { Popover } from "../components/ui";
 import { WindowPreviewCard } from "../components/WindowPreviewCard";
@@ -29,6 +29,35 @@ const iconCache = new Map<string, string>();
 const inflight = new Map<string, Promise<string | null>>();
 /** Mirrors the backend LRU bound so a long session cannot accumulate icon data URLs. */
 const ICON_CACHE_LIMIT = 64;
+
+// Windows that asked for attention (HSHELL_FLASH), until they are activated: their app button glows,
+// as on the Windows taskbar.
+let flashing = new Set<number>();
+const flashListeners = new Set<() => void>();
+let flashStarted = false;
+function setFlashing(next: Set<number>): void {
+  flashing = next;
+  flashListeners.forEach((l) => l());
+}
+function useFlashing(): Set<number> {
+  if (!flashStarted && typeof window !== "undefined") {
+    flashStarted = true;
+    subscribe("apps:flash", (hwnd) => setFlashing(new Set(flashing).add(hwnd)));
+    subscribe("apps:foreground", (hwnd) => {
+      if (!flashing.has(hwnd)) return;
+      const next = new Set(flashing);
+      next.delete(hwnd);
+      setFlashing(next);
+    });
+  }
+  return useSyncExternalStore(
+    (l) => {
+      flashListeners.add(l);
+      return () => flashListeners.delete(l);
+    },
+    () => flashing,
+  );
+}
 
 function rememberIcon(key: string, url: string): void {
   iconCache.delete(key);
@@ -140,6 +169,8 @@ function AppButton(props: {
   const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
   const ref = useRef<HTMLButtonElement | null>(null);
   const running = app.windows.length > 0;
+  const flash = useFlashing();
+  const attention = !app.isActive && app.windows.some((w) => flash.has(w.hwnd));
   const allMinimized = running && app.windows.every((w) => w.isMinimized);
 
   // macOS dock motion: the icon bounces while its app opens (click or file drop), nothing else.
@@ -216,9 +247,15 @@ function AppButton(props: {
   };
   const closeAll = () => app.windows.forEach((w) => ipc.closeAppWindow(w.hwnd).catch((e) => onError(errorMessage(e))));
 
-  const click = () => {
+  // Windows gestures: Shift+click opens a new instance, Ctrl+Shift+click runs it as administrator.
+  const click = (e?: React.MouseEvent) => {
     if (drag.consumeClick()) return;
     onDismissPreview();
+    if (e?.shiftKey && e.ctrlKey && app.launchPath) {
+      if (canElevate(app.launchPath, app.exePath)) void ipc.launchAppAdmin(app.launchPath).catch((err) => onError(errorMessage(err)));
+      return;
+    }
+    if (e?.shiftKey) return launch(running);
     if (!running) return launch();
     if (app.windows.length === 1) return activate(app.windows[0].hwnd);
     setMenu((m) => !m);
@@ -304,6 +341,7 @@ function AppButton(props: {
         data-mag=""
         data-mag-label={app.name}
         data-app-id={app.id}
+        data-attention={attention ? "" : undefined}
         className="lb-icon-btn lb-focus relative flex h-full shrink-0 flex-col items-center justify-center rounded-[var(--lb-app-radius)]"
         style={{ width: "calc(var(--lb-icon) + 12px)", ...dragStyle }}
         title={app.windows.length === 1 ? app.windows[0].title : app.name}
@@ -318,7 +356,7 @@ function AppButton(props: {
         onWheel={(e) => void onWheel(e)}
         // No autoscroll cursor on the middle button.
         onMouseDown={(e) => e.button === 1 && e.preventDefault()}
-        onClick={click}
+        onClick={(e) => click(e)}
         onPointerEnter={(e) => onHoverStart(app, e.currentTarget)}
         onPointerLeave={onHoverEnd}
         onContextMenu={(e) => {
@@ -333,10 +371,10 @@ function AppButton(props: {
           if (app.exePath) void ipc.appRecentFiles(app.exePath).then(setRecent).catch(() => undefined);
         }}
         onAuxClick={(e) => {
+          // Middle click opens a new instance, as on the Windows taskbar (Close lives in the menu).
           if (e.button !== 1) return;
           onDismissPreview();
-          if (running) closeAll();
-          else launch();
+          launch(running);
         }}
       >
         <span

@@ -278,6 +278,8 @@ export interface AppEvents {
   "glass:frame": number;
   "glass:panel": number;
   "apps:foreground": number;
+  /** HSHELL_FLASH: this window asks for attention. */
+  "apps:flash": number;
   /** A volume arrived or was removed (USB widget re-lists). */
   "usb:changed": null;
   /** Win+1 … Win+9 (1-9) and Win+0 (10): open or focus the dock's Nth app. */

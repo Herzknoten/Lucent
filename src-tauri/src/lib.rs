@@ -418,6 +418,9 @@ pub fn run() {
                 SentinelEvent::BrightnessChanged(percent) => {
                     let _ = sentinel_handle.emit("brightness:changed", percent);
                 }
+                SentinelEvent::Flash(hwnd) => {
+                    let _ = window_manager::emit_to_docks(&sentinel_handle, "apps:flash", hwnd as i64);
+                }
                 SentinelEvent::ForegroundChanged(hwnd) => {
                     // Alt+Tab / Win key out of a fullscreen game: re-evaluate the dock right now.
                     window_manager::notify_foreground_changed();

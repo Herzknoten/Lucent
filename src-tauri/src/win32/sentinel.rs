@@ -6,6 +6,7 @@
 //! * "TaskbarCreated" broadcast (Explorer restart) -> re-apply taskbar mode
 //! * EVENT_SYSTEM_FOREGROUND WinEvent hook -> last external foreground window
 //! * opt-in Alt+Space search hotkey (`searchHotkey`), registered and released on this thread
+//! * shell hook (RegisterShellHookWindow): HSHELL_FLASH, an app asking for attention (FlashWindowEx)
 //! * the work-area appbars of « Réserver l'espace » (appbar.rs), which need a thread that pumps messages
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
@@ -20,7 +21,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW,
-    MSG, RegisterClassW, RegisterWindowMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    MSG, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WNDCLASSW,
     WM_CLOSE, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP, LWA_ALPHA,
     SetLayeredWindowAttributes, ShowWindow, SW_SHOWNOACTIVATE, DestroyWindow, PostThreadMessageW, WM_QUIT, WM_DEVICECHANGE,
@@ -62,12 +63,18 @@ pub enum SentinelEvent {
     SearchHotkey,
     /// Ctrl+Alt+Shift+B: snapshot Lucent's state, then open the bug report.
     BugReportHotkey,
+    /// HSHELL_FLASH: this window wants attention (a chat message, a finished task); its app button
+    /// highlights until the window is activated.
+    Flash(isize),
 }
 
 type Callback = Box<dyn Fn(SentinelEvent) + Send + Sync>;
 
 static CALLBACK: OnceCell<Callback> = OnceCell::new();
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+static SHELLHOOK_MSG: AtomicU32 = AtomicU32::new(0);
+/// winuser.h: HSHELL_REDRAW | HSHELL_HIGHBIT.
+const HSHELL_FLASH: usize = 0x8006;
 static LAST_EXTERNAL_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
 /// Sentinel thread id (0 = not running), for `stop`.
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
@@ -187,6 +194,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 dispatch(SentinelEvent::TaskbarRecreated);
                 return LRESULT(0);
             }
+            let shell = SHELLHOOK_MSG.load(Ordering::SeqCst);
+            if shell != 0 && msg == shell {
+                if wparam.0 == HSHELL_FLASH {
+                    dispatch(SentinelEvent::Flash(lparam.0));
+                }
+                return LRESULT(0);
+            }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
     }
@@ -264,6 +278,11 @@ pub fn start(callback: Callback) {
 
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // The shell's window notifications (the hidden taskbar no longer shows a flashing app).
+            SHELLHOOK_MSG.store(RegisterWindowMessageW(w!("SHELLHOOK")), Ordering::SeqCst);
+            if !RegisterShellHookWindow(hwnd).as_bool() {
+                eprintln!("[lucent] RegisterShellHookWindow failed: no attention highlights");
+            }
 
             if let Err(err) = RegisterHotKey(
                 Some(hwnd),
