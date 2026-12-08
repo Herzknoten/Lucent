@@ -60,6 +60,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongW, SetForegroundWindow,
     GetWindowRect, GetWindowTextLengthW, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, SW_SHOW, ShowWindow, WM_APP, WM_CLOSE,
     WM_CONTEXTMENU, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WS_CAPTION, WS_EX_TOOLWINDOW,
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
 };
 use windows::core::{BOOL, GUID, PCWSTR, PWSTR, w};
 
@@ -833,7 +834,25 @@ pub fn wait_closed(shown: &[isize], max: Duration) {
         if !open {
             return;
         }
+        // The expanded tray card is a topmost Lucent window that is re-raised when it updates, so a
+        // menu opened from it can land behind it. Keep the menu on top while it is open.
+        raise_menus(shown);
         std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+/// Bring the app's menu windows to the top of the topmost band, above Lucent's own windows. Only
+/// windows that are already topmost (menus are: class #32768, and Qt / Electron popup menus) are
+/// touched: a normal window is never made topmost by this.
+fn raise_menus(shown: &[isize]) {
+    for &h in shown {
+        let hwnd = HWND(h as *mut _);
+        unsafe {
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TOPMOST.0 != 0 && IsWindowVisible(hwnd).as_bool() {
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
     }
 }
 
@@ -845,6 +864,9 @@ pub fn open_menu(id: &str) -> Result<Vec<isize>, String> {
         return Err("this app is no longer running".into());
     }
     let shown = post_tray_click(&target.pids, true);
+    if let Some(windows) = &shown {
+        raise_menus(windows);
+    }
     crate::win32::exit_log(&format!("tray menu: {} answered={}", target.exe, shown.as_ref().map_or(0, Vec::len)));
     shown.ok_or_else(|| "menu-unavailable".into())
 }

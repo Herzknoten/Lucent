@@ -651,6 +651,15 @@ export function DockContainer() {
     ["--lb-card-radius" as string]: full ? "6px" : `${concentric(dockRadius, size.padding)}px`,
     // Side dock: 25 % thicker than the preset (square tiles and icons grow with it; Large = 72.5 px, inside
     // the backend's 80 px VERTICAL_THICKNESS column).
+    // Full-width bar: one Windows 11 rhythm on both sides. App icons at half the bar height in buttons
+    // 20 px wider (24 in 44 at the 48 px preset), the same 4 px gap between every item, 8 px from the
+    // screen edges. The floating dock keeps its own, larger metrics.
+    ...(full && !vertical && {
+      ["--lb-icon" as string]: `${Math.round(size.height / 2)}px`,
+      ["--lb-app-slot" as string]: "calc(var(--lb-icon) + 20px)",
+      ["--lb-gap" as string]: "4px",
+      ["--lb-padding-x" as string]: "8px",
+    }),
     ...(vertical && { ["--lb-height" as string]: `${size.height * SIDE_SCALE}px`, ["--lb-icon" as string]: `${Math.round(size.icon * SIDE_SCALE)}px` }),
     height: vertical ? undefined : "var(--lb-height)",
     width: vertical ? "var(--lb-height)" : full ? "100%" : undefined,

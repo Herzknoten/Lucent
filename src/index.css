@@ -2060,11 +2060,18 @@ html[data-eco="true"] .lb-stack-pulse {
   opacity: 0.7;
 }
 
-/* Full bar, right zone: packed like the Windows notification area. Tray, keep-awake, status and
-   clock sit 2 px apart (the strip's gap is 6 px), and the clock hugs its text instead of filling a
-   fixed 1x1 unit, so the time ends close to the screen edge. */
-.lb-pill[data-full] [data-zone="4"] + [data-zone="4"] {
-  margin-inline-start: -4px;
+/* Full bar, right zone: packed like the Windows notification area (the 4 px gap and 8 px edge come
+   from DockContainer's full-bar tokens). Tray-style tiles are 32 px icon buttons, Start matches an app
+   button, and the clock hugs its text instead of filling a fixed 1x1 unit. */
+.lb-pill[data-full] .lb-card[data-fit="icon"] {
+  min-width: 32px;
+  padding-inline: 8px;
+}
+.lb-pill[data-full] .lb-card[data-fit="value"] {
+  padding-inline: 8px;
+}
+.lb-pill[data-full] .lb-winbtn:not([style*="width"]) {
+  width: var(--lb-app-slot);
 }
 .lb-pill[data-full] [data-widget="clock"] .lb-card {
   width: auto !important;
