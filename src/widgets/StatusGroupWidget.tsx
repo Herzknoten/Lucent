@@ -132,13 +132,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
         {page === "wifi" ? (
           <WifiView radioOn={state("wifi")} openPage={openPage} radio={radio("wifi")} onBack={() => setPage("main")} />
         ) : page === "battery" ? (
-          <div>
-            <button className="lb-icon-btn lb-focus mb-1 flex h-7 items-center gap-1 px-2 text-[11.5px]" onClick={() => setPage("main")}>
-              <ChevronRight size={13} style={{ transform: "scaleX(-1)" }} />
-              Back
-            </button>
-            <BatteryPanel history={history} open={open && page === "battery"} />
-          </div>
+          <BatteryPanel history={history} open={open && page === "battery"} onBack={() => setPage("main")} />
         ) : page === "bluetooth" ? (
           <BluetoothView radioOn={state("bluetooth")} openPage={openPage} radio={radio("bluetooth")} onBack={() => setPage("main")} />
         ) : (

@@ -211,7 +211,7 @@ function duration(seconds: number): string {
 
 /** The Battery tile's panel: charge, state, time left, power, capacity and wear, a charge graph, the
  *  apps using the most CPU (Windows has no per-app energy API), and Windows' own power settings. */
-export function BatteryPanel({ history, open }: { history: TelemetrySample[]; open: boolean }) {
+export function BatteryPanel({ history, open, onBack }: { history: TelemetrySample[]; open: boolean; onBack?: () => void }) {
   const [details, setDetails] = useState<BatteryDetails | null>(null);
   const [top, setTop] = useState<TopProcesses | null>(null);
   useEffect(() => {
@@ -238,7 +238,7 @@ export function BatteryPanel({ history, open }: { history: TelemetrySample[]; op
   const open_ = (uri: string) => void ipc.openTarget(uri).catch(() => undefined);
   return (
     <div data-testid="battery-panel">
-      <PanelHeader title="Battery" value={percent === null ? "–" : `${percent}%`} sub={state} />
+      <PanelHeader title="Battery" value={percent === null ? "–" : `${percent}%`} sub={state} onBack={onBack} />
       <PanelSection>
         <PanelGraph values={values} max={100} color={batteryColor(last) === "var(--lb-text)" ? "var(--lb-accent)" : batteryColor(last)} caption="Charge, recent minutes" />
       </PanelSection>
@@ -270,8 +270,8 @@ export function BatteryPanel({ history, open }: { history: TelemetrySample[]; op
       )}
       <PanelLinks
         links={[
-          { label: "Power & battery settings", onClick: () => open_("ms-settings:batterysaver") },
-          { label: "Battery usage per app", onClick: () => open_("ms-settings:batterysaver-usagedetails") },
+          { label: "Power settings", onClick: () => open_("ms-settings:batterysaver") },
+          { label: "Usage per app", onClick: () => open_("ms-settings:batterysaver-usagedetails") },
         ]}
       />
     </div>

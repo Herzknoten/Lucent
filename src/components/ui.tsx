@@ -571,13 +571,22 @@ function Letter(props: { bg: string; letter: string; size: number; color?: strin
 // ---------------------------------------------------------------------------------------------
 
 export const PANEL_WIDTH = 320;
-export const PANEL_GRAPH_HEIGHT = 44;
+export const PANEL_GRAPH_HEIGHT = 36;
 
-export function PanelHeader(props: { title: ReactNode; value?: ReactNode; sub?: ReactNode }) {
+export function PanelHeader(props: { title: ReactNode; value?: ReactNode; sub?: ReactNode; onBack?: () => void }) {
   return (
-    <div className="px-1 pb-2">
+    <div className="px-1 pb-1.5">
       <div className="flex items-baseline justify-between gap-3">
-        <span className="text-[13px] font-semibold">{props.title}</span>
+        <span className="flex items-baseline gap-1 text-[13px] font-semibold">
+          {props.onBack && (
+            <button className="lb-icon-btn lb-focus -ms-1 h-6 w-6 self-center" aria-label="Back" onClick={props.onBack}>
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden>
+                <path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          )}
+          {props.title}
+        </span>
         {props.value !== undefined && <span className="text-[13px] font-semibold tabular-nums">{props.value}</span>}
       </div>
       {props.sub && <div className="mt-0.5 text-[11.5px] lb-muted">{props.sub}</div>}
@@ -587,8 +596,8 @@ export function PanelHeader(props: { title: ReactNode; value?: ReactNode; sub?: 
 
 export function PanelSection(props: { title?: ReactNode; children: ReactNode }) {
   return (
-    <div className="border-t px-1 py-2" style={{ borderColor: "var(--lb-track)" }}>
-      {props.title && <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-wide lb-faint">{props.title}</div>}
+    <div className="border-t px-1 py-1.5" style={{ borderColor: "var(--lb-track)" }}>
+      {props.title && <div className="mb-0.5 text-[10.5px] font-semibold uppercase tracking-wide lb-faint">{props.title}</div>}
       {props.children}
     </div>
   );
@@ -596,7 +605,7 @@ export function PanelSection(props: { title?: ReactNode; children: ReactNode }) 
 
 export function PanelRow(props: { label: ReactNode; value: ReactNode; title?: string }) {
   return (
-    <div className="flex h-[22px] items-center justify-between gap-3 text-[12px]" title={props.title}>
+    <div className="flex h-[20px] items-center justify-between gap-3 text-[12px]" title={props.title}>
       <span className="truncate lb-muted">{props.label}</span>
       <span className="shrink-0 text-end tabular-nums">{props.value}</span>
     </div>
@@ -605,16 +614,15 @@ export function PanelRow(props: { label: ReactNode; value: ReactNode; title?: st
 
 export function PanelGraph(props: { values: number[]; color?: string; max?: number; caption?: ReactNode }) {
   return (
-    <div>
+    <div title={typeof props.caption === "string" ? props.caption : undefined}>
       <Sparkline values={props.values} width={PANEL_WIDTH - 32} height={PANEL_GRAPH_HEIGHT} color={props.color} max={props.max} />
-      {props.caption && <div className="mt-0.5 text-[10.5px] lb-faint">{props.caption}</div>}
     </div>
   );
 }
 
 export function PanelLinks(props: { links: { label: ReactNode; onClick: () => void }[] }) {
   return (
-    <div className="flex flex-wrap gap-1.5 border-t px-1 pt-2" style={{ borderColor: "var(--lb-track)" }}>
+    <div className="flex flex-wrap gap-1.5 border-t px-1 pt-1.5" style={{ borderColor: "var(--lb-track)" }}>
       {props.links.map((l, i) => (
         <button key={i} className="lb-icon-btn lb-focus h-7 px-2.5 text-[11.5px]" onClick={l.onClick}>
           {l.label}
