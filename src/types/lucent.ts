@@ -534,6 +534,23 @@ export interface TrayIcon {
 }
 
 /** Keep awake (SetThreadExecutionState held by Lucent). */
+/** The Battery panel's details (win32/battery.rs). Unknown values are null. */
+export interface BatteryDetails {
+  present: boolean;
+  percent: number | null;
+  onAc: boolean;
+  charging: boolean;
+  secondsLeft: number | null;
+  rateWatts: number | null;
+  voltage: number | null;
+  designMwh: number | null;
+  fullMwh: number | null;
+  remainingMwh: number | null;
+  healthPercent: number | null;
+  cycleCount: number | null;
+  chemistry: string | null;
+}
+
 export interface KeepAwakeState {
   active: boolean;
   /** Unix ms when it turns itself off; null while active = until turned off. */

@@ -605,6 +605,12 @@ pub async fn tray_icon_action(id: String, action: String) -> Result<tray_icons::
     blocking(move || tray_icons::act(&id, action)).await
 }
 
+/// The Battery panel's details (driver capacity, cycles, rate), read when the panel opens.
+#[tauri::command]
+pub async fn battery_details() -> Result<crate::win32::battery::BatteryDetails, String> {
+    blocking(|| Ok(crate::win32::battery::details())).await
+}
+
 #[tauri::command]
 pub fn keep_awake_state() -> crate::win32::keep_awake::KeepAwake {
     crate::win32::keep_awake::current()

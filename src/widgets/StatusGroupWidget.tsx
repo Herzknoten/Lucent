@@ -10,9 +10,9 @@ import { BluetoothView, WifiView } from "../components/SystemMenu";
 import { Popover, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
-import { patchSettings, usePreview, useSettings } from "../lib/hooks";
+import { patchSettings, usePreview, useSettings, useTelemetry } from "../lib/hooks";
 import type { BrightnessDisplay, KeepAwakeState, WidgetProps } from "../types/lucent";
-import { batteryColor, useRadios } from "./SystemWidgets";
+import { BatteryPanel, batteryColor, useRadios } from "./SystemWidgets";
 import { setAudio, useAudio, volumeLevel, VolumeGlyph, VolumeSlider } from "./VolumeWidget";
 
 function batteryGlyph(percent: number | null, charging: boolean): LucideIcon {
@@ -63,7 +63,8 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const audio = useAudio();
   const ref = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const [page, setPage] = useState<"main" | "wifi" | "bluetooth">("main");
+  const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery">("main");
+  const history = useTelemetry();
   const [awake, setAwake] = useState<KeepAwakeState | null>(null);
   const [brightness, setBrightness] = useState<BrightnessDisplay | null>(null);
 
@@ -130,6 +131,14 @@ export function StatusGroupWidget({ span }: WidgetProps) {
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={336} testId="control-center">
         {page === "wifi" ? (
           <WifiView radioOn={state("wifi")} openPage={openPage} radio={radio("wifi")} onBack={() => setPage("main")} />
+        ) : page === "battery" ? (
+          <div>
+            <button className="lb-icon-btn lb-focus mb-1 flex h-7 items-center gap-1 px-2 text-[11.5px]" onClick={() => setPage("main")}>
+              <ChevronRight size={13} style={{ transform: "scaleX(-1)" }} />
+              Back
+            </button>
+            <BatteryPanel history={history} open={open && page === "battery"} />
+          </div>
         ) : page === "bluetooth" ? (
           <BluetoothView radioOn={state("bluetooth")} openPage={openPage} radio={radio("bluetooth")} onBack={() => setPage("main")} />
         ) : (
@@ -186,10 +195,16 @@ export function StatusGroupWidget({ span }: WidgetProps) {
             )}
             <div className="flex items-center gap-1.5 border-t pt-2" style={{ borderColor: "var(--lb-track)" }}>
               {percent !== null && (
-                <span className="flex items-center gap-1 px-1 text-[11.5px] font-semibold tabular-nums" title={charging ? "Charging" : "On battery"}>
-                  <BatIcon size={15} />
+                <button
+                  data-testid="cc-battery"
+                  className="lb-icon-btn lb-focus flex h-7 items-center gap-1 px-2 text-[11.5px] font-semibold tabular-nums"
+                  title="Battery details"
+                  onClick={() => setPage("battery")}
+                >
+                  <BatIcon size={15} style={{ color: charging ? "var(--lb-green)" : undefined }} />
                   {percent}%{charging ? " · charging" : ""}
-                </span>
+                  <ChevronRight size={12} className="opacity-70" />
+                </button>
               )}
               <button className="lb-icon-btn lb-focus ms-auto flex h-7 items-center gap-1 px-2 text-[11px]" title="Windows Quick Settings" onClick={() => openPage("native-wifi")}>
                 <SlidersHorizontal size={13} />

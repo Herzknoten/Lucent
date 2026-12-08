@@ -19,7 +19,7 @@ import type {
   TopProcesses,
   PathHit,
   TrayAction,
-  KeepAwakeState,
+  BatteryDetails, KeepAwakeState,
   TrayIcon,
   TrayOutcome,
   AudioState,
@@ -146,6 +146,7 @@ export const ipc = {
   /** The app's own tray menu; `tray:menu-closed` follows when it is dismissed. */
   trayIconMenu: (id: string) => invoke<void>("tray_icon_menu", { id }),
   keepAwakeState: () => invoke<KeepAwakeState>("keep_awake_state"),
+  batteryDetails: () => invoke<BatteryDetails>("battery_details"),
   /** `minutes`: 0 = off, null = until turned off. */
   keepAwakeSet: (minutes: number | null, display: boolean) => invoke<KeepAwakeState>("keep_awake_set", { minutes, display }),
 

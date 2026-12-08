@@ -976,7 +976,21 @@ export function WindowsButton() {
             </span>
           </>
         ) : !url ? (
-          <img src={appCapsuleUrl(iconTheme ?? undefined)} alt="" draggable={false} className="aspect-square h-full shrink-0" />
+          <>
+            <img src={appCapsuleUrl(iconTheme ?? undefined)} alt="" draggable={false} className="lb-start-brand aspect-square h-full shrink-0" />
+            <span className="lb-start-grid shrink-0 items-center justify-center" aria-hidden>
+              <svg viewBox="0 0 20 20" style={{ width: "calc(var(--lb-icon) - 4px)", height: "calc(var(--lb-icon) - 4px)" }}>
+                {[
+                  [0, 0],
+                  [10.5, 0],
+                  [0, 10.5],
+                  [10.5, 10.5],
+                ].map(([x, y]) => (
+                  <rect key={`${x}-${y}`} x={x} y={y} width="9.5" height="9.5" rx="1.6" fill="var(--lb-accent)" />
+                ))}
+              </svg>
+            </span>
+          </>
         ) : hidden ? null : eco && !hover && mayAnimate(shown) ? (
           // « Mode économie »: an animated picture plays only under the pointer, like the Image Frame.
           <StillFrame url={shown} fit={fit} ratio={ratio} />

@@ -2115,3 +2115,11 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-pill[data-full] .lb-start-brand {
   display: none;
 }
+/* The capsule-image Start button carries an inline tile fill; on the full bar it is a plain button. */
+.lb-pill[data-full] .lb-winbtn {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.lb-pill[data-full] .lb-winbtn:hover {
+  background: var(--lb-card-hover) !important;
+}

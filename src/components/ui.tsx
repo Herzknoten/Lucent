@@ -563,3 +563,63 @@ function Letter(props: { bg: string; letter: string; size: number; color?: strin
     </Tile>
   );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Info panels: one shared look for every right-zone tile's popup (iStat Menus style). A header line,
+// sections divided by hairlines, a history graph of one fixed height, label / value rows (label in the
+// secondary colour, value right-aligned in tabular figures), then footer links.
+// ---------------------------------------------------------------------------------------------
+
+export const PANEL_WIDTH = 320;
+export const PANEL_GRAPH_HEIGHT = 44;
+
+export function PanelHeader(props: { title: ReactNode; value?: ReactNode; sub?: ReactNode }) {
+  return (
+    <div className="px-1 pb-2">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="text-[13px] font-semibold">{props.title}</span>
+        {props.value !== undefined && <span className="text-[13px] font-semibold tabular-nums">{props.value}</span>}
+      </div>
+      {props.sub && <div className="mt-0.5 text-[11.5px] lb-muted">{props.sub}</div>}
+    </div>
+  );
+}
+
+export function PanelSection(props: { title?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="border-t px-1 py-2" style={{ borderColor: "var(--lb-track)" }}>
+      {props.title && <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-wide lb-faint">{props.title}</div>}
+      {props.children}
+    </div>
+  );
+}
+
+export function PanelRow(props: { label: ReactNode; value: ReactNode; title?: string }) {
+  return (
+    <div className="flex h-[22px] items-center justify-between gap-3 text-[12px]" title={props.title}>
+      <span className="truncate lb-muted">{props.label}</span>
+      <span className="shrink-0 text-end tabular-nums">{props.value}</span>
+    </div>
+  );
+}
+
+export function PanelGraph(props: { values: number[]; color?: string; max?: number; caption?: ReactNode }) {
+  return (
+    <div>
+      <Sparkline values={props.values} width={PANEL_WIDTH - 32} height={PANEL_GRAPH_HEIGHT} color={props.color} max={props.max} />
+      {props.caption && <div className="mt-0.5 text-[10.5px] lb-faint">{props.caption}</div>}
+    </div>
+  );
+}
+
+export function PanelLinks(props: { links: { label: ReactNode; onClick: () => void }[] }) {
+  return (
+    <div className="flex flex-wrap gap-1.5 border-t px-1 pt-2" style={{ borderColor: "var(--lb-track)" }}>
+      {props.links.map((l, i) => (
+        <button key={i} className="lb-icon-btn lb-focus h-7 px-2.5 text-[11.5px]" onClick={l.onClick}>
+          {l.label}
+        </button>
+      ))}
+    </div>
+  );
+}

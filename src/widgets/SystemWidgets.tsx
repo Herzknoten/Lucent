@@ -27,12 +27,12 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BluetoothView, WifiView } from "../components/SystemMenu";
-import { Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
+import { PANEL_WIDTH, PanelGraph, PanelHeader, PanelLinks, PanelRow, PanelSection, Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { formatBytesPerSecond, formatGb, formatPercent } from "../lib/format";
 import { errorMessage, ipc } from "../lib/ipc";
 import { patchSettings, usePolled, usePreview, useSettings, useTelemetry } from "../lib/hooks";
-import type { KeyboardLayoutEntry, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
+import type { BatteryDetails, KeyboardLayoutEntry, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
 
 // ---------------------------------------------------------------- quick toggles
 
@@ -195,6 +195,76 @@ export function batteryColor(s: TelemetrySample | undefined): string {
   if (!s || s.batteryPercent === null) return "var(--lb-text)";
   if (s.charging) return "var(--lb-green)";
   return s.batteryPercent <= 15 ? "var(--lb-red)" : "var(--lb-text)";
+}
+
+function duration(seconds: number): string {
+  const m = Math.round(seconds / 60);
+  return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min` : `${m} min`;
+}
+
+/** The Battery tile's panel: charge, state, time left, power, capacity and wear, a charge graph, the
+ *  apps using the most CPU (Windows has no per-app energy API), and Windows' own power settings. */
+export function BatteryPanel({ history, open }: { history: TelemetrySample[]; open: boolean }) {
+  const [details, setDetails] = useState<BatteryDetails | null>(null);
+  const [top, setTop] = useState<TopProcesses | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    const load = () => {
+      void ipc.batteryDetails().then((d) => alive && setDetails(d)).catch(() => undefined);
+      void ipc.topProcesses().then((p) => alive && setTop(p)).catch(() => undefined);
+    };
+    load();
+    const id = window.setInterval(load, 5_000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [open]);
+  const last = history[history.length - 1];
+  const percent = details?.percent ?? last?.batteryPercent ?? null;
+  const charging = details?.charging ?? last?.charging ?? false;
+  const onAc = details?.onAc ?? charging;
+  const state = charging ? "Charging" : onAc ? (percent === 100 ? "Fully charged" : "Plugged in, not charging") : "On battery";
+  const left = details?.secondsLeft ?? null;
+  const values = history.map((s) => s.batteryPercent).filter((v): v is number => v !== null);
+  const open_ = (uri: string) => void ipc.openTarget(uri).catch(() => undefined);
+  return (
+    <div data-testid="battery-panel">
+      <PanelHeader title="Battery" value={percent === null ? "–" : `${percent}%`} sub={state} />
+      <PanelSection>
+        <PanelGraph values={values} max={100} color={batteryColor(last) === "var(--lb-text)" ? "var(--lb-accent)" : batteryColor(last)} caption="Charge, recent minutes" />
+      </PanelSection>
+      <PanelSection title="Power">
+        <PanelRow label="Power source" value={onAc ? "Mains (AC adapter)" : "Battery"} />
+        {left !== null && <PanelRow label={charging ? "Time to full" : "Time to empty"} value={duration(left)} />}
+        {details?.rateWatts != null && <PanelRow label={details.rateWatts > 0 ? "Charging at" : "Drawing"} value={`${Math.abs(details.rateWatts).toFixed(1)} W`} />}
+        {details?.voltage != null && <PanelRow label="Voltage" value={`${details.voltage.toFixed(2)} V`} />}
+      </PanelSection>
+      {details && (details.fullMwh != null || details.cycleCount != null) && (
+        <PanelSection title="Health">
+          {details.healthPercent != null && <PanelRow label="Capacity vs design" value={`${details.healthPercent.toFixed(1)}%`} />}
+          {details.fullMwh != null && <PanelRow label="Full charge" value={`${(details.fullMwh / 1000).toFixed(1)} Wh`} />}
+          {details.designMwh != null && <PanelRow label="Design capacity" value={`${(details.designMwh / 1000).toFixed(1)} Wh`} />}
+          {details.cycleCount != null && <PanelRow label="Cycle count" value={details.cycleCount} />}
+          {details.chemistry && <PanelRow label="Chemistry" value={details.chemistry} />}
+        </PanelSection>
+      )}
+      {top && top.cpu.length > 0 && (
+        <PanelSection title="Using the most CPU">
+          {top.cpu.slice(0, 5).map((p) => (
+            <PanelRow key={p.name} label={p.name} value={`${p.percent.toFixed(1)}%`} />
+          ))}
+        </PanelSection>
+      )}
+      <PanelLinks
+        links={[
+          { label: "Power & battery settings", onClick: () => open_("ms-settings:batterysaver") },
+          { label: "Battery usage per app", onClick: () => open_("ms-settings:batterysaver-usagedetails") },
+        ]}
+      />
+    </div>
+  );
 }
 
 function batteryIcon(s: TelemetrySample): LucideIcon {
@@ -442,8 +512,8 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
   const preview = usePreview();
   const [open, setOpen] = useState(false);
   const cardRef = useRef<HTMLDivElement | null>(null);
-  // Battery has nothing more to show; every other hardware tile opens the monitor.
-  const hasFlyout = metric !== "battery";
+  // Every hardware tile opens a panel: the battery its own, the others the system monitor.
+  const hasFlyout = true;
   const toggle = hasFlyout && !preview ? () => setOpen((o) => !o) : undefined;
   const label = t(spec.label);
   const history = useTelemetry();
@@ -454,9 +524,15 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
   const values = history.map(spec.value).filter((v): v is number => v !== null);
   const max = last && spec.max ? spec.max(last) : undefined;
   const flyout = hasFlyout && (
-    <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={400} testId="system-monitor-flyout">
-      <SystemMonitorPanel history={history} open={open} />
-    </Popover>
+    metric === "battery" ? (
+      <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={PANEL_WIDTH} testId="battery-flyout">
+        <BatteryPanel history={history} open={open} />
+      </Popover>
+    ) : (
+      <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={400} testId="system-monitor-flyout">
+        <SystemMonitorPanel history={history} open={open} />
+      </Popover>
+    )
   );
 
   if (metric === "storage" && last) {
