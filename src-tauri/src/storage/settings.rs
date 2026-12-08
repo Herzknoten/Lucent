@@ -488,8 +488,10 @@ impl Settings {
     }
 
     /// The dock's band comes off the work area: « Réserver l'espace » with a dock that stays on screen.
+    /// A full-width bar reserves its band like the Windows taskbar does (maximized windows stop above it,
+    /// fullscreen ones cover it and hide it), except beside the native taskbar after a restore.
     pub fn reserves_space(&self) -> bool {
-        self.window_overlap == "reserve" && !self.auto_hide_dock
+        (self.window_overlap == "reserve" || (self.full_bar() && self.taskbar_mode != "native")) && !self.auto_hide_dock
     }
 
     /// A full-width bar: the setting on a top / bottom dock (side docks stay columns).
@@ -554,6 +556,10 @@ mod tests {
         assert!(s.reserves_space());
         let (s, _) = Settings::parse(r#"{"schema":8,"windowOverlap":"reserve","autoHideDock":true}"#);
         assert!(!s.reserves_space(), "an auto-hiding dock never keeps a band of the screen");
+        let (s, _) = Settings::parse(r#"{"schema":8,"fullWidth":true,"position":"bottom","autoHideDock":false}"#);
+        assert!(s.reserves_space(), "a full-width bar reserves its band like the taskbar");
+        let (s, _) = Settings::parse(r#"{"schema":8,"fullWidth":true,"position":"left","autoHideDock":false}"#);
+        assert!(!s.reserves_space(), "a side column is not a full bar");
         let (s, _) = Settings::parse(r#"{"schema":8,"timeFormat":"24h"}"#);
         assert_eq!(s.time_format, "24h");
         let (s, _) = Settings::parse(r#"{"schema":8,"timeFormat":"25h"}"#);

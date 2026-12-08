@@ -57,6 +57,9 @@ html[dir="rtl"] {
   --lb-card-radius: 15px;
   /* Floating menus / popovers; rows inside are concentric (outer - padding). */
   --lb-menu-radius: 20px;
+  /* Small controls inside cards and menus (toggle tiles, app buttons, rows). */
+  --lb-control-radius: 10px;
+  --lb-app-radius: 12px;
   --lb-icon: 30px;
   --lb-font: 12px;
   --lb-small: 10px;
@@ -1965,4 +1968,12 @@ html[data-eco="true"] .lb-stack-pulse {
   .lb-stack-pulse {
     animation: none;
   }
+}
+
+/* Full-width bar: Windows 11 corner metrics. The bar itself is flush (radius 0, set by the dock);
+   flyouts and menus use the 8 px overlay radius, controls 4 px, app buttons 6 px. */
+:root[data-bar="full"] {
+  --lb-menu-radius: 8px;
+  --lb-control-radius: 4px;
+  --lb-app-radius: 6px;
 }

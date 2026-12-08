@@ -28,7 +28,7 @@ function Tile(props: { icon: LucideIcon; label: string; sub?: string; on: boolea
     <div
       data-testid={props.testId}
       className="flex h-[52px] min-w-0 overflow-hidden"
-      style={{ borderRadius: 10, background: active ? "var(--lb-accent)" : "rgb(255 255 255 / 0.07)", color: active ? "#fff" : "var(--lb-text)", opacity: on === null ? 0.45 : 1 }}
+      style={{ borderRadius: "var(--lb-control-radius)", background: active ? "var(--lb-accent)" : "rgb(255 255 255 / 0.07)", color: active ? "#fff" : "var(--lb-text)", opacity: on === null ? 0.45 : 1 }}
     >
       <button
         className="lb-focus flex min-w-0 flex-1 flex-col items-start justify-center gap-0.5 border-none bg-transparent px-2.5 text-start"

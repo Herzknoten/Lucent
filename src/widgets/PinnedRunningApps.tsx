@@ -304,7 +304,7 @@ function AppButton(props: {
         data-mag=""
         data-mag-label={app.name}
         data-app-id={app.id}
-        className="lb-icon-btn lb-focus relative flex h-full shrink-0 flex-col items-center justify-center rounded-[12px]"
+        className="lb-icon-btn lb-focus relative flex h-full shrink-0 flex-col items-center justify-center rounded-[var(--lb-app-radius)]"
         style={{ width: "calc(var(--lb-icon) + 12px)", ...dragStyle }}
         title={app.windows.length === 1 ? app.windows[0].title : app.name}
         onPointerDown={(e) => {

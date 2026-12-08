@@ -42,7 +42,7 @@ const CARD_WIDTH = COLUMNS * ICON + (COLUMNS - 1) * GAP + 2 * PAD + 2;
 const REFRESH_MS = 3000;
 
 const CARD_SURFACE: CSSProperties = {
-  borderRadius: 16,
+  borderRadius: "var(--lb-menu-radius)",
   // The theme's popover finish (clear glossy sheen on the liquid-glass themes).
   background: "var(--lb-menu)",
   backdropFilter: "blur(30px) saturate(160%)",
@@ -155,7 +155,7 @@ function TrayMenu(props: { menu: MenuState; pinned: boolean; onTogglePin: (icon:
       role="menu"
       data-testid="tray-menu"
       className="lb-menu lb-pop fixed z-[100] p-1.5"
-      style={{ ...style, borderRadius: 14, color: "var(--lb-text)" }}
+      style={{ ...style, borderRadius: "var(--lb-menu-radius)", color: "var(--lb-text)" }}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => e.stopPropagation()}
     >

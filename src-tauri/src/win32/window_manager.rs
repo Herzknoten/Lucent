@@ -1116,6 +1116,15 @@ pub fn should_hide_for(fg: Option<&ForegroundInfo>, dock_monitor: RECT, d3d_full
     if !covers {
         return false;
     }
+    // Exactly the monitor, no frame overhang: F11 / fullscreen video in apps that keep their caption
+    // and frame style bits (Store / WinUI apps, Explorer, Terminal, some Electron apps). A maximized
+    // window that keeps a frame overhangs the monitor by its border instead (and stops above a
+    // reserved bar, so it never covers the monitor at all).
+    let exact = fg.rect.left == fg.monitor.left && fg.rect.top == fg.monitor.top && fg.rect.right == fg.monitor.right && fg.rect.bottom == fg.monitor.bottom;
+    // Not maximized: a maximized custom-frame app (Electron, WinUI) may also fit the monitor exactly.
+    if exact && !fg.zoomed {
+        return true;
+    }
     // With a hidden taskbar a *maximized* app window also covers the whole monitor, even while a
     // game elsewhere keeps SHQueryUserNotificationState at D3D-fullscreen: it keeps its caption or
     // resize frame. A maximized window with neither is a borderless game (Unreal's windowed
@@ -2172,9 +2181,25 @@ mod tests {
         assert!(should_hide_for(Some(&game), MON, false));
         assert!(should_hide_for(Some(&game), MON, true));
         // Exclusive fullscreen that kept a caption style still counts when D3D says so.
-        let captioned = ForegroundInfo { has_caption: true, ..fg("RiotWindowClass", MON) };
+        // A captioned window that overhangs the monitor (a frame) needs D3D to vouch for it.
+        let over = RECT { left: -8, top: -8, right: 1928, bottom: 1088 };
+        let captioned = ForegroundInfo { has_caption: true, ..fg("RiotWindowClass", over) };
         assert!(should_hide_for(Some(&captioned), MON, true));
         assert!(!should_hide_for(Some(&captioned), MON, false));
+    }
+
+    #[test]
+    fn f11_in_an_app_that_keeps_its_caption_hides_the_dock() {
+        // Store / WinUI apps, Explorer and Terminal keep WS_CAPTION | WS_THICKFRAME in F11 but size the
+        // window to exactly the monitor.
+        let photos = ForegroundInfo { has_caption: true, has_thick_frame: true, ..fg("ApplicationFrameWindow", MON) };
+        assert!(should_hide_for(Some(&photos), MON, false));
+        // ...but a maximized custom-frame app that fits the monitor exactly is just maximized.
+        let vscode = ForegroundInfo { zoomed: true, has_caption: false, has_thick_frame: true, ..fg("Chrome_WidgetWin_1", MON) };
+        assert!(!should_hide_for(Some(&vscode), MON, false));
+        // A normal maximized window overhangs by its frame: the dock stays.
+        let maximized = ForegroundInfo { zoomed: true, has_caption: true, has_thick_frame: true, ..fg("Chrome_WidgetWin_1", RECT { left: -8, top: -8, right: 1928, bottom: 1088 }) };
+        assert!(!should_hide_for(Some(&maximized), MON, false));
     }
 
     #[test]

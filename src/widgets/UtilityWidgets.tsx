@@ -414,7 +414,7 @@ export function QuickFoldersWidget({ span, preview }: WidgetProps) {
       {shown.map(({ id, label, short, icon: Icon }) => (
         <button
           key={id}
-          className="lb-icon-btn flex h-full min-w-0 flex-1 flex-col gap-0.5 rounded-[10px]"
+          className="lb-icon-btn flex h-full min-w-0 flex-1 flex-col gap-0.5 rounded-[var(--lb-control-radius)]"
           title={t(label)}
           onClick={(e) => {
             e.stopPropagation();

@@ -43,7 +43,7 @@ function TogglePill(props: { icon: LucideIcon; label: string; on: boolean | null
   const title = props.title ?? (unavailable ? t("toggle.unavailable", { label }) : on ? t("toggle.on", { label }) : t("toggle.off", { label }));
   return (
     <button
-      className="lb-icon-btn lb-focus flex h-full min-w-0 flex-1 flex-col gap-0.5 rounded-[10px]"
+      className="lb-icon-btn lb-focus flex h-full min-w-0 flex-1 flex-col gap-0.5 rounded-[var(--lb-control-radius)]"
       title={title}
       aria-label={title}
       aria-expanded={props.expanded}

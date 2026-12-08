@@ -253,6 +253,10 @@ export function DockContainer() {
   // Settings › Apparence dial; cards stay concentric (radius − padding − 1, never below 8).
   // Never rounder than a full capsule: the SDF and the concentric cards both assume r <= height / 2.
   const dockRadius = full ? 0 : Math.min(settings?.dockRadius ?? size.radius, size.height / 2);
+  // Popovers and menus are portalled to <body>: the corner style follows the bar through the root.
+  useEffect(() => {
+    document.documentElement.dataset.bar = full ? "full" : "float";
+  }, [full]);
 
   useEffect(() => {
     if (clear) setGlassActive(false);
@@ -643,7 +647,8 @@ export function DockContainer() {
   const pillStyle: CSSProperties = {
     ...ambientVars,
     ["--lb-radius" as string]: `${dockRadius}px`,
-    ["--lb-card-radius" as string]: `${concentric(dockRadius, size.padding)}px`,
+    // Full-width bar: Windows 11 metrics (flush bar, 6 px tiles); floating dock: concentric with its radius.
+    ["--lb-card-radius" as string]: full ? "6px" : `${concentric(dockRadius, size.padding)}px`,
     // Side dock: 25 % thicker than the preset (square tiles and icons grow with it; Large = 72.5 px, inside
     // the backend's 80 px VERTICAL_THICKNESS column).
     ...(vertical && { ["--lb-height" as string]: `${size.height * SIDE_SCALE}px`, ["--lb-icon" as string]: `${Math.round(size.icon * SIDE_SCALE)}px` }),
