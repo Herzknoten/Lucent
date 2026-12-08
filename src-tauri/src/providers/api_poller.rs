@@ -196,24 +196,54 @@ async fn claude_oauth_usage(token: &str) -> R<Value> {
     .await
 }
 
-/// The usage response's shape with no values: top-level keys, each marked `num` (has a numeric
-/// utilization), `null`, or its own field names. Logged so a missing row can be diagnosed from
+/// Fields whose short string values name an entry (which model, which scope) rather than measure
+/// anything: the shape log shows these so a per-model row can be found. Every other value is hidden.
+const LABEL_FIELDS: [&str; 12] = ["display_name", "id", "key", "kind", "label", "model", "name", "scope", "tier", "title", "type", "window"];
+
+/// One value's shape: `num`/`str`/`bool`/`null`, an object's fields (recursing a few levels), or a
+/// list as `[count×shape-of-first-item]`. Label fields show their value as `field="value"`.
+fn value_shape(v: &Value, depth: usize) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(_) => "bool".into(),
+        Value::Number(_) => "num".into(),
+        Value::String(_) => "str".into(),
+        Value::Array(items) => match items.first() {
+            Some(first) if depth > 0 => format!("[{}×{}]", items.len(), value_shape(first, depth - 1)),
+            _ => format!("[{}]", items.len()),
+        },
+        Value::Object(o) if depth > 0 => {
+            let mut names: Vec<String> = o
+                .iter()
+                .map(|(k, x)| match x {
+                    Value::String(text) if LABEL_FIELDS.contains(&k.as_str()) && text.len() <= 40 => format!("{k}=\"{text}\""),
+                    Value::Object(_) | Value::Array(_) => format!("{k}:{}", value_shape(x, depth - 1)),
+                    _ => k.clone(),
+                })
+                .collect();
+            names.sort();
+            format!("{{{}}}", names.join(","))
+        }
+        Value::Object(_) => "{…}".into(),
+    }
+}
+
+/// The usage response's shape with no measured values: top-level keys, each marked `num` (a limit
+/// with a numeric utilization), `null`, or its value's shape (lists show every item's shape, so the
+/// per-model rows of `limits` can be told apart). Logged so a missing row can be diagnosed from
 /// `%APPDATA%\lucent\exit.log` without the response (or any token) leaving the machine.
 fn claude_usage_shape(v: &Value) -> String {
-    let Some(o) = v.as_object() else { return format!("not an object ({})", if v.is_array() { "array" } else { "scalar" }) };
+    let Some(o) = v.as_object() else { return format!("not an object ({})", value_shape(v, 1)) };
     let mut parts: Vec<String> = o
         .iter()
         .map(|(k, t)| {
-            let kind = if t.is_null() {
-                "null".to_string()
-            } else if t.get("utilization").and_then(num).is_some() {
+            let kind = if t.get("utilization").and_then(num).is_some() {
                 "num".to_string()
-            } else if let Some(inner) = t.as_object() {
-                let mut names: Vec<&str> = inner.keys().map(String::as_str).collect();
-                names.sort();
-                format!("{{{}}}", names.join(","))
+            } else if let Value::Array(items) = t {
+                let each: Vec<String> = items.iter().take(12).map(|x| value_shape(x, 3)).collect();
+                format!("[{}]", each.join(";"))
             } else {
-                "other".to_string()
+                value_shape(t, 3)
             };
             format!("{k}={kind}")
         })
@@ -1464,5 +1494,19 @@ mod claude_usage_tests {
             "extra_usage": { "is_enabled": false, "utilization": null, "monthly_limit": 5000 },
         });
         assert_eq!(claude_usage_shape(&v), "extra_usage={is_enabled,monthly_limit,utilization} five_hour=num seven_day_opus=null");
+        // Lists show each item; label fields show their text, measured values never do.
+        let v = json!({
+            "limits": [
+                { "model": "fable", "utilization": 55.5, "resets_at": "2026-12-12T00:00:00Z", "window": { "kind": "seven_day", "seconds": 604800 } },
+                { "scope": "all", "percent": 40 },
+            ],
+            "seven_day_breakdown": { "as_of": "2026-12-08T00:00:00Z", "rows": [{ "name": "Fable", "share": 0.7 }] },
+            "token_hint": "sk-ant-secret-looking-value",
+        });
+        assert_eq!(
+            claude_usage_shape(&v),
+            "limits=[{model=\"fable\",resets_at,utilization,window:{kind=\"seven_day\",seconds}};{percent,scope=\"all\"}] \
+             seven_day_breakdown={as_of,rows:[1×{name=\"Fable\",share}]} token_hint=str"
+        );
     }
 }
