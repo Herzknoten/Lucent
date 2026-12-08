@@ -256,6 +256,8 @@ fn value_shape(v: &Value, depth: usize) -> String {
                 .map(|(k, x)| match x {
                     Value::String(text) if LABEL_FIELDS.contains(&k.as_str()) && text.len() <= 40 => format!("{k}=\"{text}\""),
                     Value::Object(_) | Value::Array(_) => format!("{k}:{}", value_shape(x, depth - 1)),
+                    // An empty field is worth telling apart from a filled one (a limit with no percent yet).
+                    Value::Null => format!("{k}=null"),
                     _ => k.clone(),
                 })
                 .collect();
@@ -1558,7 +1560,7 @@ mod claude_usage_tests {
             "seven_day_opus": null,
             "extra_usage": { "is_enabled": false, "utilization": null, "monthly_limit": 5000 },
         });
-        assert_eq!(claude_usage_shape(&v), "extra_usage={is_enabled,monthly_limit,utilization} five_hour=num seven_day_opus=null");
+        assert_eq!(claude_usage_shape(&v), "extra_usage={is_enabled,monthly_limit,utilization=null} five_hour=num seven_day_opus=null");
         // Lists show each item; label fields show their text, measured values never do.
         let v = json!({
             "limits": [
