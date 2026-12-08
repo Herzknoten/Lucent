@@ -197,6 +197,13 @@ export function batteryColor(s: TelemetrySample | undefined): string {
   return s.batteryPercent <= 15 ? "var(--lb-red)" : "var(--lb-text)";
 }
 
+/** One wording for the battery state everywhere (panel header, control center): Windows' own. */
+export function batteryState(percent: number | null, onAc: boolean, charging: boolean): string {
+  if (onAc && (percent ?? 0) >= 100) return "Fully charged";
+  if (charging) return "Charging";
+  return onAc ? "Plugged in, not charging" : "On battery";
+}
+
 function duration(seconds: number): string {
   const m = Math.round(seconds / 60);
   return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min` : `${m} min`;
@@ -225,7 +232,7 @@ export function BatteryPanel({ history, open }: { history: TelemetrySample[]; op
   const percent = details?.percent ?? last?.batteryPercent ?? null;
   const charging = details?.charging ?? last?.charging ?? false;
   const onAc = details?.onAc ?? charging;
-  const state = charging ? "Charging" : onAc ? (percent === 100 ? "Fully charged" : "Plugged in, not charging") : "On battery";
+  const state = batteryState(percent, onAc, charging);
   const left = details?.secondsLeft ?? null;
   const values = history.map((s) => s.batteryPercent).filter((v): v is number => v !== null);
   const open_ = (uri: string) => void ipc.openTarget(uri).catch(() => undefined);
@@ -244,15 +251,19 @@ export function BatteryPanel({ history, open }: { history: TelemetrySample[]; op
       {details && (details.fullMwh != null || details.cycleCount != null) && (
         <PanelSection title="Health">
           {details.healthPercent != null && <PanelRow label="Capacity vs design" value={`${details.healthPercent.toFixed(1)}%`} />}
-          {details.fullMwh != null && <PanelRow label="Full charge" value={`${(details.fullMwh / 1000).toFixed(1)} Wh`} />}
-          {details.designMwh != null && <PanelRow label="Design capacity" value={`${(details.designMwh / 1000).toFixed(1)} Wh`} />}
+          {details.fullMwh != null && (
+            <PanelRow
+              label="Full charge / design"
+              value={details.designMwh != null ? `${(details.fullMwh / 1000).toFixed(1)} / ${(details.designMwh / 1000).toFixed(1)} Wh` : `${(details.fullMwh / 1000).toFixed(1)} Wh`}
+            />
+          )}
           {details.cycleCount != null && <PanelRow label="Cycle count" value={details.cycleCount} />}
           {details.chemistry && <PanelRow label="Chemistry" value={details.chemistry} />}
         </PanelSection>
       )}
       {top && top.cpu.length > 0 && (
         <PanelSection title="Using the most CPU">
-          {top.cpu.slice(0, 5).map((p) => (
+          {top.cpu.slice(0, 3).map((p) => (
             <PanelRow key={p.name} label={p.name} value={`${p.percent.toFixed(1)}%`} />
           ))}
         </PanelSection>

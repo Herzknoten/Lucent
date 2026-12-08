@@ -12,7 +12,7 @@ import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
 import { patchSettings, usePreview, useSettings, useTelemetry } from "../lib/hooks";
 import type { BrightnessDisplay, KeepAwakeState, WidgetProps } from "../types/lucent";
-import { BatteryPanel, batteryColor, useRadios } from "./SystemWidgets";
+import { BatteryPanel, batteryColor, batteryState, useRadios } from "./SystemWidgets";
 import { setAudio, useAudio, volumeLevel, VolumeGlyph, VolumeSlider } from "./VolumeWidget";
 
 function batteryGlyph(percent: number | null, charging: boolean): LucideIcon {
@@ -202,7 +202,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                   onClick={() => setPage("battery")}
                 >
                   <BatIcon size={15} style={{ color: charging ? "var(--lb-green)" : undefined }} />
-                  {percent}%{charging ? " · charging" : ""}
+                  {percent}% · {batteryState(percent, charging, charging).toLowerCase()}
                   <ChevronRight size={12} className="opacity-70" />
                 </button>
               )}
