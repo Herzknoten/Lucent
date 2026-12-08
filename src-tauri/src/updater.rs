@@ -15,9 +15,16 @@ use crate::win32::window_manager;
 
 /// One check (and install) at a time: the loop and the Settings button share it.
 static BUSY: AtomicBool = AtomicBool::new(false);
+const FORK: bool = true;
 
 /// `None`: this is the latest version. `Some(version)`: that release is downloading and installs on its own.
 pub async fn check(app: &AppHandle) -> Result<Option<String>, String> {
+    // Herzknoten fork: upstream's releases would replace this build with the public Lucent, so the
+    // fork never checks them. It updates by rebuilding from its own branch.
+    if FORK {
+        let _ = app;
+        return Err("this is the Herzknoten fork of Lucent: it updates from its own branch, not upstream releases".into());
+    }
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("an update check is already running".into());
     }

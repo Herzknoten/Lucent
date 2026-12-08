@@ -45,7 +45,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "windows": { "nsis": { "installerHooks": "./windows/installer-hooks.nsh" } },
     "copyright": "Copyright (c) 2026 Ayoub-Yone. MIT License.",
     "homepage": "https://github.com/Ayoub-Yone/Lucent",
