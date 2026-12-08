@@ -381,6 +381,7 @@ export const fa: Dictionary = {
   "tier.five_hour": "جلسه",
   "tier.seven_day": "هفتگی",
   "tier.seven_day_opus": "Opus",
+  "tier.seven_day_overage_included": "Fable",
   "tier.primary_window": "۵ ساعت",
   "tier.secondary_window": "هفتگی",
   "tier.pro": "Pro",

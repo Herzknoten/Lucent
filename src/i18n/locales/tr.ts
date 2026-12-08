@@ -381,6 +381,7 @@ export const tr: Dictionary = {
   "tier.five_hour": "Oturum",
   "tier.seven_day": "Haftalık",
   "tier.seven_day_opus": "Opus",
+  "tier.seven_day_overage_included": "Fable",
   "tier.primary_window": "5 sa",
   "tier.secondary_window": "Haftalık",
   "tier.pro": "Pro",

@@ -381,6 +381,7 @@ export const ko: Dictionary = {
   "tier.five_hour": "세션",
   "tier.seven_day": "주간",
   "tier.seven_day_opus": "Opus",
+  "tier.seven_day_overage_included": "Fable",
   "tier.primary_window": "5시간",
   "tier.secondary_window": "주간",
   "tier.pro": "Pro",

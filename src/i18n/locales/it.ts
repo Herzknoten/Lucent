@@ -381,6 +381,7 @@ export const it: Dictionary = {
   "tier.five_hour": "Sessione",
   "tier.seven_day": "Settimanale",
   "tier.seven_day_opus": "Opus",
+  "tier.seven_day_overage_included": "Fable",
   "tier.primary_window": "5 h",
   "tier.secondary_window": "Settimanale",
   "tier.pro": "Pro",

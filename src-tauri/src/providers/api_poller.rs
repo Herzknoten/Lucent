@@ -149,10 +149,12 @@ fn parse_claude_usage(v: &Value) -> Value {
         .map(|o| o.iter().filter(|(_, t)| t.get("utilization").and_then(num).is_some() && t.get("resets_at").is_some()).map(|(k, _)| k.as_str()).collect())
         .unwrap_or_default();
     let rank = |k: &str| match k {
+        // The bar tile shows two rows: the session, then the Fable limit (the one that runs out).
         "five_hour" => 0,
-        "seven_day" => 1,
-        k if k.starts_with("five_hour") => 2,
-        _ => 3,
+        FABLE_KEY => 1,
+        "seven_day" => 2,
+        k if k.starts_with("five_hour") => 3,
+        _ => 4,
     };
     keys.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.cmp(b)));
     let tiers: Vec<Value> = keys
@@ -168,11 +170,15 @@ fn parse_claude_usage(v: &Value) -> Value {
     json!({ "provider": "Claude", "plan": Value::Null, "tiers": tiers })
 }
 
-/// "five_hour" → Session, "seven_day" → Weekly, "seven_day_fable" → Fable.
+/// The usage API's key for the Fable weekly limit (Claude Code labels it "Fable limit").
+const FABLE_KEY: &str = "seven_day_overage_included";
+
+/// "five_hour" → Session, "seven_day" → Weekly, FABLE_KEY → Fable, "seven_day_sonnet" → Sonnet.
 fn claude_tier_label(key: &str) -> String {
     match key {
         "five_hour" => "Session".into(),
         "seven_day" => "Weekly".into(),
+        FABLE_KEY => "Fable".into(),
         _ => {
             let rest = key.trim_start_matches("seven_day_").trim_start_matches("five_hour_");
             rest.split('_').filter(|w| !w.is_empty()).map(|w| w[..1].to_uppercase() + &w[1..]).collect::<Vec<_>>().join(" ")
@@ -1168,8 +1174,8 @@ fn simulate(id: &str, settings: &Settings) -> Option<Value> {
     Some(match id {
         "claude" => json!({ "provider": "Claude", "plan": "Max", "tiers": [
             tier("five_hour", "Session", 46.0 + 20.0 * wave(3600.0, 0.3), sim_reset(2), Some(18000.0)),
+            tier(FABLE_KEY, "Fable", 31.0 + 6.0 * wave(5400.0, 2.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
             tier("seven_day", "Weekly", 86.0 + 3.0 * wave(7200.0, 1.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
-            tier("seven_day_fable", "Fable", 31.0 + 6.0 * wave(5400.0, 2.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
         ]}),
         "chatgpt" => json!({ "provider": "ChatGPT", "plan": "plus", "tiers": [
             tier("primary_window", "5h", 38.0 + 15.0 * wave(2400.0, 0.0), sim_reset(3), Some(18000.0)),
@@ -1387,20 +1393,25 @@ mod gemini_tests {
 mod claude_usage_tests {
     use super::*;
 
+    /// The Fable weekly limit arrives as `seven_day_overage_included`: Claude Code 2.1.322 labels that
+    /// key "Fable limit" (its A_e table: five_hour 5-hour, seven_day weekly, seven_day_opus Opus,
+    /// seven_day_sonnet Sonnet, seven_day_overage_included Fable). There is no `seven_day_fable` key.
+    /// The bar tile shows two rows, so Fable ranks right after the session.
     #[test]
-    fn claude_usage_shows_the_limits_the_plan_has() {
+    fn claude_usage_shows_the_fable_limit_second() {
         let v = json!({
             "five_hour": { "utilization": 12.0, "resets_at": "2026-12-08T15:00:00Z" },
             "seven_day": { "utilization": 40.0, "resets_at": "2026-12-12T00:00:00Z" },
             "seven_day_opus": null,
-            "seven_day_fable": { "utilization": 55.5, "resets_at": "2026-12-12T00:00:00Z" },
+            "seven_day_sonnet": { "utilization": 3.0, "resets_at": "2026-12-12T00:00:00Z" },
+            "seven_day_overage_included": { "utilization": 55.5, "resets_at": "2026-12-12T00:00:00Z" },
             "extra_usage": { "is_enabled": false, "utilization": null },
         });
         let out = parse_claude_usage(&v);
         let tiers = out["tiers"].as_array().unwrap();
         let labels: Vec<&str> = tiers.iter().map(|t| t["label"].as_str().unwrap()).collect();
-        assert_eq!(labels, ["Session", "Weekly", "Fable"]);
-        assert_eq!(tiers[2]["key"], "seven_day_fable");
-        assert_eq!(tiers[2]["percent"], 55.5);
+        assert_eq!(labels, ["Session", "Fable", "Weekly", "Sonnet"]);
+        assert_eq!(tiers[1]["key"], "seven_day_overage_included");
+        assert_eq!(tiers[1]["percent"], 55.5);
     }
 }

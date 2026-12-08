@@ -381,6 +381,7 @@ export const ru: Dictionary = {
   "tier.five_hour": "Сессия",
   "tier.seven_day": "Неделя",
   "tier.seven_day_opus": "Opus",
+  "tier.seven_day_overage_included": "Fable",
   "tier.primary_window": "5 ч",
   "tier.secondary_window": "Неделя",
   "tier.pro": "Pro",

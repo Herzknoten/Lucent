@@ -381,6 +381,7 @@ export const zh: Dictionary = {
   "tier.five_hour": "会话",
   "tier.seven_day": "每周",
   "tier.seven_day_opus": "Opus",
+  "tier.seven_day_overage_included": "Fable",
   "tier.primary_window": "5 小时",
   "tier.secondary_window": "每周",
   "tier.pro": "Pro",

@@ -381,6 +381,7 @@ export const ja: Dictionary = {
   "tier.five_hour": "セッション",
   "tier.seven_day": "週間",
   "tier.seven_day_opus": "Opus",
+  "tier.seven_day_overage_included": "Fable",
   "tier.primary_window": "5時間",
   "tier.secondary_window": "週間",
   "tier.pro": "Pro",

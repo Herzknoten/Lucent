@@ -189,6 +189,14 @@ interface MetricSpec {
   max?: (s: TelemetrySample) => number;
 }
 
+/** Battery colour, as on the Windows taskbar: green only while charging, red when running low on
+ *  battery, otherwise the plain text colour like every other tile (no colour means "nothing to see"). */
+export function batteryColor(s: TelemetrySample | undefined): string {
+  if (!s || s.batteryPercent === null) return "var(--lb-text)";
+  if (s.charging) return "var(--lb-green)";
+  return s.batteryPercent <= 15 ? "var(--lb-red)" : "var(--lb-text)";
+}
+
 function batteryIcon(s: TelemetrySample): LucideIcon {
   if (s.charging) return BatteryCharging;
   const p = s.batteryPercent ?? 100;
@@ -442,6 +450,7 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
   const last = history[history.length - 1];
   const network = metric === "network" && last ? networkStatus(last, t) : null;
   const Icon = metric === "battery" && last ? batteryIcon(last) : network ? network.icon : spec.icon;
+  const color = metric === "battery" ? batteryColor(last) : spec.color;
   const values = history.map(spec.value).filter((v): v is number => v !== null);
   const max = last && spec.max ? spec.max(last) : undefined;
   const flyout = hasFlyout && (
@@ -474,7 +483,7 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
     <>
     <WidgetCard span={span} cardRef={cardRef} onClick={toggle} className={toggle ? "cursor-pointer" : ""} title={network ? `${label} · ${network.text}` : label} fit="value">
       <div className={`flex min-w-0 items-center gap-2 ${span === "1x1" ? "" : "w-full"}`}>
-        <Icon size={16} className="shrink-0" style={{ color: last?.networkType === "disconnected" && network ? "var(--lb-red)" : spec.color }} />
+        <Icon size={16} className="shrink-0" style={{ color: last?.networkType === "disconnected" && network ? "var(--lb-red)" : color }} />
         <div className="min-w-0 leading-tight">
           <div className="truncate font-semibold tabular-nums">
             {span === "1x1" ? <StableValue widest={spec.format(WIDEST, t)}>{last ? spec.format(last, t) : "–"}</StableValue> : last ? spec.format(last, t) : "–"}
@@ -488,7 +497,7 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
         </div>
         {span !== "1x1" && (
           <div className="ms-auto shrink-0">
-            <Sparkline values={values.slice(-40)} width={span === "3x1" ? 170 : 72} height={22} color={spec.color} max={max} />
+            <Sparkline values={values.slice(-40)} width={span === "3x1" ? 170 : 72} height={22} color={color} max={max} />
           </div>
         )}
       </div>

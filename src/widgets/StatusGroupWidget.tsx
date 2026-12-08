@@ -12,7 +12,7 @@ import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
 import { patchSettings, usePreview, useSettings } from "../lib/hooks";
 import type { BrightnessDisplay, KeepAwakeState, WidgetProps } from "../types/lucent";
-import { useRadios } from "./SystemWidgets";
+import { batteryColor, useRadios } from "./SystemWidgets";
 import { setAudio, useAudio, volumeLevel, VolumeGlyph, VolumeSlider } from "./VolumeWidget";
 
 function batteryGlyph(percent: number | null, charging: boolean): LucideIcon {
@@ -121,7 +121,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
           {audio.available && <VolumeGlyph level={level} size={15} />}
           {percent !== null && (
             <span className="flex items-center gap-0.5">
-              <BatIcon size={16} strokeWidth={2} />
+              <BatIcon size={16} strokeWidth={2} style={{ color: charging || (percent ?? 100) <= 15 ? batteryColor(last ?? undefined) : undefined }} />
               <span className="text-[11px] font-semibold tabular-nums">{percent}%</span>
             </span>
           )}
