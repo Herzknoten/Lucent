@@ -2059,3 +2059,16 @@ html[data-eco="true"] .lb-stack-pulse {
   inset: 30% 4px 30% auto;
   opacity: 0.7;
 }
+
+/* Full bar, right zone: packed like the Windows notification area. Tray, keep-awake, status and
+   clock sit 2 px apart (the strip's gap is 6 px), and the clock hugs its text instead of filling a
+   fixed 1x1 unit, so the time ends close to the screen edge. */
+.lb-pill[data-full] [data-zone="4"] + [data-zone="4"] {
+  margin-inline-start: -4px;
+}
+.lb-pill[data-full] [data-widget="clock"] .lb-card {
+  width: auto !important;
+}
+.lb-pill[data-full] [data-widget="clock"] .lb-card > button {
+  padding-inline: 8px;
+}

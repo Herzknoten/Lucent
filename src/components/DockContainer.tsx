@@ -760,6 +760,7 @@ export function DockContainer() {
                 key={item.instanceId}
                 data-instance={item.instanceId}
                 data-widget={item.widgetId}
+                data-zone={full ? zoneOrder(item.widgetId) : undefined}
                 ref={(el) => {
                   if (el) itemRefs.current.set(item.instanceId, el);
                   else itemRefs.current.delete(item.instanceId);

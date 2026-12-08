@@ -196,9 +196,50 @@ async fn claude_oauth_usage(token: &str) -> R<Value> {
     .await
 }
 
+/// The usage response's shape with no values: top-level keys, each marked `num` (has a numeric
+/// utilization), `null`, or its own field names. Logged so a missing row can be diagnosed from
+/// `%APPDATA%\lucent\exit.log` without the response (or any token) leaving the machine.
+fn claude_usage_shape(v: &Value) -> String {
+    let Some(o) = v.as_object() else { return format!("not an object ({})", if v.is_array() { "array" } else { "scalar" }) };
+    let mut parts: Vec<String> = o
+        .iter()
+        .map(|(k, t)| {
+            let kind = if t.is_null() {
+                "null".to_string()
+            } else if t.get("utilization").and_then(num).is_some() {
+                "num".to_string()
+            } else if let Some(inner) = t.as_object() {
+                let mut names: Vec<&str> = inner.keys().map(String::as_str).collect();
+                names.sort();
+                format!("{{{}}}", names.join(","))
+            } else {
+                "other".to_string()
+            };
+            format!("{k}={kind}")
+        })
+        .collect();
+    parts.sort();
+    parts.join(" ")
+}
+
+static CLAUDE_SHAPE: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+/// Parse, logging the response's shape whenever it differs from the last one seen.
+fn claude_usage(v: &Value) -> Value {
+    let shape = claude_usage_shape(v);
+    let mut last = CLAUDE_SHAPE.lock();
+    if *last != shape {
+        #[cfg(windows)]
+        crate::win32::exit_log(&format!("claude usage shape: {shape}"));
+        *last = shape;
+    }
+    drop(last);
+    parse_claude_usage(v)
+}
+
 async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {
     if let Some(token) = ctx.secret("claude_oauth_token") {
-        return Ok(Outcome::Data(parse_claude_usage(&claude_oauth_usage(&token).await?)));
+        return Ok(Outcome::Data(claude_usage(&claude_oauth_usage(&token).await?)));
     }
     if ctx.settings.providers.use_local_cli_credentials {
         // Claude Code's own sign-in (~/.claude/.credentials.json), refreshed when expired.
@@ -211,7 +252,7 @@ async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {
                 }
                 other => other?,
             };
-            return Ok(Outcome::Data(parse_claude_usage(&usage)));
+            return Ok(Outcome::Data(claude_usage(&usage)));
         }
     }
     let Some(session) = ctx.secret("claude_session_key") else {
@@ -236,7 +277,7 @@ async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {
         CLIENT.get(format!("https://claude.ai/api/organizations/{org}/usage")).header("Cookie", &cookie),
     )
     .await?;
-    Ok(Outcome::Data(parse_claude_usage(&usage)))
+    Ok(Outcome::Data(claude_usage(&usage)))
 }
 
 async fn fetch_chatgpt(ctx: &Ctx) -> R<Outcome> {
@@ -1413,5 +1454,15 @@ mod claude_usage_tests {
         assert_eq!(labels, ["Session", "Fable", "Weekly", "Sonnet"]);
         assert_eq!(tiers[1]["key"], "seven_day_overage_included");
         assert_eq!(tiers[1]["percent"], 55.5);
+    }
+
+    #[test]
+    fn usage_shape_names_keys_never_values() {
+        let v = json!({
+            "five_hour": { "utilization": 12.0, "resets_at": "2026-12-08T15:00:00Z" },
+            "seven_day_opus": null,
+            "extra_usage": { "is_enabled": false, "utilization": null, "monthly_limit": 5000 },
+        });
+        assert_eq!(claude_usage_shape(&v), "extra_usage={is_enabled,monthly_limit,utilization} five_hour=num seven_day_opus=null");
     }
 }
