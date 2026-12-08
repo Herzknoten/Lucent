@@ -92,6 +92,16 @@ export interface ProviderSettings {
   grokBudget: number;
   useLocalCliCredentials: boolean;
   pollMinutes: number;
+  todoistFilter: string;
+  ntfyServer: string;
+  stackFeeds: StackLink[];
+}
+
+/** A Stack feed or a web panel: a stable id, a display name and an https URL. */
+export interface StackLink {
+  id: string;
+  name: string;
+  url: string;
 }
 
 export interface Settings {
@@ -169,6 +179,7 @@ export interface Settings {
   startButtonWidth: number;
   /** Settings › Avancé « CSS personnalisé »: the user's stylesheet, applied to the docks only (<= 32 KB). */
   customCss: string;
+  webPanels: StackLink[];
   /** How the picture fills the Start button. */
   startButtonFit: "cover" | "contain";
   /** Dock corner radius in px; cards stay concentric (radius − padding). */
@@ -253,6 +264,7 @@ export type WidgetCategory =
   | "Revenue"
   | "Social"
   | "Developer"
+  | "Stack"
   | "System"
   | "Utilities";
 
@@ -320,7 +332,11 @@ export type ProviderId =
   | "api_counter"
   | "weather"
   | "calendar"
-  | "prayer";
+  | "prayer"
+  | "todoist"
+  | "github_prs"
+  | "ntfy"
+  | "stack_feeds";
 
 export type ProviderStatus = "unconfigured" | "ok" | "error" | "simulated";
 
@@ -781,4 +797,75 @@ export interface ShelfItem {
   path: string;
   name: string;
   isDir: boolean;
+}
+
+// ---------------------------------------------------------------- my stack
+
+export interface TodoistTask {
+  id: string;
+  content: string;
+  due: string | null;
+  overdue: boolean;
+  /** Todoist API priority: 4 = p1 (urgent) … 1 = p4. */
+  priority: number;
+  url: string;
+}
+
+export interface TodoistData {
+  total: number;
+  overdue: number;
+  tasks: TodoistTask[];
+}
+
+export type CiState = "pass" | "fail" | "running" | "none";
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  url: string;
+  repo: string | null;
+  draft: boolean;
+  review: "approved" | "changes_requested" | "review_required" | null;
+  ci: CiState;
+}
+
+export interface GithubPrsData {
+  open: number;
+  failing: number;
+  running: number;
+  reviewRequested: number;
+  prs: PullRequest[];
+}
+
+export interface NtfyMessage {
+  id: string;
+  /** Unix seconds. */
+  time: number;
+  topic: string | null;
+  title: string | null;
+  message: string;
+  priority: number;
+  tags: string[];
+  url: string | null;
+}
+
+export interface NtfyData {
+  messages: NtfyMessage[];
+}
+
+export type FeedStatus = "ok" | "warn" | "alert" | "idle";
+
+export interface StackFeedData {
+  title: string | null;
+  value: string | null;
+  unit: string | null;
+  status: FeedStatus;
+  detail: string | null;
+  url: string | null;
+  items: Array<{ title: string; detail: string | null; status: FeedStatus; url: string | null }>;
+  totalItems: number;
+}
+
+export interface StackFeedsData {
+  feeds: Array<{ id: string; name: string; data: StackFeedData | null; error: string | null }>;
 }

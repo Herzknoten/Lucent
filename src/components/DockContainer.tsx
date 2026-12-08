@@ -127,6 +127,14 @@ function swallowNextClick(): void {
 
 const SEARCH_PALETTE: LayoutItem = { instanceId: "search-palette", widgetId: "search", span: "1x1" };
 
+/** Full-width bar, Windows-style: apps on the left, widgets in the middle, the tray side (status, toggles, clock)
+ * on the right. Zones are CSS `order` inside the one strip, so drag-reorder and the magnifier work as before. */
+const LEFT_ZONE = new Set(["apps", "search", "desktops"]);
+const RIGHT_ZONE = new Set(["hidden-tray", "quick-toggles", "network", "battery", "volume", "brightness", "mic", "keyboard", "usb", "alerts", "clock"]);
+function zoneOrder(widgetId: string): number {
+  return LEFT_ZONE.has(widgetId) ? 0 : RIGHT_ZONE.has(widgetId) ? 4 : 2;
+}
+
 export function DockContainer() {
   const settings = useSettings();
   const i18n = useI18n();
@@ -718,7 +726,7 @@ export function DockContainer() {
         {/* Vertical headroom inside the horizontal scroller so magnified icons are not clipped. */}
         <div
           ref={scrollRef}
-          className={`lb-strip lb-noscroll relative flex items-center ${vertical ? "min-h-0 flex-col overflow-y-auto" : "min-w-0 overflow-x-auto"}`}
+          className={`lb-strip lb-noscroll relative flex items-center ${vertical ? "min-h-0 flex-col overflow-y-auto" : "min-w-0 overflow-x-auto"}${full ? " flex-1" : ""}`}
           style={
             vertical
               ? { gap: "var(--lb-gap)", width: `calc(100% + ${2 * MAG_HEADROOM}px)`, paddingInline: MAG_HEADROOM, marginInline: -MAG_HEADROOM }
@@ -742,7 +750,7 @@ export function DockContainer() {
                   else itemRefs.current.delete(item.instanceId);
                 }}
                 className={`relative flex shrink-0 items-center ${vertical ? "w-full justify-center" : "h-full"}`}
-                style={itemStyle(index, item.instanceId)}
+                style={full ? { ...itemStyle(index, item.instanceId), order: zoneOrder(item.widgetId) } : itemStyle(index, item.instanceId)}
               >
                 <WidgetBoundary span={span}>
                   <Component instance={item} span={span} />
@@ -750,6 +758,12 @@ export function DockContainer() {
               </div>
             );
           })}
+          {full && (
+            <>
+              <div aria-hidden className="pointer-events-none h-full flex-1" style={{ order: 1 }} />
+              <div aria-hidden className="pointer-events-none h-full flex-1" style={{ order: 3 }} />
+            </>
+          )}
           {layout && layout.length === 0 && (
             <button className="lb-card flex h-full items-center gap-2 border-none px-4" onClick={() => void ipc.openWindow("picker")}>
               <LayoutGrid size={15} /> {t("dock.addWidgets")}

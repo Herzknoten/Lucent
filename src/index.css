@@ -1927,3 +1927,34 @@ html[data-eco="true"] .lb-frame-preset {
 .lb-frame-resize:active::after {
   opacity: 1;
 }
+
+/* « My stack » widgets (widgets/StackWidgets.tsx) */
+.lb-stack-row {
+  transition: background-color 120ms ease;
+}
+.lb-stack-row:hover {
+  background: var(--lb-track) !important;
+}
+.lb-stack-check svg {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.lb-stack-check:hover svg,
+.lb-stack-check:focus-visible svg {
+  opacity: 1;
+}
+@keyframes lb-stack-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.lb-stack-pulse {
+  animation: lb-stack-pulse 1.6s ease-in-out infinite;
+}
+html[data-eco="true"] .lb-stack-pulse {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lb-stack-pulse {
+    animation: none;
+  }
+}

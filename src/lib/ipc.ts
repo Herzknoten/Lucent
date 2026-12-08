@@ -193,6 +193,10 @@ export const ipc = {
   deleteTodo: (list: string, id: number) => invoke<Todo[]>("delete_todo", { list, id }),
   clearDoneTodos: (list: string) => invoke<Todo[]>("clear_done_todos", { list }),
   usbDrives: () => invoke<UsbDrive[]>("usb_drives"),
+  todoistClose: (id: string) => invoke<ProviderResult>("todoist_close", { id }),
+  /** Open (true) or close (false) a web panel beside `anchor` ([x, y, w, h] CSS px in this window). */
+  toggleWebPanel: (url: string, anchor: [number, number, number, number], width: number, height: number) =>
+    invoke<boolean>("toggle_web_panel", { url, anchor, width, height }),
   usbEject: (id: string) => invoke<void>("usb_eject", { id }),
   /** Raw bytes over IPC (no JSON number array); returns the stored file name. */
   mediaFrameSave: (bytes: Uint8Array, ext: string, replace: string | null) =>
@@ -268,6 +272,8 @@ export interface AppEvents {
   "apps:foreground": number;
   /** A volume arrived or was removed (USB widget re-lists). */
   "usb:changed": null;
+  /** Win+1 … Win+9 (1-9) and Win+0 (10): open or focus the dock's Nth app. */
+  "winkey:digit": number;
   /** The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent. */
   "brightness:changed": number;
   /** The launcher index changed (app installed / removed); payload = app count. */

@@ -35,6 +35,9 @@ pub enum Verdict {
     ReplayWin,
     /// The release of a lone Win press Windows never saw: swallowed, the Lucent menu toggles.
     Toggle,
+    /// Win+1 … Win+9, Win+0 while Win is held back: swallowed, the dock opens or focuses its Nth app
+    /// (0 = the 10th), like the Windows taskbar. The Win release that follows is swallowed too.
+    Digit(u8),
 }
 
 pub const VK_LWIN: u32 = 0x5B;
@@ -47,6 +50,15 @@ pub const VK_RWIN: u32 = 0x5C;
 pub struct WinKey {
     pub down: u32,
     pub chord: bool,
+    /// Win+digit already used this press: its release is neither a toggle nor Windows'.
+    pub digits: bool,
+}
+
+const VK_0: u32 = 0x30;
+const VK_9: u32 = 0x39;
+
+fn digit(vk: u32) -> Option<u8> {
+    (VK_0..=VK_9).contains(&vk).then(|| (vk - VK_0) as u8)
 }
 
 impl WinKey {
@@ -54,15 +66,22 @@ impl WinKey {
         let is_win = vk == VK_LWIN || vk == VK_RWIN;
         if is_win && pressed && self.down == 0 {
             // A new press: `chord` resets here only, never on auto-repeat.
-            return (WinKey { down: vk, chord: !take_over }, if take_over { Verdict::Swallow } else { Verdict::Pass });
+            return (WinKey { down: vk, chord: !take_over, digits: false }, if take_over { Verdict::Swallow } else { Verdict::Pass });
         }
         if is_win && self.down == vk {
             return match (pressed, self.chord) {
                 (true, false) => (self, Verdict::Swallow), // auto-repeat, still held back
                 (true, true) => (self, Verdict::Pass),
+                (false, false) if self.digits => (WinKey::default(), Verdict::Swallow),
                 (false, false) => (WinKey::default(), Verdict::Toggle),
                 (false, true) => (WinKey::default(), Verdict::Pass),
             };
+        }
+        // Win+digit while Win is held back: the dock's Nth app; its key-up is ours too.
+        if self.down != 0 && !self.chord {
+            if let Some(n) = digit(vk) {
+                return if pressed { (WinKey { digits: true, ..self }, Verdict::Digit(n)) } else { (self, Verdict::Swallow) };
+            }
         }
         // Any other key (or the other Win key) pressed while Win is held back: a shortcut.
         if pressed && self.down != 0 && !self.chord {
@@ -89,6 +108,8 @@ const VK_MASK: u16 = 0xE8;
 const WM_OPEN_SEARCH: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x31;
 /// Re-register the hook so it is called first again (posted 150 ms after a foreground change).
 const WM_REHOOK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x33;
+/// Helper -> dock process: Win+digit, `wParam` = the digit.
+const WM_DIGIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x35;
 /// Delays between a foreground change and the re-registrations: WebView2 installs its hook as it takes focus,
 /// sometimes a few hundred ms late.
 const REHOOK_DELAYS: [u64; 2] = [150, 600];
@@ -121,6 +142,7 @@ static TARGET_THREAD: AtomicU32 = AtomicU32::new(0);
 /// `WinKey`, lock-free: only the helper's hook thread touches them.
 static WIN_DOWN: AtomicU32 = AtomicU32::new(0);
 static WIN_CHORD: AtomicBool = AtomicBool::new(false);
+static WIN_DIGITS: AtomicBool = AtomicBool::new(false);
 static DOCK: AtomicIsize = AtomicIsize::new(0);
 static APP: OnceCell<AppHandle> = OnceCell::new();
 /// Dock process: lone Win presses handed to the dock page (`winkey:press` carries the number), and the last it answered.
@@ -171,6 +193,11 @@ pub fn set_enabled(app: &AppHandle, dock: Option<HWND>) {
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     if msg.message == WM_OPEN_SEARCH {
                         let _ = std::thread::Builder::new().name("lucent-winkey-open".into()).spawn(open_search);
+                        continue;
+                    }
+                    if msg.message == WM_DIGIT {
+                        let n = msg.wParam.0 as u8;
+                        let _ = std::thread::Builder::new().name("lucent-winkey-digit".into()).spawn(move || open_nth(n));
                         continue;
                     }
                     let _ = TranslateMessage(&msg);
@@ -241,13 +268,14 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let pressed = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let is_win = info.vkCode == VK_LWIN || info.vkCode == VK_RWIN;
-        let state = WinKey { down: WIN_DOWN.load(Ordering::SeqCst), chord: WIN_CHORD.load(Ordering::SeqCst) };
+        let state = WinKey { down: WIN_DOWN.load(Ordering::SeqCst), chord: WIN_CHORD.load(Ordering::SeqCst), digits: WIN_DIGITS.load(Ordering::SeqCst) };
         // Only a fresh Win press asks whether the hook may take over (the checks open a process handle).
         let fresh = info.flags.0 & LLKHF_INJECTED.0 == 0 && is_win && pressed && state.down == 0;
         let take_over = fresh && can_take_over();
         let (next, verdict) = state.event(info.vkCode, pressed, info.flags.0, take_over);
         WIN_DOWN.store(next.down, Ordering::SeqCst);
         WIN_CHORD.store(next.chord, Ordering::SeqCst);
+        WIN_DIGITS.store(next.digits, Ordering::SeqCst);
         #[cfg(debug_assertions)]
         if is_win || verdict != Verdict::Pass {
             use std::io::Write;
@@ -255,6 +283,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
                 let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
                 let _ = writeln!(f, "{:?} helper vk {:#x} down {pressed} fresh {fresh} take_over {take_over} fg {fg:#x} -> {verdict:?}", std::time::SystemTime::now(), info.vkCode);
             }
+        }
+        if !pressed && digit(info.vkCode).is_some() {
+            LAST_DIGIT_DOWN.store(false, Ordering::SeqCst);
         }
         match verdict {
             Verdict::Pass => {}
@@ -266,6 +297,14 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
                 // Never block here: a posted message to the dock process, which does the work on a short thread.
                 let tid = TARGET_THREAD.load(Ordering::SeqCst);
                 let _ = unsafe { PostThreadMessageW(tid, WM_OPEN_SEARCH, WPARAM(0), LPARAM(0)) };
+                return LRESULT(1);
+            }
+            Verdict::Digit(n) => {
+                // Auto-repeat of a held digit: one launch per press.
+                if !LAST_DIGIT_DOWN.swap(true, Ordering::SeqCst) {
+                    let tid = TARGET_THREAD.load(Ordering::SeqCst);
+                    let _ = unsafe { PostThreadMessageW(tid, WM_DIGIT, WPARAM(n as usize), LPARAM(0)) };
+                }
                 return LRESULT(1);
             }
         }
@@ -406,6 +445,18 @@ fn open_search() {
     }
 }
 
+/// Helper: a digit is held (its auto-repeat must not launch the app again).
+static LAST_DIGIT_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// Off the hook thread, after Win+digit: the dock process sends the last input (so Windows lets it bring the
+/// app's window forward), then the dock page opens or focuses its Nth app (`winkey:digit`).
+fn open_nth(n: u8) {
+    send(&[(VK_MASK, 0, false, false), (VK_MASK, 0, true, false)]);
+    let Some(app) = APP.get() else { return };
+    crate::diagnostics::action("winkey", "Win+digit: dock app");
+    let _ = app.emit_to("dock", "winkey:digit", if n == 0 { 10 } else { n });
+}
+
 /// The dock page handled press `press` (`winkey_ack`).
 /// Bug report: helper started, lone Win presses handed to the dock page and the last one it answered. The key state
 /// itself (`WIN_DOWN` / `WIN_CHORD`) lives in the helper process.
@@ -462,6 +513,23 @@ mod tests {
     }
 
     #[test]
+    fn win_digit_opens_the_nth_app_and_never_reaches_windows() {
+        const ONE: u32 = 0x31;
+        const ZERO: u32 = 0x30;
+        const E: u32 = 0x45;
+        // Win+1, release: digit swallowed, the Win release swallowed too (no menu toggle, no Start).
+        assert_eq!(run(&[(VK_LWIN, true), (ONE, true), (ONE, false), (VK_LWIN, false)]), [Swallow, Digit(1), Swallow, Swallow]);
+        // Win held: 1 then 0 (the 10th app); release order does not matter.
+        assert_eq!(run(&[(VK_LWIN, true), (ONE, true), (ZERO, true), (VK_LWIN, false), (ONE, false)]), [Swallow, Digit(1), Digit(0), Swallow, Pass]);
+        // A shortcut after a digit still reaches Windows with its Win press.
+        assert_eq!(run(&[(VK_LWIN, true), (ONE, true), (E, true), (E, false), (VK_LWIN, false)]), [Swallow, Digit(1), ReplayWin, Pass, Pass]);
+        // Not taken over (setting off, fullscreen, elevated window): Windows keeps Win+1.
+        let mut s = WinKey::default();
+        let out: Vec<Verdict> = [(VK_LWIN, true), (ONE, true)].iter().map(|&(vk, p)| { let (n, v) = s.key(vk, p, false); s = n; v }).collect();
+        assert_eq!(out, [Pass, Pass]);
+    }
+
+    #[test]
     fn chords_replay_the_win_press_once_then_pass() {
         // Win+E, Win released last or first.
         assert_eq!(run(&[(VK_LWIN, true), (E, true), (E, false), (VK_LWIN, false)]), [Swallow, ReplayWin, Pass, Pass]);
@@ -509,7 +577,7 @@ mod tests {
         assert_eq!(feed(&mut s, VK_LWIN, true, 0), Swallow);
         assert_eq!(feed(&mut s, VK_MASK as u32, true, LLKHF_INJECTED.0), Pass);
         assert_eq!(feed(&mut s, VK_LWIN, true, LLKHF_INJECTED.0), Pass);
-        assert_eq!(s, WinKey { down: VK_LWIN, chord: false });
+        assert_eq!(s, WinKey { down: VK_LWIN, chord: false, digits: false });
         assert_eq!(feed(&mut s, VK_LWIN, false, 0), Toggle);
         // Win+E with the replayed Win press coming back through the hook.
         assert_eq!(feed(&mut s, VK_LWIN, true, 0), Swallow);

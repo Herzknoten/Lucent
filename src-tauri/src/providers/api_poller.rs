@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::{accounts, ical_parser, prayer_times};
+use super::{accounts, ical_parser, prayer_times, stack};
 use crate::AppState;
 use crate::storage::secrets;
 use crate::storage::settings::Settings;
@@ -24,6 +24,7 @@ use crate::storage::settings::Settings;
 pub const PROVIDERS: &[&str] = &[
     "claude", "chatgpt", "gemini", "grok", "deepseek", "glm", "stripe", "polar", "dodo", "datafast", "gmail", "x",
     "youtube", "instagram", "tiktok", "github", "leetcode", "api_counter", "weather", "calendar", "prayer",
+    "todoist", "github_prs", "ntfy", "stack_feeds",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,7 +48,7 @@ enum Outcome {
     Data(Value),
 }
 
-type R<T> = Result<T, String>;
+pub(crate) type R<T> = Result<T, String>;
 
 static CACHE: Lazy<Mutex<HashMap<String, ProviderResult>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 pub(crate) static CLIENT: Lazy<Client> = Lazy::new(|| {
@@ -83,7 +84,7 @@ impl Ctx {
 // HTTP helpers
 // ---------------------------------------------------------------------------------------------
 
-async fn send_json(req: RequestBuilder) -> R<Value> {
+pub(crate) async fn send_json(req: RequestBuilder) -> R<Value> {
     let resp = req.send().await.map_err(|e| format!("network error: {e}"))?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| e.to_string())?;
@@ -941,6 +942,42 @@ async fn fetch_api_counter(ctx: &Ctx) -> R<Outcome> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// My stack: Todoist, GitHub pull requests, ntfy alerts, Stack feeds (parsers in `stack.rs`)
+// ---------------------------------------------------------------------------------------------
+
+async fn fetch_todoist(ctx: &Ctx) -> R<Outcome> {
+    let Some(token) = ctx.secret("todoist_token") else {
+        return Ok(Outcome::Unconfigured("Add a Todoist API token (Todoist › Settings › Integrations › Developer)".into()));
+    };
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    Ok(Outcome::Data(stack::fetch_todoist(&token, &ctx.settings.providers.todoist_filter, &today).await?))
+}
+
+async fn fetch_github_prs(ctx: &Ctx) -> R<Outcome> {
+    let Some(token) = ctx.secret("github_token") else {
+        return Ok(Outcome::Unconfigured("Add a GitHub token (repo scope for private repositories)".into()));
+    };
+    Ok(Outcome::Data(stack::fetch_github_prs(&token).await?))
+}
+
+async fn fetch_ntfy(ctx: &Ctx) -> R<Outcome> {
+    let Some(topics) = ctx.secret("ntfy_topic") else {
+        return Ok(Outcome::Unconfigured("Add one or more ntfy topics".into()));
+    };
+    let token = ctx.secret("ntfy_token");
+    Ok(Outcome::Data(stack::fetch_ntfy(&ctx.settings.providers.ntfy_server, &topics, token.as_deref(), "24h").await?))
+}
+
+async fn fetch_stack_feeds(ctx: &Ctx) -> R<Outcome> {
+    let feeds = &ctx.settings.providers.stack_feeds;
+    if feeds.iter().all(|f| f.url.trim().is_empty()) {
+        return Ok(Outcome::Unconfigured("Add a Stack feed URL".into()));
+    }
+    let headers = ctx.secret("stack_feed_headers");
+    Ok(Outcome::Data(stack::fetch_feeds(feeds, headers.as_deref()).await))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Weather (Open-Meteo, no key) & calendar
 // ---------------------------------------------------------------------------------------------
 
@@ -1172,7 +1209,7 @@ fn simulate(id: &str, settings: &Settings) -> Option<Value> {
             ]})
         }
         "prayer" => prayer_times::simulate(&settings.prayer),
-        _ => return None,
+        other => return stack::simulate(other),
     })
 }
 
@@ -1203,6 +1240,10 @@ async fn fetch_one(ctx: &Ctx, id: &str) -> R<Outcome> {
         "weather" => fetch_weather(ctx).await,
         "calendar" => fetch_calendar(ctx).await,
         "prayer" => fetch_prayer(ctx).await,
+        "todoist" => fetch_todoist(ctx).await,
+        "github_prs" => fetch_github_prs(ctx).await,
+        "ntfy" => fetch_ntfy(ctx).await,
+        "stack_feeds" => fetch_stack_feeds(ctx).await,
         other => Err(format!("unknown provider '{other}'")),
     }
 }
@@ -1269,8 +1310,14 @@ pub fn start(app: AppHandle) {
             // Simulation refreshes every minute so drifting values exercise the automations.
             if simulation || minute % poll == 0 {
                 refresh_all(&app).await;
-            } else if minute % 30 == 0 {
-                refresh(&app, "weather").await;
+            } else {
+                if minute % 30 == 0 {
+                    refresh(&app, "weather").await;
+                }
+                // Alerts should not wait for the slow roster: ntfy is one cheap request a minute.
+                if secrets::get(&app.state::<AppState>().db, "ntfy_topic").is_some() {
+                    refresh(&app, "ntfy").await;
+                }
             }
         }
     });

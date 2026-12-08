@@ -7,6 +7,7 @@ mod lru;
 mod providers;
 mod storage;
 mod updater;
+mod web_panel;
 mod win32;
 
 use parking_lot::RwLock;
@@ -255,6 +256,8 @@ pub fn run() {
             commands::refresh_provider,
             commands::set_secret,
             commands::get_secret_names,
+            commands::todoist_close,
+            commands::toggle_web_panel,
             commands::geocode_city,
             commands::search_mawaqit_mosques,
             commands::fetch_mawaqit_timings,

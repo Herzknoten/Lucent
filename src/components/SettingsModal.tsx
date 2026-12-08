@@ -57,7 +57,7 @@ import { useAmbientColors } from "../lib/useAmbient";
 import { APP_VOLUME_STEPS, moveId, orderApps } from "../lib/dockApps";
 import { CitySearch } from "../widgets/WeatherWidget";
 import { PRAYER_METHODS, PrayerAlertControls, PrayerPlacePicker } from "../widgets/PrayerTimesWidget";
-import type { AccountStatus, AppEntry, AutomationSettings, Capability, Language, ProviderId, Settings, TaskbarMode } from "../types/lucent";
+import type { AccountStatus, AppEntry, AutomationSettings, Capability, Language, ProviderId, Settings, StackLink, TaskbarMode } from "../types/lucent";
 
 type Tab = "general" | "appearance" | "widgets" | "modules" | "calendar" | "accounts" | "integrations" | "automations" | "advanced" | "report";
 
@@ -913,6 +913,8 @@ interface SecretField {
   name: string;
   label: TranslationKey;
   hint?: string;
+  /** Untranslated label (fork-only fields): shown instead of `label`. */
+  text?: string;
 }
 
 interface AccountSpec {
@@ -1175,7 +1177,7 @@ function SecretInput({ field, isSet, onSaved }: { field: SecretField; isSet: boo
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-2">
-        <span className="w-[230px] shrink-0 truncate text-[12px] lb-muted" title={t(field.label)}>{t(field.label)}</span>
+        <span className="w-[230px] shrink-0 truncate text-[12px] lb-muted" title={field.text ?? t(field.label)}>{field.text ?? t(field.label)}</span>
         <input
           type="password"
           value={value}
@@ -1416,6 +1418,72 @@ function CalendarTab() {
   );
 }
 
+/** « My stack »: Todoist, ntfy, Stack feeds and web panels (widgets/StackWidgets.tsx). */
+function LinkListEditor(props: { links: StackLink[]; onChange: (links: StackLink[]) => void; urlPlaceholder: string; namePlaceholder: string }) {
+  const { links, onChange } = props;
+  const patch = (i: number, p: Partial<StackLink>) => onChange(links.map((l, j) => (j === i ? { ...l, ...p } : l)));
+  return (
+    <div className="flex flex-col gap-1.5">
+      {links.map((l, i) => (
+        <div key={l.id} className="flex items-center gap-2">
+          <CommitInput width={130} value={l.name} placeholder={props.namePlaceholder} onCommit={(v) => patch(i, { name: v.trim() })} />
+          <div className="min-w-0 flex-1">
+            <CommitInput width={300} value={l.url} placeholder={props.urlPlaceholder} onCommit={(v) => patch(i, { url: v.trim() })} />
+          </div>
+          <span className="shrink-0 font-mono text-[10.5px] lb-muted" title="id (used in the headers JSON)">{l.id}</span>
+          <button className="lb-icon-btn h-7 w-7" title="Remove" onClick={() => onChange(links.filter((_, j) => j !== i))}>
+            <X size={13} />
+          </button>
+        </div>
+      ))}
+      <button
+        className="lgs-btn lb-focus self-start rounded-lg border-none px-3 py-1.5 text-[12px]"
+        onClick={() => onChange([...links, { id: Math.random().toString(36).slice(2, 8), name: "", url: "" }])}
+      >
+        + Add
+      </button>
+    </div>
+  );
+}
+
+function StackSection(props: {
+  s: Settings;
+  p: Settings["providers"];
+  setP: (patch: Partial<Settings["providers"]>) => void;
+  names: string[];
+  setNames: (names: string[]) => void;
+}) {
+  const { s, p, setP, names, setNames } = props;
+  const secret = (name: string, text: string, hint?: string) => (
+    <SecretInput field={{ name, label: "settings.bearerToken", text, hint }} isSet={names.includes(name)} onSaved={setNames} />
+  );
+  return (
+    <>
+      <Section title="My stack: tasks, PRs and alerts" description="Tasks uses a Todoist API token (Todoist › Settings › Integrations › Developer). Pull Requests reuses the GitHub token above (repo scope for private repositories). Alerts polls ntfy every minute.">
+        <Row label="Todoist filter" hint="Any Todoist filter query"><CommitInput width={200} value={p.todoistFilter ?? "today | overdue"} onCommit={(v) => setP({ todoistFilter: v.trim() || "today | overdue" })} /></Row>
+        <Row label="ntfy server"><CommitInput width={240} value={p.ntfyServer ?? "https://ntfy.sh"} onCommit={(v) => setP({ ntfyServer: v.trim() || "https://ntfy.sh" })} /></Row>
+        <div className="flex flex-col gap-2 rounded-lg p-3" style={{ background: "var(--lb-card)" }}>
+          {secret("todoist_token", "Todoist API token")}
+          {secret("ntfy_topic", "ntfy topic(s)", "alerts, builds")}
+          {secret("ntfy_token", "ntfy access token (private servers)")}
+        </div>
+      </Section>
+      <Section
+        title="Stack feeds"
+        description='Any https JSON endpoint returning { "title", "value", "unit", "status": "ok|warn|alert", "detail", "url", "items": [{ "title", "detail", "status", "url" }] }. Every field is optional.'
+      >
+        <LinkListEditor links={p.stackFeeds ?? []} onChange={(stackFeeds) => setP({ stackFeeds })} namePlaceholder="Backlog" urlPlaceholder="https://example.com/api/feed" />
+        <div className="rounded-lg p-3" style={{ background: "var(--lb-card)" }}>
+          {secret("stack_feed_headers", "Request headers (JSON, kept encrypted)", '{"<feed id>": {"Authorization": "Bearer …"}}')}
+        </div>
+      </Section>
+      <Section title="Web panels" description="Your own web apps (dashboards, Todoist, a PWA), opened in a pop-out window above the Web Panel tile. Sign-ins are kept between openings. Shift+click a tile to switch panels.">
+        <LinkListEditor links={s.webPanels ?? []} onChange={(webPanels) => update((x) => ({ ...x, webPanels }))} namePlaceholder="Todoist" urlPlaceholder="https://app.todoist.com" />
+      </Section>
+    </>
+  );
+}
+
 function IntegrationsTab({ s }: { s: Settings }) {
   const { t } = useI18n();
   const p = s.providers;
@@ -1442,6 +1510,7 @@ function IntegrationsTab({ s }: { s: Settings }) {
           <SecretInput field={{ name: "api_counter_token", label: "settings.bearerToken" }} isSet={names.includes("api_counter_token")} onSaved={setNames} />
         </div>
       </Section>
+      <StackSection p={p} setP={setP} names={names} setNames={setNames} s={s} />
       <Section title={t("settings.goals")}>
         <Row label={t("settings.revenueGoal")} hint={t("settings.revenueGoalHint")}><CommitInput type="number" width={110} value={p.revenueGoal} onCommit={(v) => setP({ revenueGoal: num(v, p.revenueGoal) })} /></Row>
         <Row label={t("settings.deepseekBudget")} hint={t("settings.deepseekBudgetHint")}><CommitInput type="number" width={110} value={p.deepseekBudget} onCommit={(v) => setP({ deepseekBudget: num(v, p.deepseekBudget) })} /></Row>

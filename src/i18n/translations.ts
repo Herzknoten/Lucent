@@ -1,18 +1,6 @@
 // Every user-facing string. English is the source of truth for the key set; French lives here, the
 // other eleven languages in ./locales/<lang>.ts. Every dictionary is typed against `en`, so a missing or
 // misspelled key is a compile error; `cargo test --lib i18n` also checks empty values and placeholders.
-import { es } from "./locales/es";
-import { de } from "./locales/de";
-import { tr } from "./locales/tr";
-import { ar } from "./locales/ar";
-import { ja } from "./locales/ja";
-import { pt } from "./locales/pt";
-import { it } from "./locales/it";
-import { ru } from "./locales/ru";
-import { ko } from "./locales/ko";
-import { zh } from "./locales/zh";
-import { nl } from "./locales/nl";
-import { fa } from "./locales/fa";
 
 // Placeholders use `{name}` and are filled by `translate()` in ./index.tsx.
 // Backend-side strings (tray menu, native toasts) live in src-tauri/src/i18n.rs.
@@ -2100,4 +2088,43 @@ const fr: Dictionary = {
   "island.usbRemoved": "Clé USB retirée",
 };
 
-export const TRANSLATIONS: Record<Lang, Dictionary> = { en, fr, es, de, tr, ar, ja, pt, it, ru, ko, zh, nl, fa };
+/** English (the fallback) and French (the default) ship in the main chunk; every other language is its
+ * own chunk, fetched by `loadLang` when chosen, so each WebView2 window stops parsing ~650 KB of
+ * dictionaries it never shows. Until a chunk arrives, `translate()` falls back to English. */
+export const TRANSLATIONS: Partial<Record<Lang, Dictionary>> & Record<"en" | "fr", Dictionary> = { en, fr };
+
+const LOADERS: Record<Exclude<Lang, "en" | "fr">, () => Promise<Dictionary>> = {
+  es: () => import("./locales/es").then((m) => m.es),
+  de: () => import("./locales/de").then((m) => m.de),
+  tr: () => import("./locales/tr").then((m) => m.tr),
+  ar: () => import("./locales/ar").then((m) => m.ar),
+  ja: () => import("./locales/ja").then((m) => m.ja),
+  pt: () => import("./locales/pt").then((m) => m.pt),
+  it: () => import("./locales/it").then((m) => m.it),
+  ru: () => import("./locales/ru").then((m) => m.ru),
+  ko: () => import("./locales/ko").then((m) => m.ko),
+  zh: () => import("./locales/zh").then((m) => m.zh),
+  nl: () => import("./locales/nl").then((m) => m.nl),
+  fa: () => import("./locales/fa").then((m) => m.fa),
+};
+
+export function isLangLoaded(lang: Lang): boolean {
+  return TRANSLATIONS[lang] !== undefined;
+}
+
+const pending = new Map<Lang, Promise<void>>();
+
+/** Fetch a language's dictionary once; resolves immediately for loaded ones. */
+export function loadLang(lang: Lang): Promise<void> {
+  if (isLangLoaded(lang)) return Promise.resolve();
+  let p = pending.get(lang);
+  if (!p) {
+    p = LOADERS[lang as keyof typeof LOADERS]()
+      .then((dict) => {
+        TRANSLATIONS[lang] = dict;
+      })
+      .finally(() => pending.delete(lang));
+    pending.set(lang, p);
+  }
+  return p;
+}

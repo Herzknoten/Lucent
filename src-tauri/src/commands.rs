@@ -789,6 +789,22 @@ pub fn account_login(app: AppHandle, provider: String) -> Result<(), String> {
     accounts::start_login(&app, &provider)
 }
 
+/// Tasks widget: complete a Todoist task, then refresh the list.
+#[tauri::command]
+pub async fn todoist_close(app: AppHandle, id: String) -> Result<ProviderResult, String> {
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    crate::providers::stack::todoist_close(&token, &id).await?;
+    Ok(api_poller::refresh(&app, "todoist").await)
+}
+
+/// « Web panel »: open (or close) one of the user's web apps beside the tile at `anchor`
+/// (CSS pixels in the calling dock window). Async on purpose: it may create a window.
+#[tauri::command]
+pub async fn toggle_web_panel(app: AppHandle, window: tauri::WebviewWindow, url: String, anchor: [f64; 4], width: f64, height: f64) -> Result<bool, String> {
+    let rect = crate::web_panel::Rect { x: anchor[0], y: anchor[1], w: anchor[2], h: anchor[3] };
+    crate::web_panel::toggle(&app, &window, &url, rect, width, height)
+}
+
 #[tauri::command]
 pub fn get_secret_names(state: State<'_, AppState>) -> Vec<String> {
     secrets::names(&state.db)

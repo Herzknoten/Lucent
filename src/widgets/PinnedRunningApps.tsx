@@ -587,6 +587,16 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
     };
   }, [apps, preview, genie, slidAway, edge, relaid]);
 
+  // Win+1 … Win+9, Win+0, like the Windows taskbar: the Nth icon, exactly as a click on it (launch when stopped,
+  // bring forward, minimize the window already in front, cycle several windows). Main dock only.
+  useEffect(() => {
+    if (preview || isExtraDock) return;
+    return subscribe("winkey:digit", (n) => {
+      const buttons = stripRef.current?.querySelectorAll<HTMLElement>(":scope > [data-app-id]");
+      buttons?.[n - 1]?.click();
+    });
+  }, [preview]);
+
   // Files dragged from Explorer: Tauri's native drop handler gives real paths (HTML5 drop does not).
   const [dropId, setDropId] = useState<string | null>(null);
   const [drops, setDrops] = useState<Record<string, number>>({});

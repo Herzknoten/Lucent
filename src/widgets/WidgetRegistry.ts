@@ -44,6 +44,11 @@ import {
   Usb,
   Layers,
   Inbox,
+  Bell,
+  GitPullRequest,
+  ListChecks,
+  Rss,
+  PanelTop,
 } from "lucide-react";
 import type { I18n } from "../i18n";
 import { smartFilter } from "../lib/smartSearch";
@@ -90,6 +95,7 @@ import { DayTimelineWidget, SunWidget } from "./DayWidgets";
 import { MediaFrameWidget } from "./MediaFrameWidget";
 import { UsbEjectWidget } from "./UsbEjectWidget";
 import { DesktopsWidget, ShelfWidget } from "./WorkspaceWidgets";
+import { AlertsWidget, PullRequestsWidget, StackFeedWidget, TodoistWidget, WebPanelWidget } from "./StackWidgets";
 
 const S1: Span[] = ["1x1"];
 const S12: Span[] = ["1x1", "2x1"];
@@ -112,6 +118,7 @@ const CAPABILITIES: Record<string, Capability[]> = {
   stripe: NET, polar: NET, dodo: NET, datafast: NET,
   gmail: NET, x: NET, youtube: NET, instagram: NET, tiktok: NET,
   github: NET, leetcode: NET, "api-counter": NET,
+  todoist: NET, "pull-requests": NET, alerts: NET, "stack-feed": NET, "web-panel": ["network:fetch"],
   "quick-toggles": ["system:network", "system:devices"],
   network: ["system:network"],
   mic: ["system:audio", "system:devices"],
@@ -165,6 +172,12 @@ const BASE_WIDGETS: Omit<WidgetDefinition, "capabilities">[] = [
   { id: "leetcode", name: "LeetCode", description: "Problems solved and daily streak", category: "Developer", sizes: S12, defaultSize: "2x1", icon: Code, keywords: ["algorithms", "streak"], providerId: "leetcode", component: LeetcodeWidget },
   { id: "api-counter", name: "API Counter", description: "Any JSON endpoint metric", category: "Developer", sizes: S12, defaultSize: "1x1", icon: Activity, keywords: ["webhook", "metric", "json"], providerId: "api_counter", component: ApiCounterWidget },
 
+  { id: "todoist", name: "Tasks", description: "Todoist: today and overdue, tick tasks off from the dock", category: "Stack", sizes: S12, defaultSize: "2x1", icon: ListChecks, keywords: ["todoist", "todo", "tasks", "reminders", "tâches"], providerId: "todoist", component: TodoistWidget },
+  { id: "pull-requests", name: "Pull Requests", description: "Your open PRs with CI and review state", category: "Stack", sizes: S12, defaultSize: "2x1", icon: GitPullRequest, keywords: ["github", "pr", "ci", "checks", "review"], providerId: "github_prs", component: PullRequestsWidget },
+  { id: "alerts", name: "Alerts", description: "ntfy push alerts from your scripts and servers", category: "Stack", sizes: S12, defaultSize: "1x1", icon: Bell, keywords: ["ntfy", "notifications", "alerts", "monitoring", "uptime"], providerId: "ntfy", component: AlertsWidget },
+  { id: "stack-feed", name: "Stack Feed", description: "Any JSON endpoint: a value, a status and a list", category: "Stack", sizes: S12, defaultSize: "2x1", icon: Rss, keywords: ["json", "feed", "dashboard", "status", "backlog", "webhook"], providerId: "stack_feeds", component: StackFeedWidget },
+  { id: "web-panel", name: "Web Panel", description: "One of your web apps in a pop-out window above the dock", category: "Stack", sizes: S12, defaultSize: "1x1", icon: PanelTop, keywords: ["web", "embed", "iframe", "pwa", "browser", "panel"], component: WebPanelWidget },
+
   { id: "quick-toggles", name: "Quick Toggles", description: "Wi-Fi, Bluetooth, Hotspot and Focus", category: "System", sizes: S23, defaultSize: "2x1", icon: ToggleRight, keywords: ["wifi", "bluetooth", "hotspot", "dnd", "radio"], component: QuickTogglesWidget },
   { id: "cpu", name: "CPU", description: "Processor load sparkline", category: "System", sizes: S123, defaultSize: "1x1", icon: Cpu, keywords: ["processor", "load"], component: CpuWidget },
   { id: "ram", name: "Memory", description: "RAM in use", category: "System", sizes: S123, defaultSize: "1x1", icon: MemoryStick, keywords: ["ram", "memory"], component: RamWidget },
@@ -197,7 +210,7 @@ const BASE_WIDGETS: Omit<WidgetDefinition, "capabilities">[] = [
 
 export const WIDGETS: WidgetDefinition[] = BASE_WIDGETS.map((w) => ({ ...w, capabilities: CAPABILITIES[w.id] ?? [] }));
 
-export const CATEGORIES: WidgetCategory[] = ["Apps", "AI", "Media", "Productivity", "Revenue", "Social", "Developer", "System", "Utilities"];
+export const CATEGORIES: WidgetCategory[] = ["Apps", "AI", "Media", "Productivity", "Revenue", "Social", "Developer", "Stack", "System", "Utilities"];
 
 const BY_ID = new Map(WIDGETS.map((w) => [w.id, w]));
 

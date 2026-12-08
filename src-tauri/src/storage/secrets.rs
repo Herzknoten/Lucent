@@ -30,6 +30,10 @@ pub const KNOWN_SECRETS: &[&str] = &[
     "youtube_api_key",
     "instagram_access_token",
     "api_counter_token",
+    "todoist_token",
+    "ntfy_topic",
+    "ntfy_token",
+    "stack_feed_headers",
     "ics_urls",
 ];
 

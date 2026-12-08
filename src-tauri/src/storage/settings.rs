@@ -100,6 +100,12 @@ pub struct ProviderConfig {
     /// Read Gemini CLI / Codex CLI credentials from the user's profile when no token is set.
     pub use_local_cli_credentials: bool,
     pub poll_minutes: u32,
+    /// Todoist filter query for the Tasks widget.
+    pub todoist_filter: String,
+    /// ntfy server for the Alerts widget (topics and token are secrets).
+    pub ntfy_server: String,
+    /// « Stack feeds »: JSON endpoints in the Stack feed format (headers are a secret).
+    pub stack_feeds: Vec<crate::providers::stack::StackFeed>,
 }
 impl Default for ProviderConfig {
     fn default() -> Self {
@@ -123,6 +129,9 @@ impl Default for ProviderConfig {
             grok_budget: 50.0,
             use_local_cli_credentials: false,
             poll_minutes: 5,
+            todoist_filter: "today | overdue".into(),
+            ntfy_server: "https://ntfy.sh".into(),
+            stack_feeds: Vec::new(),
         }
     }
 }
@@ -268,6 +277,8 @@ pub struct Settings {
     /// Settings › Avancé « CSS personnalisé »: the user's own stylesheet, applied to the docks only (#15).
     /// Capped at `MAX_CUSTOM_CSS` bytes.
     pub custom_css: String,
+    /// « Web panels »: the user's own web apps, opened from the dock in a pop-out window.
+    pub web_panels: Vec<crate::providers::stack::StackFeed>,
     /// How the picture fills the Start button: "cover" | "contain".
     pub start_button_fit: String,
     /// Dock corner radius in px (cards follow concentrically).
@@ -338,6 +349,7 @@ impl Default for Settings {
             start_button_image_path: None,
             start_button_width: 1.0,
             custom_css: String::new(),
+            web_panels: Vec::new(),
             start_button_fit: "cover".into(),
             dock_radius: 22.0,
             glass_refraction: 1.0,
