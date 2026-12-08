@@ -180,6 +180,8 @@ export interface Settings {
   /** Settings › Avancé « CSS personnalisé »: the user's stylesheet, applied to the docks only (<= 32 KB). */
   customCss: string;
   webPanels: StackLink[];
+  /** Tray apps shown on the bar beside the chevron, in order: lower-case exe path, or `name:<name>`. */
+  trayPinned: string[];
   /** How the picture fills the Start button. */
   startButtonFit: "cover" | "contain";
   /** Dock corner radius in px; cards stay concentric (radius − padding). */
@@ -531,7 +533,16 @@ export interface TrayIcon {
   isSelf: boolean;
 }
 
-export type TrayAction = "open" | "settings" | "quit";
+/** Keep awake (SetThreadExecutionState held by Lucent). */
+export interface KeepAwakeState {
+  active: boolean;
+  /** Unix ms when it turns itself off; null while active = until turned off. */
+  untilMs: number | null;
+  /** The screen stays on too. */
+  display: boolean;
+}
+
+export type TrayAction = "menu" | "open" | "settings" | "quit";
 
 export type TrayOutcome = "focused" | "invoked" | "launched" | "shown" | "closed" | "terminated" | "stillOpen";
 

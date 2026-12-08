@@ -59,7 +59,7 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongW,
     GetWindowRect, GetWindowTextLengthW, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, SW_SHOW, ShowWindow, WM_APP, WM_CLOSE,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_USER, WS_CAPTION, WS_EX_TOOLWINDOW,
+    WM_CONTEXTMENU, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WS_CAPTION, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, GUID, PCWSTR, PWSTR, w};
 
@@ -98,6 +98,8 @@ pub enum Action {
     /// The app's main window to the front (lucent's own Settings are opened by the dock).
     Settings,
     Quit,
+    /// The app's own tray menu (its right click), as the shell would deliver it.
+    Menu,
 }
 
 impl Action {
@@ -106,6 +108,7 @@ impl Action {
             "open" => Some(Action::Open),
             "settings" => Some(Action::Settings),
             "quit" => Some(Action::Quit),
+            "menu" => Some(Action::Menu),
             _ => None,
         }
     }
@@ -734,6 +737,21 @@ pub fn tray_click_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, i
     }
 }
 
+/// Messages of one right click on that host's icon: the app opens its own context menu at the cursor.
+pub fn tray_menu_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, isize)> {
+    let (down, up) = (WM_RBUTTONDOWN as isize, WM_RBUTTONUP as isize);
+    match host {
+        // NotifyIcon shows its ContextMenuStrip on the button up.
+        TrayHost::WinForms => vec![(WM_USER + 1024, 0, down), (WM_USER + 1024, 0, up)],
+        // Hardcodet's default PopupActivation opens the ContextMenu on the right button up.
+        TrayHost::Wpf => vec![(WM_USER, 0, down), (WM_USER, 0, up)],
+        // Version 4 reports a right click as WM_CONTEXTMENU, anchor in wParam.
+        TrayHost::Qt => vec![(WM_APP + 101, ((y as u16 as usize) << 16) | x as u16 as usize, WM_CONTEXTMENU as isize)],
+        // Chromium's host treats the right button down as the context click.
+        TrayHost::Electron => vec![(WM_APP + 1, 3, down)],
+    }
+}
+
 /// Which host to click when an app owns several: a precise framework window wins over the WinForms class, which
 /// also names any bare NativeWindow (O+Connect, an Electron app, carries one from a .NET component).
 fn host_rank(host: TrayHost) -> u8 {
@@ -747,7 +765,7 @@ fn host_rank(host: TrayHost) -> u8 {
 /// raise its window, `PostMessageW` only (a hung app never blocks Lucent). False when no known host exists or Windows
 /// refused the post (an elevated app: UIPI), and when nothing of the app showed within `CLICK_ANSWER` (wrong host
 /// guessed, or an app that opens on double-click only): the caller then tries its next way.
-fn post_tray_click(pids: &HashSet<u32>) -> bool {
+fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> bool {
     const CLICK_ANSWER: Duration = Duration::from_millis(900);
     struct Ctx<'a> {
         pids: &'a HashSet<u32>,
@@ -779,7 +797,8 @@ fn post_tray_click(pids: &HashSet<u32>) -> bool {
         let _ = GetCursorPos(&mut cursor);
         let _ = AllowSetForegroundWindow(pid);
     }
-    let posted = tray_click_messages(host, cursor.x, cursor.y)
+    let messages = if menu { tray_menu_messages(host, cursor.x, cursor.y) } else { tray_click_messages(host, cursor.x, cursor.y) };
+    let posted = messages
         .into_iter()
         .all(|(msg, w, l)| unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), LPARAM(l)) }.is_ok());
     if !posted {
@@ -818,7 +837,7 @@ fn open_target(t: &Target) -> Result<Outcome, String> {
         return Ok(Outcome::Invoked);
     }
     // The click the user meant: the app's own tray handler opens whatever it opens (G-Helper's panel).
-    if post_tray_click(&t.pids) {
+    if post_tray_click(&t.pids, false) {
         return Ok(Outcome::Invoked);
     }
     // Packaged apps (WindowsApps) cannot be started from their image path.
@@ -909,6 +928,13 @@ pub fn act(id: &str, action: Action) -> Result<Outcome, String> {
     }
     match action {
         Action::Open | Action::Settings => open_target(&target),
+        // No known tray host (or the app ignored the click): the dock shows Lucent's own menu instead.
+        Action::Menu => {
+            if target.pids.is_empty() {
+                return Err("this app is no longer running".into());
+            }
+            if post_tray_click(&target.pids, true) { Ok(Outcome::Invoked) } else { Err("menu-unavailable".into()) }
+        }
         Action::Quit => {
             let out = quit_target(&target);
             *RUNNING.lock() = None;
@@ -941,6 +967,8 @@ mod tests {
         assert_eq!(tray_host("WPFTaskbarIcon_6f2d0c1e-0000-0000-0000-000000000000"), Some(TrayHost::Wpf));
         assert_eq!(tray_host("QTrayIconMessageWindowClass"), Some(TrayHost::Qt));
         assert_eq!(tray_host("Electron_NotifyIconHostWindow"), Some(TrayHost::Electron));
+        assert_eq!(tray_menu_messages(TrayHost::WinForms, 0, 0), [(WM_USER + 1024, 0, WM_RBUTTONDOWN as isize), (WM_USER + 1024, 0, WM_RBUTTONUP as isize)]);
+        assert_eq!(tray_menu_messages(TrayHost::Qt, 10, 20), [(WM_APP + 101, (20 << 16) | 10, WM_CONTEXTMENU as isize)]);
         assert!(host_rank(TrayHost::Electron) > host_rank(TrayHost::WinForms));
         assert_eq!(tray_host("Chrome_WidgetWin_1"), None);
         // WinForms: legacy callback, button down then up (MouseClick fires on the up).

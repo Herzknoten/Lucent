@@ -279,6 +279,9 @@ pub struct Settings {
     pub custom_css: String,
     /// « Web panels »: the user's own web apps, opened from the dock in a pop-out window.
     pub web_panels: Vec<crate::providers::stack::StackFeed>,
+    /// Tray apps shown on the bar beside the ^ chevron (dragged out of its card), in order: lower-case
+    /// exe path, or `name:<name>` for an icon without one.
+    pub tray_pinned: Vec<String>,
     /// How the picture fills the Start button: "cover" | "contain".
     pub start_button_fit: String,
     /// Dock corner radius in px (cards follow concentrically).
@@ -350,6 +353,7 @@ impl Default for Settings {
             start_button_width: 1.0,
             custom_css: String::new(),
             web_panels: Vec::new(),
+            tray_pinned: Vec::new(),
             start_button_fit: "cover".into(),
             dock_radius: 22.0,
             glass_refraction: 1.0,
@@ -380,6 +384,13 @@ impl Settings {
 
     /// Parse a stored document, upgrading older revisions. Returns `(settings, changed)`.
     /// Cut an oversized custom stylesheet at a character boundary.
+    /// At most 32 pinned tray apps, each key at most 600 bytes, no duplicates.
+    pub fn cap_tray_pinned(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.tray_pinned.retain(|k| !k.is_empty() && k.len() <= 600 && seen.insert(k.clone()));
+        self.tray_pinned.truncate(32);
+    }
+
     pub fn cap_custom_css(&mut self) {
         if self.custom_css.len() > MAX_CUSTOM_CSS {
             let mut end = MAX_CUSTOM_CSS;

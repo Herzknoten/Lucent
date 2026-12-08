@@ -43,6 +43,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 #[tauri::command]
 pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings: Settings) -> Result<Settings, String> {
     settings.cap_custom_css();
+    settings.cap_tray_pinned();
     let previous = state.settings.read().clone();
     settings.save(&state.db)?;
     *state.settings.write() = settings.clone();
@@ -573,12 +574,24 @@ pub async fn get_tray_icons() -> Result<Vec<TrayIcon>, String> {
     blocking(|| Ok(tray_icons::list())).await
 }
 
-/// `action`: "open" | "settings" | "quit": acts on the app itself; the Windows tray and its
-/// overflow are never shown or clicked.
+/// `action`: "open" | "settings" | "quit" act on the app itself; "menu" posts the app's own right
+/// click to its tray host window (Err "menu-unavailable" when it has none or did not answer). The
+/// Windows tray and its overflow are never shown or clicked.
 #[tauri::command]
 pub async fn tray_icon_action(id: String, action: String) -> Result<tray_icons::Outcome, String> {
     let action = tray_icons::Action::parse(&action).ok_or_else(|| format!("unknown action '{action}'"))?;
     blocking(move || tray_icons::act(&id, action)).await
+}
+
+#[tauri::command]
+pub fn keep_awake_state() -> crate::win32::keep_awake::KeepAwake {
+    crate::win32::keep_awake::current()
+}
+
+/// `minutes`: 0 turns it off, absent keeps awake until turned off, otherwise a timer (max a day).
+#[tauri::command]
+pub fn keep_awake_set(app: AppHandle, minutes: Option<u32>, display: bool) -> Result<crate::win32::keep_awake::KeepAwake, String> {
+    crate::win32::keep_awake::set(&app, minutes, display)
 }
 
 // ---------------------------------------------------------------------------------------------

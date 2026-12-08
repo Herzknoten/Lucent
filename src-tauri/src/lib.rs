@@ -237,6 +237,8 @@ pub fn run() {
             commands::set_app_mute,
             commands::get_tray_icons,
             commands::tray_icon_action,
+            commands::keep_awake_state,
+            commands::keep_awake_set,
             commands::complete_path,
             commands::open_path,
             commands::get_brightness,

@@ -19,6 +19,7 @@ import type {
   TopProcesses,
   PathHit,
   TrayAction,
+  KeepAwakeState,
   TrayIcon,
   TrayOutcome,
   AudioState,
@@ -142,6 +143,9 @@ export const ipc = {
 
   getTrayIcons: () => invoke<TrayIcon[]>("get_tray_icons"),
   trayIconAction: (id: string, action: TrayAction) => invoke<TrayOutcome>("tray_icon_action", { id, action }),
+  keepAwakeState: () => invoke<KeepAwakeState>("keep_awake_state"),
+  /** `minutes`: 0 = off, null = until turned off. */
+  keepAwakeSet: (minutes: number | null, display: boolean) => invoke<KeepAwakeState>("keep_awake_set", { minutes, display }),
 
   mediaState: () => invoke<MediaState>("media_state"),
   mediaCommand: (action: "toggle" | "pause" | "play" | "next" | "previous") => invoke<void>("media_command", { action }),
@@ -274,6 +278,7 @@ export interface AppEvents {
   "usb:changed": null;
   /** Win+1 … Win+9 (1-9) and Win+0 (10): open or focus the dock's Nth app. */
   "winkey:digit": number;
+  "keepawake:update": KeepAwakeState;
   /** The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent. */
   "brightness:changed": number;
   /** The launcher index changed (app installed / removed); payload = app count. */

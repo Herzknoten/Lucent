@@ -510,6 +510,14 @@ html[data-hidden="true"] *::after {
 .lb-tray-cell:active {
   transform: scale(0.94);
 }
+/* Pinned tray icons on the bar, and the drop targets of a drag (strip = pin, chevron = unpin). */
+.lb-tray-strip {
+  transition: box-shadow 140ms ease;
+}
+.lb-tray-strip[data-drop],
+.lb-tray-chevron[data-drop] {
+  box-shadow: inset 0 0 0 1.5px var(--lb-accent, rgba(255, 255, 255, 0.6));
+}
 .lb-tray-tip {
   /* Portalled to <body>, viewport coordinates: above every popover card. */
   position: fixed;

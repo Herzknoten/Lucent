@@ -48,8 +48,7 @@ import {
   GitPullRequest,
   ListChecks,
   Rss,
-  PanelTop,
-} from "lucide-react";
+  PanelTop, Coffee } from "lucide-react";
 import type { I18n } from "../i18n";
 import { smartFilter } from "../lib/smartSearch";
 import type { Capability, LayoutItem, Span, WidgetCategory, WidgetDefinition } from "../types/lucent";
@@ -87,6 +86,7 @@ import { WeatherWidget } from "./WeatherWidget";
 import { PrayerTimesWidget } from "./PrayerTimesWidget";
 import { SearchWidget } from "./SearchWidget";
 import { VolumeWidget } from "./VolumeWidget";
+import { KeepAwakeWidget } from "./KeepAwakeWidget";
 import { HiddenTrayButton } from "./HiddenTrayButton";
 import { BrightnessWidget } from "./BrightnessWidget";
 import { ClipboardWidget } from "./ClipboardWidget";
@@ -190,6 +190,7 @@ const BASE_WIDGETS: Omit<WidgetDefinition, "capabilities">[] = [
   { id: "battery", name: "Battery", description: "Charge level and charging state", category: "System", sizes: S12, defaultSize: "1x1", icon: BatteryFull, keywords: ["power", "charge"], component: BatteryWidget },
   { id: "storage", name: "Free Storage", description: "Free space on the system drive", category: "System", sizes: S12, defaultSize: "1x1", icon: HardDrive, keywords: ["disk", "space", "drive"], component: StorageWidget },
   { id: "hidden-tray", name: "Hidden Icons", description: "The ^ chevron: background tray apps (Riot, Discord, AMD…) in a popup", category: "System", sizes: ["auto"], defaultSize: "auto", icon: ChevronUp, keywords: ["tray", "notification area", "systray", "background", "icônes cachées", "zone de notification", "riot", "discord"], component: HiddenTrayButton },
+  { id: "keep-awake", name: "Keep Awake", description: "Stop the PC sleeping, for a while or until turned off", category: "System", sizes: S1, defaultSize: "1x1", icon: Coffee, keywords: ["awake", "caffeine", "sleep", "veille", "insomnia", "amphetamine", "power"], component: KeepAwakeWidget },
   { id: "usb", name: "USB Eject", description: "Removable and external drives with one-click safe removal", category: "System", sizes: ["auto"], defaultSize: "auto", icon: Usb, keywords: ["usb", "eject", "éjecter", "clé", "drive", "safely remove", "retirer"], component: UsbEjectWidget },
   { id: "brightness", name: "Brightness", description: "Screen brightness: laptop panel and DDC/CI monitors", category: "System", sizes: S12, defaultSize: "1x1", icon: SunMedium, keywords: ["luminosité", "écran", "display", "monitor", "ddc", "backlight"], component: BrightnessWidget },
   { id: "volume", name: "Volume", description: "System volume, mute and output device", category: "System", sizes: S12, defaultSize: "1x1", icon: Volume2, keywords: ["sound", "audio", "speaker", "mute", "son", "haut-parleur", "sourdine"], component: VolumeWidget },
@@ -259,6 +260,7 @@ export const DEFAULT_LAYOUT: LayoutItem[] = [
   { instanceId: "weather-default", widgetId: "weather", span: "2x1" },
   { instanceId: "volume-default", widgetId: "volume", span: "1x1" },
   { instanceId: "hidden-tray-default", widgetId: "hidden-tray", span: "auto" },
+  { instanceId: "keep-awake-default", widgetId: "keep-awake", span: "1x1" },
   { instanceId: "clock-default", widgetId: "clock", span: "1x1" },
 ];
 
