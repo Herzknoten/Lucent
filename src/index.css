@@ -1992,3 +1992,70 @@ html[data-eco="true"] .lb-stack-pulse {
 @media (prefers-reduced-motion: reduce) {
   .lb-icon-btn[data-attention] { animation: none; }
 }
+
+/* ---------------------------------------------------------------------------------------------
+   Full-width bar, Windows 11 style: no box around every item. Tiles sit straight on the bar and
+   show a soft fill only on hover / press (the search field keeps its fill, as Windows' does). Alerts
+   become a small status dot instead of a glowing ring; Start and « show desktop » follow suit.
+   Last in the file so these win over the theme and outline rules above.
+   --------------------------------------------------------------------------------------------- */
+.lb-pill[data-full] .lb-card:not([data-alert]),
+.lb-pill[data-full] .lb-card[data-alert] {
+  background: transparent;
+  box-shadow: none;
+  transition: background-color 120ms ease;
+}
+.lb-pill[data-full] .lb-card:hover,
+.lb-pill[data-full] .lb-tray-chevron[aria-expanded="true"] {
+  background: var(--lb-card-hover);
+}
+.lb-pill[data-full] .lb-card:active {
+  background: var(--lb-card);
+}
+.lb-pill[data-full] [data-instance]::before {
+  box-shadow: none !important;
+}
+.lb-pill[data-full] [data-widget="search"] .lb-card {
+  background: var(--lb-card);
+  box-shadow: inset 0 0 0 1px var(--lb-track);
+}
+.lb-pill[data-full] .lb-card[data-alert]::after {
+  content: "";
+  position: absolute;
+  inset: 5px 5px auto auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  box-shadow: none;
+  animation: none;
+  opacity: 1;
+}
+.lb-pill[data-full] .lb-card[data-alert="warn"]::after {
+  background: var(--lb-amber);
+}
+.lb-pill[data-full] .lb-card[data-alert="critical"]::after {
+  background: var(--lb-red);
+}
+.lb-pill[data-full] .lb-winbtn {
+  border-color: transparent;
+  border-radius: var(--lb-card-radius);
+  background: transparent;
+  box-shadow: none;
+}
+.lb-pill[data-full] .lb-winbtn:hover {
+  background: var(--lb-card-hover);
+}
+/* Windows' show-desktop sliver: a 1 px line in the corner, brighter on hover. */
+.lb-pill[data-full] .lb-desktop-strip {
+  width: 10px;
+}
+.lb-pill[data-full] .lb-desktop-strip::after {
+  inset: 30% 4px 30% auto;
+  width: 1px;
+  border-radius: 0;
+  opacity: 0.28;
+}
+.lb-pill[data-full] .lb-desktop-strip:hover::after {
+  inset: 30% 4px 30% auto;
+  opacity: 0.7;
+}
