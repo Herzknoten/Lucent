@@ -187,7 +187,7 @@ export function WeatherWidget({ span }: WidgetProps) {
     return (
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[14px] font-bold" title={d.located ? "Where this PC is (Windows Location)" : undefined}>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[14px] font-bold" title={d.located ? "Approximate, from your internet connection" : undefined}>
               {d.located && <Navigation size={12} strokeWidth={2.6} className="shrink-0" style={{ color: "var(--lb-accent)" }} />}
               <span className="truncate">{d.city}</span>
             </div>
@@ -199,19 +199,12 @@ export function WeatherWidget({ span }: WidgetProps) {
             </button>
           </div>
           <label className="flex cursor-pointer items-center justify-between gap-3 text-[12px]" data-testid="weather-auto-location">
-            <span className="lb-muted">Use my current location</span>
+            <span className="lb-muted">Use my approximate location</span>
             <input type="checkbox" checked={autoLocation} disabled={preview} onChange={() => setAutoLocation(!autoLocation)} style={{ accentColor: "var(--lb-accent)" }} />
           </label>
           {autoLocation && d.locationNote && (
             <div className="text-[11.5px] lb-muted" data-testid="weather-location-note">
-              {d.locationNote === "location-off"
-                ? `Windows Location is off for desktop apps, so this shows ${d.city}. Turn it on in Settings > Privacy & security > Location.`
-                : `Could not read this PC's location (${d.locationNote}), so this shows ${d.city}.`}
-              {d.locationNote === "location-off" && (
-                <button className="lb-focus ms-1 border-none bg-transparent p-0 text-[11.5px] font-semibold" style={{ color: "var(--lb-accent)" }} onClick={() => void ipc.openTarget("ms-settings:privacy-location")}>
-                  Open
-                </button>
-              )}
+              {`Could not look up your approximate location, so this shows ${d.city}.`}
             </div>
           )}
           {searching ? <CitySearch onDone={() => setSearching(false)} /> : <Forecast d={d} />}

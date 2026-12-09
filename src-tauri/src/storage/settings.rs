@@ -94,7 +94,8 @@ pub struct ProviderConfig {
     pub weather_longitude: f64,
     pub weather_city: String,
     pub weather_fahrenheit: bool,
-    /// Follow the PC's location (Windows Location API) instead of `weather_city`, which stays the fallback.
+    /// Follow the approximate location of the internet connection (IP lookup, weather only) instead of `weather_city`,
+    /// which stays the fallback.
     pub weather_auto_location: bool,
     pub revenue_goal: f64,
     pub deepseek_budget: f64,

@@ -12,7 +12,6 @@ pub mod battery;
 pub mod dpapi;
 pub mod file_drag;
 pub mod genie;
-pub mod geolocation;
 pub mod genie_funnel;
 pub mod guardian;
 pub mod keep_awake;

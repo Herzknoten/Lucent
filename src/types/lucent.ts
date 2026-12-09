@@ -425,9 +425,9 @@ export interface WeatherHour {
 
 export interface WeatherData {
   city: string;
-  /** The city is where the PC is (Windows Location), not the one chosen in Settings. */
+  /** The city is the internet connection's approximate place (IP lookup), not the one chosen in Settings. */
   located?: boolean;
-  /** Why the PC's location was not used: "location-off" (Windows denies it) or an error. */
+  /** Why the approximate location was not used (the lookup failed). */
   locationNote?: string | null;
   unit: "F" | "C";
   current: number | null;

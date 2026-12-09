@@ -871,7 +871,8 @@ function WidgetsTab({ s }: { s: Settings }) {
         ) : (
           <>
             <Toggle
-              label="Use my current location"
+              // City-level, from the internet connection; only the weather uses it, no Windows location permission.
+              label="Use my approximate location"
               checked={p.weatherAutoLocation ?? true}
               onChange={(v) => update((x) => ({ ...x, providers: { ...x.providers, weatherAutoLocation: v } }))}
             />

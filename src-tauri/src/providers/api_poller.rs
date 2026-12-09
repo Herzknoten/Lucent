@@ -1124,47 +1124,38 @@ async fn fetch_stack_feeds(ctx: &Ctx) -> R<Outcome> {
 // Weather (Open-Meteo, no key) & calendar
 // ---------------------------------------------------------------------------------------------
 
-/// Where the weather is for: the PC's own position when « Use my current location » is on and Windows allows it,
-/// else the city chosen in Settings.
+/// Where the weather is for: the approximate place of this PC's internet connection when « Use my approximate location »
+/// is on, else the city chosen in Settings. Only the weather asks for it; no Windows location permission is involved
+/// (Richard, 2026-12-09: location stays limited to this widget).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeatherPlace {
     pub latitude: f64,
     pub longitude: f64,
     pub city: String,
-    /// True when the place came from the PC's location.
+    /// True when the place came from the connection's location.
     pub located: bool,
-    /// Why the location was not used (shown under the city): "location-off" or an error.
+    /// Why it did not (the lookup failed): shown under the city.
     pub note: Option<String>,
 }
 
-/// The last located place: a position, its name, and when it was read.
+/// The last located place: when it was read, the position and its name.
 static LOCATED: Lazy<Mutex<Option<(std::time::Instant, f64, f64, String)>>> = Lazy::new(|| Mutex::new(None));
-/// A position read this recently is reused (the weather polls more often than people travel).
-const LOCATE_EVERY: Duration = Duration::from_secs(10 * 60);
+/// A lookup this recent is reused: the weather refreshes every 30 min, so does the place.
+const LOCATE_EVERY: Duration = Duration::from_secs(30 * 60);
 
-/// Great-circle distance, km.
-pub fn distance_km(a: (f64, f64), b: (f64, f64)) -> f64 {
-    let (la1, la2) = (a.0.to_radians(), b.0.to_radians());
-    let (dla, dlo) = ((b.0 - a.0).to_radians(), (b.1 - a.1).to_radians());
-    let h = (dla / 2.0).sin().powi(2) + la1.cos() * la2.cos() * (dlo / 2.0).sin().powi(2);
-    6371.0 * 2.0 * h.sqrt().asin()
+/// The place in a BigDataCloud answer: position, then the city, else the locality.
+pub fn located_place(v: &Value) -> Option<(f64, f64, String)> {
+    let lat = v["latitude"].as_f64()?;
+    let lon = v["longitude"].as_f64()?;
+    let name = ["city", "locality"].iter().filter_map(|k| v[*k].as_str()).map(str::trim).find(|s| !s.is_empty())?;
+    Some((lat, lon, name.to_string()))
 }
 
-/// The place name in a BigDataCloud reverse-geocode answer: the city, else the locality.
-pub fn reverse_name(v: &Value) -> Option<String> {
-    ["city", "locality"].iter().filter_map(|k| v[*k].as_str()).map(str::trim).find(|s| !s.is_empty()).map(str::to_string)
-}
-
-/// A name for a position. Sent rounded to 2 decimals (about 1 km): enough for a town name.
-async fn place_name(lat: f64, lon: f64) -> Option<String> {
-    let v = send_json(CLIENT.get("https://api.bigdatacloud.net/data/reverse-geocode-client").query(&[
-        ("latitude", format!("{lat:.2}")),
-        ("longitude", format!("{lon:.2}")),
-        ("localityLanguage", "en".to_string()),
-    ]))
-    .await
-    .ok()?;
-    reverse_name(&v)
+/// BigDataCloud's client endpoint, asked without coordinates, places the caller by its IP address (city level, no
+/// key). It sees the same address the forecast request already shows Open-Meteo, and nothing else.
+async fn locate_by_ip() -> R<(f64, f64, String)> {
+    let v = send_json(CLIENT.get("https://api.bigdatacloud.net/data/reverse-geocode-client").query(&[("localityLanguage", "en")])).await?;
+    located_place(&v).ok_or_else(|| "no place in the answer".to_string())
 }
 
 pub async fn weather_place(p: &crate::storage::settings::ProviderConfig) -> WeatherPlace {
@@ -1177,22 +1168,16 @@ pub async fn weather_place(p: &crate::storage::settings::ProviderConfig) -> Weat
             return WeatherPlace { latitude: lat, longitude: lon, city, located: true, note: None };
         }
     }
-    #[cfg(windows)]
-    let found = tokio::task::spawn_blocking(crate::win32::geolocation::locate).await.map_err(|e| e.to_string()).and_then(|r| r);
-    #[cfg(not(windows))]
-    let found: Result<(f64, f64), String> = Err("location-off".into());
-    match found {
-        Ok((lat, lon)) => {
-            // Only a real move asks for a new name.
-            let previous = LOCATED.lock().clone();
-            let city = match previous {
-                Some((_, plat, plon, name)) if distance_km((plat, plon), (lat, lon)) < 2.0 => name,
-                _ => place_name(lat, lon).await.unwrap_or_else(|| "Current location".into()),
-            };
+    match locate_by_ip().await {
+        Ok((lat, lon, city)) => {
             *LOCATED.lock() = Some((std::time::Instant::now(), lat, lon, city.clone()));
             WeatherPlace { latitude: lat, longitude: lon, city, located: true, note: None }
         }
-        Err(e) => chosen(Some(e)),
+        // The last good place beats the Settings city while a lookup fails (offline, a blocked request).
+        Err(e) => match LOCATED.lock().clone() {
+            Some((_, lat, lon, city)) => WeatherPlace { latitude: lat, longitude: lon, city, located: true, note: None },
+            None => chosen(Some(e)),
+        },
     }
 }
 
@@ -1630,13 +1615,12 @@ mod claude_usage_tests {
 
     #[test]
     fn a_located_place_is_named_by_city_then_locality() {
-        assert_eq!(reverse_name(&json!({"city": "Philadelphia", "locality": "Center City"})).as_deref(), Some("Philadelphia"));
-        assert_eq!(reverse_name(&json!({"city": "", "locality": "Haverford"})).as_deref(), Some("Haverford"));
-        assert_eq!(reverse_name(&json!({"city": " ", "locality": ""})), None);
-        // Philadelphia to New York is about 130 km; two reads a street apart are not a move.
-        let km = distance_km((39.9526, -75.1652), (40.7128, -74.0060));
-        assert!((125.0..135.0).contains(&km), "{km}");
-        assert!(distance_km((39.9526, -75.1652), (39.9530, -75.1660)) < 2.0);
+        let place = located_place(&json!({"latitude": 39.95, "longitude": -75.16, "city": "Philadelphia", "locality": "Center City"}));
+        assert_eq!(place, Some((39.95, -75.16, "Philadelphia".to_string())));
+        let town = located_place(&json!({"latitude": 40.0, "longitude": -75.3, "city": "", "locality": "Haverford"}));
+        assert_eq!(town.map(|p| p.2).as_deref(), Some("Haverford"));
+        assert_eq!(located_place(&json!({"latitude": 40.0, "longitude": -75.3, "city": " ", "locality": ""})), None);
+        assert_eq!(located_place(&json!({"city": "Philadelphia"})), None, "no position, no place");
     }
 
     #[test]
