@@ -2288,3 +2288,8 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-drop-note { color: var(--lb-text); background: var(--lb-menu); box-shadow: 0 0 0 1px var(--lb-border); }
 .lb-drop-note[data-error] { color: var(--lb-red); }
 @media (prefers-reduced-motion: reduce) { .lb-drop-verb { transition: none; } }
+
+/* Meeting mode: the call view stays usable while private (mute button, elapsed time; the title is swapped for the app). */
+:root[data-presenting] [data-sensitive]:has(.lb-now-body[data-kind="call"]) { pointer-events: auto; }
+:root[data-presenting] [data-sensitive]:has(.lb-now-body[data-kind="call"]) .lb-card > * { visibility: visible; }
+:root[data-presenting] [data-sensitive]:has(.lb-now-body[data-kind="call"]) .lb-card::after { content: none; }

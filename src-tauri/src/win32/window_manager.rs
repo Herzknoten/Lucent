@@ -445,9 +445,6 @@ fn build_modal(app: &AppHandle, label: &str, tab: Option<&str>, width: f64, heig
     }
     let window = builder.build().map_err(|e| format!("could not create the {label} window: {e}"))?;
     crate::app_icon::apply_to(&window);
-    if label == "settings" {
-        track_panel(&window.as_ref().window());
-    }
     center_and_show(app, &window);
     Ok(())
 }
@@ -571,15 +568,6 @@ pub fn on_toast_destroyed(app: &AppHandle) {
     if again {
         build_toast_window(app);
     }
-}
-
-/// Settings is clear glass over the desktop: the region behind it (screen-space physical px) is captured for its
-/// page (`glass://capture?panel=1`), live, or one still per placement with « Visible dans les captures » so the
-/// window shows in screenshots.
-pub fn track_panel(window: &tauri::Window) {
-    let (Ok(pos), Ok(size), Ok(raw)) = (window.inner_position(), window.inner_size(), window.hwnd()) else { return };
-    let rect = RECT { left: pos.x, top: pos.y, right: pos.x + size.width as i32, bottom: pos.y + size.height as i32 };
-    graphics::set_panel(raw.0 as isize, Some(rect));
 }
 
 /// The dock's Start menu is glass too: while it is open, the desktop behind its card (`rect`, CSS px in a

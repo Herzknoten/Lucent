@@ -170,14 +170,18 @@ pub fn start(app: AppHandle) {
                 let _ = RegNotifyChangeKeyValue(mic, true, filter, Some(mic_event), true);
                 let _ = RegNotifyChangeKeyValue(cam, true, filter, Some(cam_event), true);
                 let now = state();
-                let changed = {
+                let (changed, call_flip) = {
                     let mut last = LAST.lock();
+                    let was_active = last.as_ref().is_some_and(|s| s.active);
                     let changed = last.as_ref() != Some(&now);
                     *last = Some(now.clone());
-                    changed
+                    (changed, was_active != now.active)
                 };
                 if changed {
                     let _ = app.emit("call:state", &now);
+                }
+                if call_flip {
+                    crate::commands::on_call_changed(&app, now.active);
                 }
                 let woke = WaitForMultipleObjects(&[mic_event, cam_event], false, 60_000);
                 if woke.0 >= WAIT_OBJECT_0.0 + 2 && woke.0 != WAIT_TIMEOUT.0 {

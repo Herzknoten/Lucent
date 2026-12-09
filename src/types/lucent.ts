@@ -181,6 +181,8 @@ export interface Settings {
   edgeGlow: boolean;
   /** Contexts: "auto" (two or more screens = at the desk), or pinned to "desk" / "away". */
   barContext: "auto" | "desk" | "away";
+  /** Meeting mode: presenting mode on by itself during calls. */
+  privateInCalls: boolean;
   /** Clock format: "auto" follows the language, "12h" / "24h" in any language. */
   timeFormat: "auto" | "12h" | "24h";
   /** Start button picture: a stored media file name (wgmedia://), null = the default mark. */

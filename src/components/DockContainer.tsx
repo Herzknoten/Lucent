@@ -694,7 +694,8 @@ export function DockContainer() {
                 { id: "context-auto", label: `Context: automatic (now ${barContext === "desk" ? "desk" : "away"})`, separatorBefore: true, checked: (settings?.barContext ?? "auto") === "auto", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "auto" })) },
                 { id: "context-desk", label: "Context: at the desk", checked: settings?.barContext === "desk", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "desk" })) },
                 { id: "context-away", label: "Context: away", checked: settings?.barContext === "away", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "away" })) },
-                { id: "extra-presenting", separatorBefore: true, label: "Presenting mode (Ctrl+Alt+Shift+P)", checked: presenting, onSelect: () => void ipc.setPresenting(!presenting) },
+                { id: "extra-call-private", separatorBefore: true, label: "Private during calls (automatic)", checked: settings?.privateInCalls !== false, onSelect: () => void patchSettings((s) => ({ ...s, privateInCalls: s.privateInCalls === false })) },
+                { id: "extra-presenting", label: "Presenting mode (Ctrl+Alt+Shift+P)", checked: presenting, onSelect: () => void ipc.setPresenting(!presenting) },
               ],
             } satisfies MenuItem,
           ]

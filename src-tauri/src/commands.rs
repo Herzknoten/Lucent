@@ -893,7 +893,26 @@ fn broadcast_presenting(app: &AppHandle, on: bool) {
 
 pub fn toggle_presenting(app: &AppHandle) {
     let on = !PRESENTING.load(std::sync::atomic::Ordering::SeqCst);
+    CALL_PRIVATE.store(false, std::sync::atomic::Ordering::SeqCst);
     broadcast_presenting(app, on);
+}
+
+/// Presenting mode was switched on by a call (not by hand): the call's end switches it off again.
+static CALL_PRIVATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Meeting mode is automatic (Richard, 2026-12-09): a call starting turns presenting mode on (calls often share the
+/// screen), its end turns it off, unless he switched it himself meanwhile. Settings: « Private during calls ».
+pub fn on_call_changed(app: &AppHandle, active: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if active {
+        let wanted = app.state::<AppState>().settings.read().private_in_calls;
+        if wanted && !PRESENTING.load(SeqCst) {
+            CALL_PRIVATE.store(true, SeqCst);
+            broadcast_presenting(app, true);
+        }
+    } else if CALL_PRIVATE.swap(false, SeqCst) && PRESENTING.load(SeqCst) {
+        broadcast_presenting(app, false);
+    }
 }
 
 #[tauri::command]
@@ -903,6 +922,7 @@ pub fn get_presenting() -> bool {
 
 #[tauri::command]
 pub fn set_presenting(app: AppHandle, on: bool) {
+    CALL_PRIVATE.store(false, std::sync::atomic::Ordering::SeqCst);
     broadcast_presenting(&app, on);
 }
 

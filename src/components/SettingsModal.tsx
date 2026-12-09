@@ -41,7 +41,7 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as 
 import { BrandGlyph } from "./ui";
 import { AppIcon } from "./AppIcon";
 import { LiquidGlassToggle } from "./LiquidGlassToggle";
-import { PanelBackdrop, type BackdropState } from "./PanelBackdrop";
+import type { BackdropState } from "./PanelBackdrop";
 import { MotionPresets, TintDrop } from "./SetupWizard";
 import { LANGUAGES, useI18n, type TranslationKey } from "../i18n";
 import { TRANSLATIONS } from "../i18n/translations";
@@ -1876,6 +1876,7 @@ const APPEARANCE_DEFAULTS: Partial<Settings> = {
   barTimeline: true,
   edgeGlow: true,
   barContext: "auto",
+  privateInCalls: true,
   dockRadius: 22,
   glassRefraction: 1,
 };
@@ -1916,7 +1917,9 @@ export function SettingsModal() {
   const ambient = useAmbientColors(settings?.musicAmbiance ?? false);
   // Dark clear glass over the live desktop behind the window (tokens: `.lgs` in index.css). White text
   // everywhere: PanelBackdrop smokes the glass more over bright desktops (`--g-dim` / `--g-veil`).
-  const [backdrop, setBackdrop] = useState<BackdropState>("pending");
+  // Richard, 2026-12-09: Settings must show in screenshots, so it no longer takes the live desktop (which needs the
+  // window excluded from capture); it is the solid smoked glass throughout.
+  const backdrop: BackdropState = "none";
   const badges = useNavBadges(settings);
 
   useEffect(() => {
@@ -2012,7 +2015,6 @@ export function SettingsModal() {
   return (
     <div className="flex h-full w-full">
       <div className="lgs relative flex h-full w-full overflow-hidden rounded-[20px]" style={rootStyle} data-ambient={ambient.length > 0 ? "on" : "off"} data-backdrop={backdrop}>
-        <PanelBackdrop onState={setBackdrop} />
         {/* Smoke over the whole window (stronger over bright desktops), music colours from the top edge. */}
         <div
           aria-hidden

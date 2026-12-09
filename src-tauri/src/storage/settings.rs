@@ -292,6 +292,8 @@ pub struct Settings {
     /// Contexts (Richard, 2026-12-09): tiles marked « at the desk » or « away » show only there. "auto" reads it from
     /// the screens (two or more connected = at the desk); "desk" / "away" pin it.
     pub bar_context: String,
+    /// Meeting mode: presenting mode switches itself on while a call holds the microphone, and off after.
+    pub private_in_calls: bool,
     /// Clock format: "auto" (the language decides) | "12h" | "24h" (any language).
     pub time_format: String,
     /// The dock's Start button picture: a `storage::media` file name (GIF / PNG / JPG / WebP in `widget_media`),
@@ -376,6 +378,7 @@ impl Default for Settings {
             bar_timeline: true,
             edge_glow: true,
             bar_context: "auto".into(),
+            private_in_calls: true,
             time_format: "auto".into(),
             start_button_image_path: None,
             start_button_width: 1.0,

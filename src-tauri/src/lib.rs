@@ -368,7 +368,6 @@ pub fn run() {
                 }
             }
             // Settings refracts the desktop behind it: the capture follows the window.
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) if window.label() == "settings" => window_manager::track_panel(window),
             WindowEvent::Destroyed if window.label() == "toast" => window_manager::on_toast_destroyed(window.app_handle()),
             WindowEvent::Destroyed => {
                 if window_manager::modal_spec(window.label(), Lang::Fr).is_some() {

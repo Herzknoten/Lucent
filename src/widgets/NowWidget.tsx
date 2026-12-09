@@ -6,6 +6,7 @@ import { CalendarClock, Check, Mic, MicOff, Music, Phone, Plus, Sparkles, Timer,
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { toggleCallMute, useCallState } from "../lib/calls";
+import { usePresenting } from "../lib/presenting";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
 import { clockText, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
@@ -314,7 +315,9 @@ function MuteButton({ muted }: { muted: boolean }) {
 }
 
 function CallText({ item }: { item: NowItem }) {
-  const name = item.event?.title ?? item.call?.app ?? "Call";
+  // While private (presenting, or automatically during the call) the meeting title stays hidden; the app shows.
+  const presenting = usePresenting();
+  const name = (!presenting && item.event?.title) || item.call?.app || "Call";
   return (
     <>
       {name}
