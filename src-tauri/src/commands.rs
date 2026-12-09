@@ -1216,6 +1216,13 @@ pub async fn open_recent(path: String) -> Result<(), String> {
     blocking(move || crate::win32::recent::open(&path)).await
 }
 
+/// One metric's history over a range (« minute », « hour », « day », « week », « month »): [ms, average] oldest first.
+#[tauri::command]
+pub fn metric_history(metric: String, range: String) -> Result<Vec<(i64, f64)>, String> {
+    let range = crate::history::Range::parse(&range).ok_or_else(|| format!("unknown range '{range}'"))?;
+    Ok(crate::history::query(&metric, range))
+}
+
 /// From the weather's place (the PC's location when that is on, else the city in Settings).
 #[tauri::command]
 pub async fn sun_times(state: State<'_, AppState>) -> Result<crate::providers::sun::SunTimes, String> {
@@ -1272,6 +1279,12 @@ pub async fn wifi_networks(rescan: bool) -> Result<Vec<crate::win32::wifi::WifiN
 #[tauri::command]
 pub async fn wifi_connect(ssid: String) -> Result<(), String> {
     blocking(move || crate::win32::wifi::connect(&ssid)).await
+}
+
+/// A secured network's password typed in Lucent's Wi-Fi list (Windows saves the profile, as its own menu does).
+#[tauri::command]
+pub async fn wifi_connect_with_key(ssid: String, key: String) -> Result<(), String> {
+    blocking(move || crate::win32::wifi::connect_with_key(&ssid, &key)).await
 }
 
 /// Captive-portal check (net_probe): "online" | "portal" | "offline".

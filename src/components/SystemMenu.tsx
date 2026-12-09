@@ -42,7 +42,7 @@ import {
   WifiOff,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { AppIcon } from "./AppIcon";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -297,6 +297,38 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
     probe(false);
   }, [connectedSsid, probe]);
 
+  // A secured network Windows has no profile for: its password is typed right here (Windows saves it, as its own
+  // menu does). Only a company sign-in network (802.1X) goes to the Windows Wi-Fi menu.
+  const [askKey, setAskKey] = useState<string | null>(null);
+  const [keyText, setKeyText] = useState("");
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const joined = (ssid: string) =>
+    window.setTimeout(() => {
+      if (!alive.current) return;
+      setBusy(null);
+      load(false);
+      probed.current = ssid;
+      probe(true);
+    }, 2500);
+  const join = (ssid: string) => {
+    setBusy(ssid);
+    setKeyError(null);
+    ipc
+      .wifiConnectWithKey(ssid, keyText)
+      .then(() => {
+        setAskKey(null);
+        setKeyText("");
+        joined(ssid);
+      })
+      .catch((e) => {
+        setBusy(null);
+        const m = errorMessage(e);
+        if (m === "enterprise") {
+          setAskKey(null);
+          openPage(NATIVE_FLYOUT);
+        } else setKeyError(m === "bad-key" ? "A Wi-Fi password is 8 to 63 characters." : m);
+      });
+  };
   const act = (net: WifiNetwork) => {
     setBusy(net.ssid);
     const call = net.connected ? ipc.wifiDisconnect() : ipc.wifiConnect(net.ssid);
@@ -314,10 +346,11 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
       )
       .catch((e) => {
         setBusy(null);
-        // Settings' Wi-Fi page lists the networks and takes the password (the flyout may not show
-        // while the taskbar is hidden).
-        if (errorMessage(e) === "password") openPage("ms-settings:network-wifi");
-        else setError(errorMessage(e));
+        if (errorMessage(e) === "password") {
+          setAskKey(net.ssid);
+          setKeyText("");
+          setKeyError(null);
+        } else setError(errorMessage(e));
       });
   };
 
@@ -366,7 +399,8 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
             const Icon = signalIcon(n.signal);
             const state = n.connected ? t("sysmenu.connected") : n.saved ? t("net.saved") : n.secured ? t("net.secured") : t("net.open");
             return (
-              <div key={n.ssid} role="listitem" data-testid="wifi-net" className="lb-row flex items-center gap-2.5 px-2 py-[5px]" style={{ borderRadius: INNER, opacity: busy && busy !== n.ssid ? 0.55 : 1 }}>
+              <Fragment key={n.ssid}>
+              <div role="listitem" data-testid="wifi-net" className="lb-row flex items-center gap-2.5 px-2 py-[5px]" style={{ borderRadius: INNER, opacity: busy && busy !== n.ssid ? 0.55 : 1 }}>
                 <Icon size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: n.connected ? "var(--lb-accent)" : "var(--lb-muted)" }} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12px] font-medium">{n.ssid}</span>
@@ -384,6 +418,38 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
                   {busy === n.ssid ? "…" : n.connected ? t("net.disconnect") : t("net.connect")}
                 </button>
               </div>
+              {askKey === n.ssid && (
+                <form
+                  className="flex flex-col gap-1.5 px-2 pb-2 pt-0.5"
+                  data-testid="wifi-key"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (busy === null && keyText) join(n.ssid);
+                  }}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="password"
+                      autoFocus
+                      autoComplete="off"
+                      placeholder="Network password"
+                      aria-label={`Password for ${n.ssid}`}
+                      className="lb-focus h-7 min-w-0 flex-1 rounded-[6px] border-none px-2 text-[12px]"
+                      style={{ background: "var(--lb-track)", color: "var(--lb-text)" }}
+                      value={keyText}
+                      onChange={(e) => setKeyText(e.target.value)}
+                    />
+                    <button type="submit" className="lb-focus h-7 shrink-0 rounded-[6px] border-none px-2.5 text-[11px] font-semibold" style={{ background: "var(--lb-accent)", color: "#fff" }} disabled={busy !== null || !keyText}>
+                      {busy === n.ssid ? "…" : "Join"}
+                    </button>
+                    <button type="button" className="lb-focus h-7 shrink-0 rounded-[6px] border-none bg-transparent px-1.5 text-[11px]" onClick={() => setAskKey(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                  {keyError && <div className="text-[11px]" style={{ color: "var(--lb-red)" }}>{keyError}</div>}
+                </form>
+              )}
+              </Fragment>
             );
           })}
         </div>
@@ -395,7 +461,6 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
       )}
       <Separator />
       <WinxRow testId="wifi-native" label="Windows Wi-Fi menu" chevron onClick={() => openPage(NATIVE_FLYOUT)} />
-      <WinxRow testId="wifi-settings" label={t("sysmenu.openSettings", { label: t("sysmenu.wifi") })} chevron onClick={() => openPage("ms-settings:network-wifi")} />
     </div>
   );
 }

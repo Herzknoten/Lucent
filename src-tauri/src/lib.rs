@@ -2,6 +2,7 @@ mod app_icon;
 mod commands;
 mod diagnostics;
 mod graphics;
+mod history;
 mod i18n;
 mod lru;
 mod providers;
@@ -274,6 +275,8 @@ pub fn run() {
             commands::todoist_close,
             commands::toggle_web_panel,
             commands::geocode_city,
+            commands::metric_history,
+            commands::wifi_connect_with_key,
             commands::search_mawaqit_mosques,
             commands::fetch_mawaqit_timings,
             commands::notify_native,
@@ -457,7 +460,10 @@ pub fn run() {
                 let _ = index_handle.emit("apps-index-updated", hits.len());
             });
             win32::screen_time::start(handle.clone());
+            history::load(&handle.state::<AppState>().db);
             win32::telemetry::start(handle.clone());
+            // History is recorded whether or not a tile shows telemetry (at the slow, history-only rate).
+            win32::telemetry::set_demand("history", true);
             providers::api_poller::start(handle.clone());
             build_tray(&handle, Lang::parse(&settings.language))?;
             app_icon::apply(&handle);
@@ -470,6 +476,7 @@ pub fn run() {
         if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event {
             if matches!(event, RunEvent::Exit) {
                 win32::exit_log("run loop exit");
+                history::save(&_app.state::<AppState>().db);
                 // Global hooks go before the process: each is removed on the thread that set it.
                 win32::genie::set_title_bar_hook(false);
                 win32::win_key::set_enabled(_app, None);

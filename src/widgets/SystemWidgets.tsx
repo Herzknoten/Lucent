@@ -27,11 +27,11 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BluetoothView, WifiView } from "../components/SystemMenu";
-import { BarReadout, useBarZone, PANEL_WIDTH, PanelGraph, PanelHeader, PanelLinks, PanelMirrorGraph, PanelRow, PanelSection, Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
+import { BarReadout, RangePicker, useBarZone, PANEL_WIDTH, PanelGraph, PanelHeader, PanelLinks, PanelMirrorGraph, PanelRow, PanelSection, Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { formatBytesPerSecond, formatGb, formatPercent } from "../lib/format";
 import { errorMessage, ipc } from "../lib/ipc";
-import { patchSettings, usePolled, usePreview, useSettings, useTelemetry } from "../lib/hooks";
+import { GRAPH_RANGES, patchSettings, useGraphRange, useMetricSeries, usePolled, usePreview, useSettings, useTelemetry } from "../lib/hooks";
 import type { BatteryDetails, KeyboardLayoutEntry, NetworkDetails, WifiNetwork, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
 
 // ---------------------------------------------------------------- quick toggles
@@ -215,8 +215,10 @@ export function NetworkPanel({ history, open, onBack }: { history: TelemetrySamp
     };
   }, [open]);
   const last = history[history.length - 1];
-  const down = history.map((s) => s.netDownBps);
-  const up = history.map((s) => s.netUpBps);
+  const [range, setRange] = useGraphRange("network");
+  const down = useMetricSeries("net_down", range, history.map((s) => s.netDownBps).slice(-60));
+  const up = useMetricSeries("net_up", range, history.map((s) => s.netUpBps).slice(-60));
+  const rangeCaption = GRAPH_RANGES.find((r) => r.value === range)?.caption ?? "";
   const kind = details?.kind ?? last?.networkType ?? "disconnected";
   const name = (kind === "wifi" ? wifi?.ssid : null) ?? last?.networkAdapter ?? details?.adapter ?? null;
   const speed = details?.linkMbps != null ? (details.linkMbps >= 1000 ? `${(details.linkMbps / 1000).toFixed(1)} Gbps` : `${Math.round(details.linkMbps)} Mbps`) : null;
@@ -246,7 +248,11 @@ export function NetworkPanel({ history, open, onBack }: { history: TelemetrySamp
         onBack={onBack}
       />
       <PanelSection>
-        <PanelMirrorGraph down={down.slice(-60)} up={up.slice(-60)} title="Download above the line, upload below, last minute" />
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wide lb-faint">Traffic</span>
+          <RangePicker value={range} onChange={setRange} testId="network-range" />
+        </div>
+        <PanelMirrorGraph down={down} up={up} title={`Download above the line, upload below, ${rangeCaption}`} />
         <div className="mt-1 grid grid-cols-2 gap-x-4">
           <PanelRow label={<span style={{ color: "var(--lb-accent)" }}>↓ Down</span>} value={last ? formatBytesPerSecond(last.netDownBps) : "–"} />
           <PanelRow label="↑ Up" value={last ? formatBytesPerSecond(last.netUpBps) : "–"} />
@@ -263,7 +269,6 @@ export function NetworkPanel({ history, open, onBack }: { history: TelemetrySamp
       )}
       <PanelLinks
         links={[
-          { label: "Wi-Fi settings", onClick: () => open_("ms-settings:network-wifi") },
           { label: "Windows Wi-Fi menu", onClick: () => open_("native-wifi") },
         ]}
       />
@@ -319,13 +324,19 @@ export function BatteryPanel({
   const onAc = details?.onAc ?? charging;
   const state = batteryState(percent, onAc, charging);
   const left = details?.secondsLeft ?? null;
-  const values = history.map((s) => s.batteryPercent).filter((v): v is number => v !== null);
+  const [range, setRange] = useGraphRange("battery");
+  const values = useMetricSeries("battery", range, history.map((s) => s.batteryPercent).filter((v): v is number => v !== null));
+  const rangeCaption = GRAPH_RANGES.find((r) => r.value === range)?.caption ?? "";
   const open_ = (uri: string) => void ipc.openTarget(uri).catch(() => undefined);
   return (
     <div data-testid="battery-panel">
       <PanelHeader title="Battery" value={percent === null ? "–" : `${percent}%`} sub={state} onBack={onBack} />
       <PanelSection>
-        <PanelGraph values={values} max={100} color={batteryColor(last) === "var(--lb-text)" ? "var(--lb-accent)" : batteryColor(last)} caption="Charge, recent minutes" />
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wide lb-faint">Charge</span>
+          <RangePicker value={range} onChange={setRange} testId="battery-range" />
+        </div>
+        <PanelGraph values={values} max={100} color={batteryColor(last) === "var(--lb-text)" ? "var(--lb-accent)" : batteryColor(last)} caption={`Charge, ${rangeCaption}`} />
       </PanelSection>
       <PanelSection title="Power">
         <PanelRow label="Power source" value={onAc ? "Mains (AC adapter)" : "Battery"} />
@@ -519,19 +530,26 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
   const { t } = useI18n();
   const details = useSystemDetails(open);
   const last = history[history.length - 1];
-  if (!last) return <div className="py-6 text-center text-[12px] lb-muted">{t("common.loading")}</div>;
   const series = (f: (s: TelemetrySample) => number | null) => history.map(f).filter((v): v is number => v !== null);
+  // One range for the whole panel (and the CPU curve on the bar).
+  const [range, setRange] = useGraphRange("monitor");
+  const cpu = useMetricSeries("cpu", range, series((s) => s.cpuPercent));
+  const ram = useMetricSeries("ram", range, series((s) => s.ramPercent));
+  const gpu = useMetricSeries("gpu", range, series((s) => s.gpuPercent));
+  const netDown = useMetricSeries("net_down", range, series((s) => s.netDownBps));
+  const netUp = useMetricSeries("net_up", range, series((s) => s.netUpBps));
+  if (!last) return <div className="py-6 text-center text-[12px] lb-muted">{t("common.loading")}</div>;
   const cores = details?.cores ?? [];
   const topMax = details?.topMemory[0]?.bytes ?? 1;
   return (
     <div data-testid="system-monitor">
       <div className="mb-2 flex items-baseline justify-between">
         <span className="font-semibold">{t("monitor.title")}</span>
-        <span className="text-[11px] lb-faint">{t("monitor.lastMinute")}</span>
+        <RangePicker value={range} onChange={setRange} testId="monitor-range" />
       </div>
       <div className="grid grid-cols-2 gap-1.5">
         <MonitorBlock icon={Cpu} color="var(--lb-accent)" title={t("metric.cpu")} value={formatPercent(last.cpuPercent)}>
-          <Sparkline values={series((s) => s.cpuPercent)} width={CHART_W} height={34} max={100} />
+          <Sparkline values={cpu} width={CHART_W} height={34} max={100} />
           {cores.length > 0 && (
             <div className="mt-1.5 flex h-[22px] items-end gap-[2px]" role="img" aria-label={t("monitor.cores", { n: cores.length })} title={t("monitor.cores", { n: cores.length })}>
               {cores.map((c, i) => (
@@ -541,7 +559,7 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
           )}
         </MonitorBlock>
         <MonitorBlock icon={MemoryStick} color="var(--lb-purple)" title={t("metric.ram")} value={`${formatGb(last.ramUsedGb)} / ${formatGb(last.ramTotalGb)}`}>
-          <Sparkline values={series((s) => s.ramUsedGb)} width={CHART_W} height={34} color="var(--lb-purple)" max={last.ramTotalGb} />
+          <Sparkline values={ram} width={CHART_W} height={34} color="var(--lb-purple)" max={100} />
           <div className="mt-1.5 flex items-center gap-2 text-[10.5px] tabular-nums lb-faint">
             <span>{formatPercent(last.ramPercent)}</span>
             <ClearRamButton />
@@ -549,7 +567,7 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
         </MonitorBlock>
         {last.gpuPercent !== null && (
           <MonitorBlock icon={Gpu} color="var(--lb-green)" title={details?.gpuName ?? t("metric.gpu")} value={formatPercent(last.gpuPercent)}>
-            <Sparkline values={series((s) => s.gpuPercent)} width={CHART_W} height={34} color="var(--lb-green)" max={100} />
+            <Sparkline values={gpu} width={CHART_W} height={34} color="var(--lb-green)" max={100} />
             {last.vramUsedGb !== null && last.vramTotalGb !== null && (
               <div className="mt-1.5">
                 <ProgressBar value={(last.vramUsedGb / last.vramTotalGb) * 100} color="var(--lb-green)" height={4} />
@@ -564,9 +582,9 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
           title={t("metric.network")}
           value=""
         >
-          <Sparkline values={series((s) => s.netDownBps)} width={CHART_W} height={20} color="var(--lb-green)" />
+          <Sparkline values={netDown} width={CHART_W} height={20} color="var(--lb-green)" />
           <div className="mt-1">
-            <Sparkline values={series((s) => s.netUpBps)} width={CHART_W} height={14} color="var(--lb-accent)" />
+            <Sparkline values={netUp} width={CHART_W} height={14} color="var(--lb-accent)" />
           </div>
           <div className="mt-1.5 flex items-center gap-2 text-[10.5px] tabular-nums">
             <span className="flex items-center gap-0.5" style={{ color: "var(--lb-green)" }}><ArrowDown size={10} strokeWidth={2.6} />{formatBytesPerSecond(last.netDownBps)}</span>
@@ -630,6 +648,12 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
   const values = history.map(spec.value).filter((v): v is number => v !== null);
   const max = last && spec.max ? spec.max(last) : undefined;
   const zone = useBarZone();
+  // The bar curve follows the range picked in its popup (the system monitor's, the battery or network panel's).
+  const [barRange] = useGraphRange(metric === "battery" ? "battery" : metric === "network" ? "network" : "monitor");
+  const historyName = HISTORY_NAME[metric];
+  const stored = useMetricSeries(historyName ?? "cpu", historyName ? barRange : "minute", metric === "ram" ? history.map((s) => s.ramPercent) : values);
+  const barCurve = historyName ? stored : values;
+  const barMax = metric === "ram" ? 100 : max;
   const flyout = hasFlyout && (
     metric === "battery" ? (
       <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={PANEL_WIDTH} testId="battery-flyout">
@@ -659,9 +683,9 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
               label={label}
               testId={`metric-bar-${metric}`}
             />
-            {values.length > 1 && (
+            {barCurve.length > 1 && (
               <span className="lb-keep-size shrink-0 opacity-90">
-                <Sparkline values={values.slice(-30)} width={30} height={16} color={color} max={max} />
+                <Sparkline values={barCurve.slice(-90)} width={30} height={16} color={color} max={barMax} />
               </span>
             )}
           </div>
@@ -718,6 +742,9 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
     </>
   );
 }
+
+/** The history.rs metric behind each tile's curve (storage has none). RAM is kept as a percent. */
+const HISTORY_NAME: Partial<Record<string, string>> = { cpu: "cpu", ram: "ram", gpu: "gpu", temp: "temp", network: "net_down", battery: "battery" };
 
 export const CpuWidget = (p: WidgetProps) => <HardwareMetricWidget {...p} metric="cpu" />;
 export const RamWidget = (p: WidgetProps) => <HardwareMetricWidget {...p} metric="ram" />;

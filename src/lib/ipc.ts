@@ -173,6 +173,8 @@ export const ipc = {
   /** Only paths from `recentFiles`; programs and scripts are revealed, never run. */
   openRecent: (path: string) => invoke<void>("open_recent", { path }),
   sunTimes: () => invoke<SunTimes>("sun_times"),
+  /** One metric over a range, [ms, average] oldest first (history.rs). */
+  metricHistory: (metric: string, range: string) => invoke<[number, number][]>("metric_history", { metric, range }),
 
   getScreenTime: (day?: string) => invoke<ScreenTimeDay>("get_screen_time", { day: day ?? null }),
   setRadio: (kind: "wifi" | "bluetooth", on: boolean) => invoke<void>("set_radio", { kind, on }),
@@ -215,6 +217,7 @@ export const ipc = {
   wifiNetworks: (rescan: boolean) => invoke<WifiNetwork[]>("wifi_networks", { rescan }),
   /** Rejects with "password" for a secured network Windows has no profile for. */
   wifiConnect: (ssid: string) => invoke<void>("wifi_connect", { ssid }),
+  wifiConnectWithKey: (ssid: string, key: string) => invoke<void>("wifi_connect_with_key", { ssid, key }),
   wifiDisconnect: () => invoke<void>("wifi_disconnect"),
   /** Captive-portal check, like Windows' NCSI: is a sign-in page in the way? */
   networkReach: () => invoke<"online" | "portal" | "offline">("network_reach"),

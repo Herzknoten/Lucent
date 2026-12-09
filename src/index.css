@@ -2106,8 +2106,24 @@ html[data-eco="true"] .lb-stack-pulse {
   font-size: 12px;
   letter-spacing: normal;
   width: auto !important;
-  min-width: 32px;
-  padding-inline: 8px;
+  min-width: 24px;
+  padding-inline: 4px;
+}
+/* One rhythm across the notification area (Richard, 2026-12-09: the chevron and a pinned icon floated apart from
+   Wi-Fi / volume / battery). Windows 11 spaces these glyphs about 8 px apart: a 20 px chevron, pinned icons in 20 px
+   cells with no strip padding and 4 px card padding put glyphs 8-10 px apart, a step more before the status group. */
+.lb-pill[data-full] [data-zone="4"] .lb-tray-chevron {
+  width: 20px !important;
+  min-width: 20px;
+  padding-inline: 0;
+}
+.lb-pill[data-full] [data-zone="4"] .lb-tray-strip {
+  min-width: 0;
+  padding-inline: 0 !important;
+  gap: 0;
+}
+.lb-pill[data-full] [data-zone="4"] .lb-tray-cell {
+  width: 20px !important;
 }
 /* The clock: two right-aligned lines, as on the taskbar. */
 .lb-pill[data-full] [data-widget="clock"] .lb-card > button {

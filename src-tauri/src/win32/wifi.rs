@@ -11,7 +11,7 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::NetworkManagement::WiFi::{
     DOT11_SSID, WLAN_AVAILABLE_NETWORK, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST,
     WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanConnect, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory,
-    WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan, wlan_connection_mode_profile, wlan_connection_mode_temporary_profile,
+    WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan, WlanSetProfile, wlan_connection_mode_profile, wlan_connection_mode_temporary_profile,
 };
 use windows::core::{GUID, PCWSTR};
 
@@ -139,6 +139,50 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
+/// A personal (pre-shared key) Wi-Fi profile, saved like the one Windows' own Wi-Fi menu writes when you type a
+/// password: `auth` and `cipher` are the network's DOT11_AUTH_ALGORITHM / DOT11_CIPHER_ALGORITHM. Err("enterprise")
+/// for networks that need a sign-in (802.1X), Err("bad-key") for a key Windows would refuse.
+pub fn psk_profile_xml(ssid: &str, auth: i32, cipher: i32, key: &str) -> Result<String, String> {
+    const WPA_PSK: i32 = 4;
+    const RSNA_PSK: i32 = 7;
+    const WPA3_SAE: i32 = 9;
+    const TKIP: i32 = 2;
+    let authentication = match auth {
+        WPA_PSK => "WPAPSK",
+        RSNA_PSK => "WPA2PSK",
+        WPA3_SAE => "WPA3SAE",
+        _ => return Err("enterprise".into()),
+    };
+    let encryption = if cipher == TKIP { "TKIP" } else { "AES" };
+    // WPA / WPA2: an 8-63 character passphrase or 64 hex digits. WPA3 (SAE) takes any non-empty password.
+    let hex = key.len() == 64 && key.chars().all(|c| c.is_ascii_hexdigit());
+    let ok = if auth == WPA3_SAE { !key.is_empty() } else { (8..=63).contains(&key.chars().count()) || hex };
+    if !ok {
+        return Err("bad-key".into());
+    }
+    let key_type = if hex && auth != WPA3_SAE { "networkKey" } else { "passPhrase" };
+    let (name, k) = (xml_escape(ssid), xml_escape(key));
+    Ok(format!(
+        "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID><name>{name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security><authEncryption><authentication>{authentication}</authentication><encryption>{encryption}</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>{key_type}</keyType><protected>false</protected><keyMaterial>{k}</keyMaterial></sharedKey></security></MSM></WLANProfile>"
+    ))
+}
+
+/// Connect to a secured network with the password typed in Lucent: Windows saves the profile (encrypting the key,
+/// as it does for its own menu) and connects with it. Lucent keeps nothing.
+pub fn connect_with_key(ssid: &str, key: &str) -> Result<(), String> {
+    let wlan = Wlan::open()?;
+    let all = wlan.networks()?;
+    let first = *all.iter().find(|n| ssid_of(n) == ssid).ok_or("this network is out of range")?;
+    let xml = psk_profile_xml(ssid, first.dot11DefaultAuthAlgorithm.0, first.dot11DefaultCipherAlgorithm.0, key)?;
+    let xml_w = wide(&xml);
+    let mut reason = 0u32;
+    let code = unsafe { WlanSetProfile(wlan.handle, &wlan.interface, 0, PCWSTR(xml_w.as_ptr()), PCWSTR::null(), true, None, &mut reason) };
+    if code != 0 {
+        return Err(format!("Windows refused the network settings ({code}/{reason})"));
+    }
+    connect(ssid)
+}
+
 /// Connect: a saved profile by name, or an open network through a temporary (unsaved) profile.
 /// Err("password") for a secured network Windows has no profile for.
 pub fn connect(ssid: &str) -> Result<(), String> {
@@ -180,6 +224,22 @@ pub fn disconnect() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_typed_password_becomes_a_personal_profile() {
+        let x = psk_profile_xml("Café & Co", 7, 4, "hunter22!").unwrap();
+        assert!(x.contains("<name>Café &amp; Co</name>"));
+        assert!(x.contains("<authentication>WPA2PSK</authentication><encryption>AES</encryption>"));
+        assert!(x.contains("<keyType>passPhrase</keyType><protected>false</protected><keyMaterial>hunter22!</keyMaterial>"));
+        assert!(psk_profile_xml("Home", 9, 4, "abc").unwrap().contains("<authentication>WPA3SAE</authentication>"));
+        assert!(psk_profile_xml("Old", 4, 2, "12345678").unwrap().contains("<authentication>WPAPSK</authentication><encryption>TKIP</encryption>"));
+        let hex = "a".repeat(64);
+        assert!(psk_profile_xml("Hex", 7, 4, &hex).unwrap().contains("<keyType>networkKey</keyType>"));
+        // A WPA2 passphrase is 8 to 63 characters; a company network (802.1X) cannot be joined with a password here.
+        assert_eq!(psk_profile_xml("Home", 7, 4, "short"), Err("bad-key".into()));
+        assert_eq!(psk_profile_xml("Work", 6, 4, "whatever123"), Err("enterprise".into()));
+    }
+
     use super::*;
 
     fn n(ssid: &str, signal: u32, connected: bool, saved: bool) -> WifiNetwork {

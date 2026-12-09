@@ -304,7 +304,14 @@ fn claude_usage(v: &Value) -> Value {
         *last = shape;
     }
     drop(last);
-    parse_claude_usage(v)
+    let parsed = parse_claude_usage(v);
+    // Each limit's percent over time, for the usage popup's ranges (1 hour .. 1 month).
+    for tier in parsed["tiers"].as_array().into_iter().flatten() {
+        if let (Some(key), Some(pct)) = (tier["key"].as_str(), tier["percent"].as_f64()) {
+            crate::history::record(&format!("usage.claude.{key}"), pct);
+        }
+    }
+    parsed
 }
 
 async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {

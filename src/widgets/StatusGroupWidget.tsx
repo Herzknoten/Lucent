@@ -10,7 +10,7 @@ import { BluetoothView, WifiView } from "../components/SystemMenu";
 import { Popover, Sparkline, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
-import { patchSettings, useLocalState, usePreview, useSettings, useTelemetry } from "../lib/hooks";
+import { patchSettings, useGraphRange, useLocalState, useMetricSeries, usePreview, useSettings, useTelemetry } from "../lib/hooks";
 import type { BrightnessDisplay, KeepAwakeState, WidgetProps } from "../types/lucent";
 import { BatteryPanel, NetworkPanel, batteryColor, batteryState, useRadios } from "./SystemWidgets";
 import { formatBytesPerSecond } from "../lib/format";
@@ -79,7 +79,9 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery" | "network">("main");
   const history = useTelemetry();
   // Optional: battery % and a small charge curve on the bar itself (off by default, as on Windows).
-  const batteryCurve = history.map((h) => h.batteryPercent).filter((v): v is number => v !== null).slice(-60);
+  // The bar curve follows the range picked in the battery panel.
+  const [batteryRange] = useGraphRange("battery");
+  const batteryCurve = useMetricSeries("battery", batteryRange, history.map((h) => h.batteryPercent).filter((v): v is number => v !== null).slice(-60));
   const [showPercent, setShowPercent] = useLocalState<boolean>(BATTERY_PERCENT_KEY, legacyDetail());
   const [showCurve, setShowCurve] = useLocalState<boolean>(BATTERY_CURVE_KEY, legacyDetail());
   useEffect(() => {

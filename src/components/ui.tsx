@@ -1,12 +1,12 @@
 // Shared visual primitives for widgets.
 
-import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { Component, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Settings2 } from "lucide-react";
 import { useHitRegion } from "../lib/hitRegions";
 import { ipc } from "../lib/ipc";
 import { useI18n } from "../i18n";
-import { usePreview } from "../lib/hooks";
+import { GRAPH_RANGES, usePreview, type GraphRange } from "../lib/hooks";
 import { useHub } from "../engine/DataHub";
 import { clamp } from "../lib/format";
 import { noteAction } from "../lib/reportErrors";
@@ -95,6 +95,34 @@ export function useBarZone(): number | null {
   return useContext(BarZone);
 }
 
+/** The 1m / 1h / 1d / 1w / 1mo switch above a popup's graphs (iStat Menus style). */
+export function RangePicker(props: { value: GraphRange; onChange: (r: GraphRange) => void; ranges?: GraphRange[]; labels?: Partial<Record<GraphRange, string>>; testId?: string }) {
+  const ranges = GRAPH_RANGES.filter((r) => !props.ranges || props.ranges.includes(r.value));
+  return (
+    <div className="lb-range flex shrink-0 items-center gap-[2px] rounded-[6px] p-[2px]" style={{ background: "var(--lb-track)" }} role="radiogroup" data-testid={props.testId ?? "range-picker"}>
+      {ranges.map((r) => {
+        const on = r.value === props.value;
+        return (
+          <button
+            key={r.value}
+            role="radio"
+            aria-checked={on}
+            title={`Show the ${r.caption}`}
+            className="lb-focus h-[18px] min-w-[26px] rounded-[4px] border-none px-1 text-[10.5px] font-semibold tabular-nums"
+            style={{ background: on ? "var(--lb-card)" : "transparent", color: on ? "var(--lb-text)" : "var(--lb-text-muted, inherit)", opacity: on ? 1 : 0.7, boxShadow: on ? "0 1px 2px rgb(0 0 0 / 0.15)" : undefined }}
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onChange(r.value);
+            }}
+          >
+            {props.labels?.[r.value] ?? r.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** One full-bar readout: a 16 px glyph, the value (12 px semibold) and a small muted label under it. */
 export function BarReadout(props: { icon: ReactNode; value: ReactNode; label?: ReactNode; testId?: string }) {
   return (
@@ -151,6 +179,8 @@ export function usageColor(percent: number, base = "var(--lb-green)"): string {
 
 export function Sparkline(props: { values: number[]; width: number; height: number; color?: string; fill?: boolean; max?: number; min?: number }) {
   const { values, width, height, color = "var(--lb-accent)", fill = true, max, min } = props;
+  // A unique gradient id per curve: two curves of the same size and scale otherwise share the first one's colour.
+  const uid = useId();
   if (values.length < 2) return <svg width={width} height={height} aria-hidden />;
   const hi = max ?? Math.max(...values, 1e-9);
   const lo = min ?? (max !== undefined ? 0 : Math.min(...values, 0));
@@ -159,7 +189,7 @@ export function Sparkline(props: { values: number[]; width: number; height: numb
   const pts = values.map((v, i) => [i * step, height - 1 - ((v - lo) / span) * (height - 2)] as const);
   const line = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
   const area = `${line} L${width},${height} L0,${height} Z`;
-  const gid = `spark-${Math.abs(values.length * 31 + Math.round(hi * 7))}-${width}`;
+  const gid = `spark-${uid.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden style={{ overflow: "visible" }}>
       {fill && (

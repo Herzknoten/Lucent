@@ -143,3 +143,78 @@ export function useLocalState<T>(key: string, initial: T): [T, (v: T | ((p: T) =
   };
   return [value, set];
 }
+
+// ---------------------------------------------------------------------------------------------
+// Graph ranges (iStat Menus style): every curve can show the last minute, hour, day, week or month.
+// ---------------------------------------------------------------------------------------------
+
+export type GraphRange = "minute" | "hour" | "day" | "week" | "month";
+export const GRAPH_RANGES: { value: GraphRange; label: string; caption: string }[] = [
+  { value: "minute", label: "1m", caption: "last minute" },
+  { value: "hour", label: "1h", caption: "last hour" },
+  { value: "day", label: "1d", caption: "last 24 hours" },
+  { value: "week", label: "1w", caption: "last 7 days" },
+  { value: "month", label: "1mo", caption: "last 30 days" },
+];
+const RANGE_EVENT = "lucent:graph-range";
+
+function readRange(key: string): GraphRange {
+  try {
+    const v = window.localStorage.getItem(`lucent.range.${key}`);
+    return GRAPH_RANGES.some((r) => r.value === v) ? (v as GraphRange) : "minute";
+  } catch {
+    return "minute";
+  }
+}
+
+/** The range chosen for one popup's graphs (`key`), shared with the bar curve that popup belongs to and with the
+ *  other monitors' bars. */
+export function useGraphRange(key: string): [GraphRange, (r: GraphRange) => void] {
+  const [range, setRange] = useState<GraphRange>(() => readRange(key));
+  useEffect(() => {
+    const sync = () => setRange(readRange(key));
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === `lucent.range.${key}`) sync();
+    };
+    window.addEventListener(RANGE_EVENT, sync);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(RANGE_EVENT, sync);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [key]);
+  const set = (r: GraphRange) => {
+    try {
+      window.localStorage.setItem(`lucent.range.${key}`, r);
+    } catch {
+      /* the choice then lasts this session */
+    }
+    setRange(r);
+    window.dispatchEvent(new Event(RANGE_EVENT));
+  };
+  return [range, set];
+}
+
+/** `metric` over `range`: the live samples for the last minute, the saved history (history.rs) for longer ranges. */
+export function useMetricSeries(metric: string, range: GraphRange, live: number[]): number[] {
+  const preview = usePreview();
+  const [stored, setStored] = useState<{ key: string; values: number[] } | null>(null);
+  const key = `${metric}:${range}`;
+  useEffect(() => {
+    if (range === "minute" || preview) return;
+    let alive = true;
+    const load = () =>
+      ipc
+        .metricHistory(metric, range)
+        .then((rows) => alive && setStored({ key, values: rows.map((r) => r[1]) }))
+        .catch(() => undefined);
+    void load();
+    const id = window.setInterval(load, range === "hour" ? 30_000 : 300_000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [metric, range, preview, key]);
+  if (range === "minute") return live;
+  return stored?.key === key ? stored.values : [];
+}

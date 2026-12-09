@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
 use windows::Networking::Connectivity::NetworkInformation;
 use windows::Networking::NetworkOperators::{
@@ -507,6 +507,25 @@ pub fn set_hotspot(on: bool) -> Result<(), String> {
 static DOCK_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static THREAD: once_cell::sync::OnceCell<std::thread::Thread> = once_cell::sync::OnceCell::new();
 const VISIBLE_EVERY: Duration = Duration::from_secs(1);
+const HISTORY_EVERY: Duration = Duration::from_secs(10);
+
+/// The metrics every graph can show over time (names shared with the UI's `metricHistory`).
+fn record_history(s: &TelemetrySample) {
+    use crate::history::record;
+    record("cpu", s.cpu_percent);
+    record("ram", s.ram_percent);
+    record("net_up", s.net_up_bps);
+    record("net_down", s.net_down_bps);
+    if let Some(v) = s.gpu_percent {
+        record("gpu", v);
+    }
+    if let Some(v) = s.cpu_temp_c {
+        record("temp", v);
+    }
+    if let (true, Some(v)) = (s.has_battery, s.battery_percent) {
+        record("battery", f64::from(v));
+    }
+}
 const HIDDEN_EVERY: Duration = Duration::from_secs(5);
 /// « Mode économie »: one sample every 2 s while the dock is shown.
 const ECO_EVERY: Duration = Duration::from_secs(2);
@@ -604,9 +623,23 @@ pub fn start(app: AppHandle) {
                     vram_total_gb: gpu.as_ref().map(|g| g.1 / GIB),
                 };
                 let _ = app.emit("telemetry:sample", &sample);
+                record_history(&sample);
+                if tick % 300 == 0 && tick > 0 {
+                    crate::history::save(&app.state::<crate::AppState>().db);
+                }
                 tick += 1;
                 let hidden = DOCK_HIDDEN.load(std::sync::atomic::Ordering::SeqCst);
-                std::thread::park_timeout(if hidden { HIDDEN_EVERY } else if super::os::eco() { ECO_EVERY } else { VISIBLE_EVERY });
+                // Only the history wants samples (no tile shows telemetry): one every 10 s is plenty for its ranges.
+                let history_only = DEMAND.lock().iter().all(|l| l == "history");
+                std::thread::park_timeout(if history_only {
+                    HISTORY_EVERY
+                } else if hidden {
+                    HIDDEN_EVERY
+                } else if super::os::eco() {
+                    ECO_EVERY
+                } else {
+                    VISIBLE_EVERY
+                });
                 // No tile shows telemetry: sleep until one does (`set_demand` unparks).
                 while DEMAND.lock().is_empty() {
                     std::thread::park();
