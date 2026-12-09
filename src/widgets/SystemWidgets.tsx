@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BluetoothView, WifiView } from "../components/SystemMenu";
-import { PANEL_WIDTH, PanelGraph, PanelHeader, PanelLinks, PanelMirrorGraph, PanelRow, PanelSection, Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
+import { BarReadout, useBarZone, PANEL_WIDTH, PanelGraph, PanelHeader, PanelLinks, PanelMirrorGraph, PanelRow, PanelSection, Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { formatBytesPerSecond, formatGb, formatPercent } from "../lib/format";
 import { errorMessage, ipc } from "../lib/ipc";
@@ -629,6 +629,7 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
   const color = metric === "battery" ? batteryColor(last) : spec.color;
   const values = history.map(spec.value).filter((v): v is number => v !== null);
   const max = last && spec.max ? spec.max(last) : undefined;
+  const zone = useBarZone();
   const flyout = hasFlyout && (
     metric === "battery" ? (
       <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={PANEL_WIDTH} testId="battery-flyout">
@@ -644,6 +645,31 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
       </Popover>
     )
   );
+
+  // Full-width bar, middle zone: glyph, value, the metric's name under it, and a small live graph (iStat Menus style).
+  if (zone === 2 && metric !== "network") {
+    return (
+      <>
+        <WidgetCard span={span} cardRef={cardRef} onClick={toggle} className={toggle ? "cursor-pointer" : ""} title={label} hug>
+          <div className="flex h-full items-center gap-2">
+            <BarReadout
+              icon={<Icon size={16} style={{ color }} />}
+              // A fixed minimum width so 9% -> 10% does not shift the bar.
+              value={<span className="inline-block min-w-[3.6ch]">{last ? spec.format(last, t) : "–"}</span>}
+              label={label}
+              testId={`metric-bar-${metric}`}
+            />
+            {values.length > 1 && (
+              <span className="lb-keep-size shrink-0 opacity-90">
+                <Sparkline values={values.slice(-30)} width={30} height={16} color={color} max={max} />
+              </span>
+            )}
+          </div>
+        </WidgetCard>
+        {flyout}
+      </>
+    );
+  }
 
   if (metric === "storage" && last) {
     const usedPct = last.diskTotalGb > 0 ? 100 - (last.diskFreeGb / last.diskTotalGb) * 100 : 0;

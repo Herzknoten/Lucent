@@ -24,7 +24,7 @@ import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { LiquidGlassCanvas } from "./LiquidGlassCanvas";
 import { WindowsButton } from "./SystemMenu";
 import { LiveIsland } from "./LiveIsland";
-import { openSettings, WidgetBoundary } from "./ui";
+import { BarZoneProvider, openSettings, WidgetBoundary } from "./ui";
 import { createPortal } from "react-dom";
 import { getHub, useHub } from "../engine/DataHub";
 import { APP_ICON_THEMES, GLASS_TINTS, SIZE_ORDER, SIZES, THEMES, THEME_ORDER, concentric, frostPreset } from "../engine/ThemeEngine";
@@ -801,9 +801,11 @@ export function DockContainer() {
                 className={`relative flex shrink-0 items-center ${vertical ? "w-full justify-center" : "h-full"}`}
                 style={full ? { ...itemStyle(index, item.instanceId), order: zoneOrder(item.widgetId) } : itemStyle(index, item.instanceId)}
               >
-                <WidgetBoundary span={span}>
-                  <Component instance={item} span={span} />
-                </WidgetBoundary>
+                <BarZoneProvider value={full ? zoneOrder(item.widgetId) : null}>
+                  <WidgetBoundary span={span}>
+                    <Component instance={item} span={span} />
+                  </WidgetBoundary>
+                </BarZoneProvider>
               </div>
             );
           })}

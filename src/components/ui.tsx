@@ -1,6 +1,6 @@
 // Shared visual primitives for widgets.
 
-import { Component, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Settings2 } from "lucide-react";
 import { useHitRegion } from "../lib/hitRegions";
@@ -44,6 +44,8 @@ export function WidgetCard(props: {
   alert?: "warn" | "critical" | null;
   /** 1x1 only: the capsule hugs its content (`icon` = 4px 7px, `value` = icon + value, 4px 8px) instead of a full unit. */
   fit?: "icon" | "value";
+  /** Any span: as wide as its content (the full bar's readouts), keeping the span's height. */
+  hug?: boolean;
 }) {
   const { span, children, onClick, onWheel, className = "", title, cardRef, padded = true, alert } = props;
   const fit = span === "1x1" ? props.fit : undefined;
@@ -55,8 +57,9 @@ export function WidgetCard(props: {
       onWheel={onWheel}
       data-alert={alert ?? undefined}
       data-fit={fit}
-      className={`lb-card relative flex shrink-0 items-center overflow-hidden ${padded && !fit ? "px-2.5" : ""} ${className}`}
-      style={fit ? { height: spanCss(span).height } : spanCss(span)}
+      data-hug={props.hug ? "" : undefined}
+      className={`lb-card relative flex shrink-0 items-center overflow-hidden ${props.hug ? "px-2" : padded && !fit ? "px-2.5" : ""} ${className}`}
+      style={fit || props.hug ? { height: spanCss(span).height } : spanCss(span)}
     >
       {children}
     </div>
@@ -82,6 +85,27 @@ class Boundary extends Component<BoundaryProps, { error: Error | null }> {
       </WidgetCard>
     );
   }
+}
+
+/** The full-width bar's zone an item sits in (0 left, 2 middle, 4 right), or null on the floating dock. Widgets use it to
+ *  drop their tile chrome and read as one row of icon + value + label, like the Windows 11 taskbar. */
+const BarZone = createContext<number | null>(null);
+export const BarZoneProvider = BarZone.Provider;
+export function useBarZone(): number | null {
+  return useContext(BarZone);
+}
+
+/** One full-bar readout: a 16 px glyph, the value (12 px semibold) and a small muted label under it. */
+export function BarReadout(props: { icon: ReactNode; value: ReactNode; label?: ReactNode; testId?: string }) {
+  return (
+    <div className="lb-readout flex h-full min-w-0 items-center gap-2" data-testid={props.testId}>
+      <span className="lb-keep-size flex h-5 w-5 shrink-0 items-center justify-center">{props.icon}</span>
+      <div className="min-w-0 leading-[1.2]">
+        <div className="truncate text-[12px] font-semibold tabular-nums">{props.value}</div>
+        {props.label !== undefined && <div className="truncate text-[11px] lb-muted">{props.label}</div>}
+      </div>
+    </div>
+  );
 }
 
 export function WidgetBoundary(props: { span: Span; children: ReactNode }) {

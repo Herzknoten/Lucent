@@ -5,7 +5,7 @@
 
 import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { BrandGlyph, Popover, ProgressBar, ProviderState, WidgetCard, usageColor } from "../components/ui";
+import { BrandGlyph, Popover, ProgressBar, ProviderState, WidgetCard, usageColor, useBarZone } from "../components/ui";
 import { useI18n, type I18n } from "../i18n";
 import { formatMoney, formatPercent, formatResetIn, formatTime, formatWeekdayShort } from "../lib/format";
 import { ipc } from "../lib/ipc";
@@ -240,7 +240,9 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   const now = useNow(60_000); // minute-level reset countdowns; aligned ticks
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
-  const glyph = <BrandGlyph id={providerId} size={span === "1x1" ? 26 : 24} />;
+  const zone = useBarZone();
+  // Full-bar middle zone: a 20 px mark, level with the 16-20 px glyphs of its neighbours.
+  const glyph = <BrandGlyph id={providerId} size={zone === 2 ? 20 : span === "1x1" ? 26 : 24} />;
   const data = view.data;
 
   useEffect(() => {

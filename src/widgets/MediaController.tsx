@@ -10,7 +10,7 @@ import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
 import { availableMonitors, getCurrentWindow, monitorFromPoint } from "@tauri-apps/api/window";
 import { Music, Pause, PictureInPicture2, Play, SkipBack, SkipForward, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Popover, WidgetCard } from "../components/ui";
+import { Popover, useBarZone, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
 import { clamp, formatClock } from "../lib/format";
 import { broadcast, errorMessage, ipc, subscribe } from "../lib/ipc";
@@ -339,6 +339,7 @@ export function MediaController({ span }: WidgetProps) {
   const media = useMedia();
   const preview = usePreview();
   const { t } = useI18n();
+  const zone = useBarZone();
   const [error, setError] = useState<string | null>(null);
   const { onWheel, badge } = useSourceVolume(media, setError);
   const playing = media.status === "Playing";
@@ -399,6 +400,17 @@ export function MediaController({ span }: WidgetProps) {
 
   // Detached: the tile lives in its floating window, not in the dock.
   if (detached) return null;
+
+  if (idle && zone !== null) {
+    // Full-width bar: nothing playing is just the note, the hint in the tooltip (no « Not playing » text taking room).
+    return (
+      <WidgetCard span={span} hug title={`${t("media.notPlaying")} · ${t("media.hint")}`}>
+        <span className="lb-keep-size flex h-full items-center justify-center" data-testid="media-bar-idle">
+          <Music size={16} className="lb-muted" />
+        </span>
+      </WidgetCard>
+    );
+  }
 
   if (idle) {
     return (

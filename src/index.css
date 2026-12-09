@@ -2073,6 +2073,15 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-pill[data-full] .lb-winbtn:not([style*="width"]) {
   width: var(--lb-app-slot);
 }
+/* Full bar, middle zone: one type scale for every readout (value 12 px, label 11 px), whatever each tile uses floating. */
+.lb-pill[data-full] [data-zone="2"] {
+  --lb-font: 12px;
+  --lb-small: 11px;
+  --lb-large: 12px;
+}
+.lb-pill[data-full] [data-zone="2"] .lb-card {
+  font-size: 12px;
+}
 /* Windows 11 notification-area scale for everything right of the widgets: 12 px regular text, 16 px
    glyphs, no captions, sparklines or percentages (those live in tooltips and flyouts), tiles as wide as their content. It reads one step lighter than the
    24 px app icons on the left, which is the taskbar's hierarchy. */

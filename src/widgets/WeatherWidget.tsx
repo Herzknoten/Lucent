@@ -18,7 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Popover, ProviderState, WidgetCard } from "../components/ui";
+import { BarReadout, Popover, ProviderState, useBarZone, WidgetCard } from "../components/ui";
 import { useI18n, type TranslationKey } from "../i18n";
 import { formatHour, formatWeekdayShort } from "../lib/format";
 import { errorMessage, ipc } from "../lib/ipc";
@@ -54,9 +54,15 @@ function conditionKey(code: number | null): TranslationKey {
 }
 
 /** Sun-tinted when the sky is clear-ish by day, soft white otherwise. */
-function WeatherGlyph({ code, isDay = true, size }: { code: number | null; isDay?: boolean; size: number }) {
+function WeatherGlyph({ code, isDay = true, size, onBar = false }: { code: number | null; isDay?: boolean; size: number; onBar?: boolean }) {
   const Icon = weatherIcon(code, isDay);
   const sunny = isDay && code !== null && code <= 2;
+  if (onBar) {
+    // On the bar's own surface (light or dark theme): the sun amber, rain and snow blue, the rest in the text colour.
+    const wet = code !== null && code >= 51;
+    const color = sunny ? "oklch(78% 0.16 75)" : wet ? "oklch(64% 0.14 245)" : "var(--lb-text)";
+    return <Icon size={size} strokeWidth={2.1} className="shrink-0" style={{ color }} />;
+  }
   return <Icon size={size} strokeWidth={2.2} className="shrink-0" style={{ color: sunny ? "oklch(86% 0.15 85)" : "rgb(255 255 255 / 0.92)", filter: "drop-shadow(0 1px 2px rgb(0 0 0 / 0.25))" }} />;
 }
 
@@ -165,6 +171,7 @@ export function WeatherWidget({ span }: WidgetProps) {
   const [open, setOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  const zone = useBarZone();
   const settings = useSettings();
   const autoLocation = settings?.providers.weatherAutoLocation ?? true;
   const setAutoLocation = (on: boolean) => void patchSettings((s) => ({ ...s, providers: { ...s.providers, weatherAutoLocation: on } }));
@@ -176,35 +183,8 @@ export function WeatherWidget({ span }: WidgetProps) {
   // Azure by day, deep indigo at night; interpolated in OKLCH so the middle never greys out.
   const sky = d.isDay ? "linear-gradient(135deg in oklch, #2575D6 0%, #4EA4F5 100%)" : "linear-gradient(135deg in oklch, #1B2450 0%, #3A3F86 100%)";
 
-  return (
-    <>
-      <WidgetCard
-        span={span}
-        cardRef={ref}
-        className="gap-2 text-white"
-        title={view.error ?? t("weather.title", { city: d.city, high: d.high ?? "–", low: d.low ?? "–" })}
-        onClick={() => !preview && setOpen((o) => !o)}
-      >
-        <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: sky, boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.12)", borderRadius: "inherit" }} />
-        {span === "1x1" ? (
-          <div className="relative flex w-full items-center justify-center gap-1.5">
-            <WeatherGlyph code={d.code} isDay={d.isDay} size={20} />
-            <span className="font-light tabular-nums" style={{ fontSize: "var(--lb-large)" }}>{deg(d.current)}</span>
-          </div>
-        ) : (
-          <>
-            <div className="relative min-w-0 flex-1 leading-tight">
-              <div className="truncate font-semibold">{t(conditionKey(d.code))}</div>
-              <div className="truncate" style={{ fontSize: "var(--lb-small)", color: "rgb(255 255 255 / 0.78)" }}>{d.city}</div>
-            </div>
-            <span className="relative font-light tabular-nums" style={{ fontSize: "calc(var(--lb-large) + 4px)" }}>{deg(d.current)}</span>
-            <span className="relative">
-              <WeatherGlyph code={d.code} isDay={d.isDay} size={span === "3x1" ? 26 : 22} />
-            </span>
-          </>
-        )}
-      </WidgetCard>
-      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={340} testId="weather-popover">
+  function popoverBody() {
+    return (
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[14px] font-bold" title={d.located ? "Where this PC is (Windows Location)" : undefined}>
@@ -236,7 +216,56 @@ export function WeatherWidget({ span }: WidgetProps) {
           )}
           {searching ? <CitySearch onDone={() => setSearching(false)} /> : <Forecast d={d} />}
         </div>
+    );
+  }
+  const title = view.error ?? t("weather.title", { city: d.city, high: d.high ?? "–", low: d.low ?? "–" });
+  const popover = (
+      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={340} testId="weather-popover">
+        {popoverBody()}
       </Popover>
+  );
+
+  // Full-width bar: no sky tile. The Windows 11 taskbar weather: glyph, temperature, condition.
+  if (zone !== null) {
+    return (
+      <>
+        <WidgetCard span={span} cardRef={ref} hug title={title} onClick={() => !preview && setOpen((o) => !o)}>
+          <BarReadout icon={<WeatherGlyph code={d.code} isDay={d.isDay} size={18} onBar />} value={deg(d.current)} label={t(conditionKey(d.code))} testId="weather-bar" />
+        </WidgetCard>
+        {popover}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <WidgetCard
+        span={span}
+        cardRef={ref}
+        className="gap-2 text-white"
+        title={title}
+        onClick={() => !preview && setOpen((o) => !o)}
+      >
+        <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: sky, boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.12)", borderRadius: "inherit" }} />
+        {span === "1x1" ? (
+          <div className="relative flex w-full items-center justify-center gap-1.5">
+            <WeatherGlyph code={d.code} isDay={d.isDay} size={20} />
+            <span className="font-light tabular-nums" style={{ fontSize: "var(--lb-large)" }}>{deg(d.current)}</span>
+          </div>
+        ) : (
+          <>
+            <div className="relative min-w-0 flex-1 leading-tight">
+              <div className="truncate font-semibold">{t(conditionKey(d.code))}</div>
+              <div className="truncate" style={{ fontSize: "var(--lb-small)", color: "rgb(255 255 255 / 0.78)" }}>{d.city}</div>
+            </div>
+            <span className="relative font-light tabular-nums" style={{ fontSize: "calc(var(--lb-large) + 4px)" }}>{deg(d.current)}</span>
+            <span className="relative">
+              <WeatherGlyph code={d.code} isDay={d.isDay} size={span === "3x1" ? 26 : 22} />
+            </span>
+          </>
+        )}
+      </WidgetCard>
+      {popover}
     </>
   );
 }
