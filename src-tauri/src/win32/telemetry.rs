@@ -25,7 +25,9 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, WM_INPUTLANGCHANGEREQUEST};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetClassNameW, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, GUITHREADINFO, WM_INPUTLANGCHANGEREQUEST,
+};
 use windows::core::w;
 
 use once_cell::sync::Lazy;
@@ -364,10 +366,37 @@ fn iso_code(hkl: HKL) -> String {
     locale_text(langid, LOCALE_SISO639LANGNAME2).map(|s| s.to_uppercase()).unwrap_or_else(|| format!("{langid:04X}"))
 }
 
+/// The thread that takes the foreground app's typing, which holds its input language. Not always the thread owning the
+/// top-level window (Richard, 2026-12-09: the tile did not follow a language switch):
+///   * the window with keyboard focus can belong to another thread (GetGUIThreadInfo names it);
+///   * a Store / UWP app's top window is ApplicationFrameHost's frame; the app types in its CoreWindow child.
+fn input_thread(fg: HWND) -> u32 {
+    unsafe {
+        let mut thread = GetWindowThreadProcessId(fg, None);
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(fg, &mut class).max(0) as usize;
+        if String::from_utf16_lossy(&class[..n]) == "ApplicationFrameWindow" {
+            if let Ok(core) = FindWindowExW(Some(fg), None, windows::core::w!("Windows.UI.Core.CoreWindow"), None) {
+                if !core.is_invalid() {
+                    thread = GetWindowThreadProcessId(core, None);
+                }
+            }
+        }
+        let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(thread, &mut gui).is_ok() && !gui.hwndFocus.is_invalid() {
+            let focus_thread = GetWindowThreadProcessId(gui.hwndFocus, None);
+            if focus_thread != 0 {
+                thread = focus_thread;
+            }
+        }
+        thread
+    }
+}
+
 fn foreground_layout() -> HKL {
     unsafe {
         let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
-        let thread = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let thread = if fg.is_invalid() { 0 } else { input_thread(fg) };
         GetKeyboardLayout(thread)
     }
 }
