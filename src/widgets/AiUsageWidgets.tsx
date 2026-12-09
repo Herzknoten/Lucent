@@ -213,8 +213,13 @@ function UsageDetail({ id, name, data, now, onClose }: { id: ProviderId; name: s
 
       <section className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
-          <h4 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-faint">{t("ai.section.subscription")}</h4>
-          <div className="truncate text-[12.5px] font-semibold capitalize">{data.plan ?? t("ai.planUnknown")}</div>
+          {/* Claude's usage endpoint does not name the plan: no « Plan not reported » line, just the source and Refresh. */}
+          {data.plan && (
+            <>
+              <h4 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-faint">{t("ai.section.subscription")}</h4>
+              <div className="truncate text-[12.5px] font-semibold capitalize">{data.plan}</div>
+            </>
+          )}
           <div className="text-[11px] lb-faint">{t("ai.sourceCaption", { name })}</div>
         </div>
         <button

@@ -132,7 +132,7 @@ function Forecast({ d }: { d: WeatherData }) {
   return (
     <>
       <div className="flex items-center gap-3 px-1">
-        <WeatherGlyph code={d.code} isDay={d.isDay} size={40} />
+        <WeatherGlyph code={d.code} isDay={d.isDay} size={40} onBar />
         <div className="text-[34px] font-light leading-none tabular-nums">{deg(d.current)}</div>
         <div className="min-w-0 flex-1 truncate text-[12.5px] lb-muted">
           {t(conditionKey(d.code))} · {t("weather.highLow", { high: deg(d.high), low: deg(d.low) })}
@@ -142,7 +142,7 @@ function Forecast({ d }: { d: WeatherData }) {
         {hours.map((h, i) => (
           <div key={h.time} className="flex flex-col items-center gap-1 text-[11px]">
             <span className="whitespace-nowrap lb-muted" style={{ fontWeight: i === 0 ? 650 : 450 }}>{i === 0 ? t("weather.now") : formatHour(new Date(h.time))}</span>
-            <WeatherGlyph code={h.code} size={16} />
+            <WeatherGlyph code={h.code} size={16} onBar />
             <span className="font-semibold tabular-nums">{deg(h.temp)}</span>
           </div>
         ))}
@@ -152,7 +152,7 @@ function Forecast({ d }: { d: WeatherData }) {
           {days.map((day, i) => (
             <div key={day.date} className="flex items-center gap-3 px-2 py-[5px] text-[12.5px]">
               <span className="w-[72px] shrink-0 truncate font-medium capitalize">{i === 0 ? t("common.today") : formatWeekdayShort(new Date(`${day.date}T12:00`))}</span>
-              <WeatherGlyph code={day.code} size={16} />
+              <WeatherGlyph code={day.code} size={16} onBar />
               <span className="flex-1" />
               <span className="w-[34px] text-end tabular-nums lb-muted">{deg(day.low)}</span>
               <span className="w-[34px] text-end font-semibold tabular-nums">{deg(day.high)}</span>
