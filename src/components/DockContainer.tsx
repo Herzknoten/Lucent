@@ -212,6 +212,33 @@ export function DockContainer() {
   const headroomRef = useRef<HTMLDivElement | null>(null);
   const [magnifying, setMagnifying] = useState(false);
   const itemRefs = useRef(new Map<string, HTMLDivElement>());
+  // Full bar: the middle zone is centred on the screen, like the Windows 11 taskbar, not between the left and right
+  // zones (it moved whenever an app or tray icon came or went). The shorter side's spacer takes the difference.
+  const [centerShift, setCenterShift] = useState(0);
+  useEffect(() => {
+    if (!full) return;
+    const measure = () => {
+      let leftEdge = 0;
+      let rightEdge = window.innerWidth;
+      for (const el of itemRefs.current.values()) {
+        const zone = el.dataset.zone;
+        const box = el.getBoundingClientRect();
+        if (box.width === 0) continue;
+        if (zone === "0") leftEdge = Math.max(leftEdge, box.right);
+        else if (zone === "4") rightEdge = Math.min(rightEdge, box.left);
+      }
+      const shift = Math.round(window.innerWidth - rightEdge - leftEdge);
+      setCenterShift((prev) => (Math.abs(prev - shift) > 1 ? shift : prev));
+    };
+    const ro = new ResizeObserver(measure);
+    for (const el of itemRefs.current.values()) ro.observe(el);
+    window.addEventListener("resize", measure);
+    measure();
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  });
   const pending = useRef<Pending | null>(null);
   const finishRef = useRef<(e?: { pointerId: number; screenX: number; screenY: number }) => void>(() => undefined);
   const scrollTarget = useRef<number | null>(null);
@@ -811,8 +838,9 @@ export function DockContainer() {
           })}
           {full && (
             <>
-              <div aria-hidden className="pointer-events-none h-full flex-1" style={{ order: 1 }} />
-              <div aria-hidden className="pointer-events-none h-full flex-1" style={{ order: 3 }} />
+              {/* Both grow by the same share from these bases, so the bases' difference is what centres the middle. */}
+              <div aria-hidden className="pointer-events-none h-full" style={{ order: 1, flex: `1 1 ${Math.max(0, centerShift)}px` }} />
+              <div aria-hidden className="pointer-events-none h-full" style={{ order: 3, flex: `1 1 ${Math.max(0, -centerShift)}px` }} />
             </>
           )}
           {layout && layout.length === 0 && (
