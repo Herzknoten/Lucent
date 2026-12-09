@@ -97,12 +97,12 @@ export const SAMPLE_PROVIDER_DATA: Partial<Record<ProviderId, unknown>> = {
   leetcode: { username: "lucent", solved: 412, easy: 160, medium: 210, hard: 42, streak: 14, maxStreak: 61 } satisfies LeetcodeData,
   api_counter: { value: 128_400, deltaToday: 2314, label: "API calls" } satisfies ApiCounterData,
   todoist: {
-    total: 5,
+    total: 3,
     overdue: 1,
     tasks: [
-      { id: "1", content: "Send follow-up to recruiter", due: "2026-01-01", overdue: true, priority: 4, url: "https://app.todoist.com" },
-      { id: "2", content: "Problem set 6", due: "2099-01-01", overdue: false, priority: 3, url: "https://app.todoist.com" },
-      { id: "3", content: "Book flight home", due: "2099-01-01", overdue: false, priority: 1, url: "https://app.todoist.com" },
+      { id: "1", content: "Send follow-up to recruiter", due: "2026-01-01", overdue: true, priority: 4, url: "https://app.todoist.com", section: "Due now" },
+      { id: "2", content: "Problem set 6", due: "2026-01-01", deadline: "2099-01-02", overdue: false, priority: 3, url: "https://app.todoist.com", section: "Started, due later" },
+      { id: "3", content: "Book flight home", due: null, overdue: false, priority: 1, url: "https://app.todoist.com", section: "Undated" },
     ],
   } satisfies TodoistData,
   github_prs: {

@@ -9,7 +9,7 @@
 // Data comes from the Rust poller (`provider:update`); tokens never reach the webview.
 
 import { Bell, Check, ChevronDown, CircleCheck, ExternalLink, GitPullRequest, Globe, ListChecks, Rss } from "lucide-react";
-import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { openSettings, Popover, ProviderState, WidgetCard } from "../components/ui";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, usePreview, useProvider, useSettings } from "../lib/hooks";
@@ -129,6 +129,10 @@ function ago(unixSeconds: number, now = Date.now()): string {
 }
 
 function dueLabel(task: TodoistTask): string | null {
+  if (task.deadline) {
+    const d = new Date(`${task.deadline}T12:00:00`);
+    if (!Number.isNaN(d.getTime())) return `Due ${d.toLocaleDateString([], { weekday: "short", month: "numeric", day: "numeric" })}`;
+  }
   if (!task.due) return null;
   if (task.overdue) return "Overdue";
   const time = task.due.length > 10 ? new Date(task.due) : null;
@@ -204,7 +208,7 @@ export function TodoistWidget({ span }: WidgetProps) {
           </div>
           {span !== "1x1" &&
             (remaining === 0 ? (
-              <Lines top="All clear" bottom="Nothing due today" />
+              <Lines top="All clear" bottom="Nothing due now" />
             ) : (
               <Lines
                 top={next?.content ?? `${remaining} tasks`}
@@ -224,12 +228,16 @@ export function TodoistWidget({ span }: WidgetProps) {
         {tasks.length === 0 ? (
           <Empty>
             <CircleCheck size={18} className="mx-auto mb-1" style={{ color: "var(--lb-green)" }} />
-            Nothing left for today.
+            Nothing due now.
           </Empty>
         ) : (
           <List>
-            {tasks.map((task) => (
-              <Row key={task.id} title={task.content}>
+            {tasks.map((task, i) => (
+              <Fragment key={task.id}>
+              {task.section && task.section !== tasks[i - 1]?.section && (
+                <li className="list-none px-2 pt-1.5 text-[10.5px] font-semibold uppercase tracking-wide lb-muted first:pt-0">{task.section}</li>
+              )}
+              <Row title={task.content}>
                 <button
                   aria-label={`Complete ${task.content}`}
                   className="lb-focus flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-full border-[1.5px] bg-transparent p-0 lb-stack-check"
@@ -250,6 +258,7 @@ export function TodoistWidget({ span }: WidgetProps) {
                   )}
                 </button>
               </Row>
+              </Fragment>
             ))}
           </List>
         )}

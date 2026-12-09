@@ -869,6 +869,11 @@ export interface TodoistTask {
   /** Todoist API priority: 4 = p1 (urgent) … 1 = p4. */
   priority: number;
   url: string;
+  /** The real due date when `due` is the day to start (multi-day work). */
+  deadline?: string | null;
+  labels?: string[];
+  /** The filter section it came from ("Due now", "Started, due later", "Undated"), when the filter has sections. */
+  section?: string | null;
 }
 
 export interface ClaudeSession {

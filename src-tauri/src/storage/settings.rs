@@ -141,7 +141,7 @@ impl Default for ProviderConfig {
             grok_budget: 50.0,
             use_local_cli_credentials: false,
             poll_minutes: 5,
-            todoist_filter: "today | overdue".into(),
+            todoist_filter: "Now".into(),
             ntfy_server: "https://ntfy.sh".into(),
             stack_feeds: Vec::new(),
             claude_sessions_url: String::new(),

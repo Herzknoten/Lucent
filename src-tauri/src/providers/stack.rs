@@ -81,56 +81,179 @@ fn safe_url(raw: Option<String>) -> Value {
 // Todoist (API v1)
 // ---------------------------------------------------------------------------------------------
 
-/// Today's and overdue tasks, oldest due first, then by priority (Todoist's p1 = 4).
-pub fn parse_todoist(v: &Value, today: &str) -> Value {
-    let list = v.get("results").or(Some(v)).and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut tasks: Vec<Value> = list
-        .iter()
-        .filter_map(|t| {
-            let id = s(t, "id")?;
-            let content = s(t, "content")?;
-            let due = t.get("due").and_then(|d| s(d, "date")).unwrap_or_default();
-            let day: String = due.chars().take(10).collect();
-            let overdue = !day.is_empty() && day.as_str() < today;
-            let priority = t.get("priority").and_then(Value::as_u64).unwrap_or(1);
-            Some(json!({
-                "id": id,
-                "content": content,
-                "due": if due.is_empty() { Value::Null } else { Value::String(due) },
-                "overdue": overdue,
-                "priority": priority,
-                "url": format!("https://app.todoist.com/app/task/{}", s(t, "id").unwrap_or_default()),
-            }))
-        })
-        .collect();
-    tasks.sort_by(|a, b| {
-        let key = |t: &Value| (!t["overdue"].as_bool().unwrap_or(false), std::cmp::Reverse(t["priority"].as_u64().unwrap_or(1)));
-        key(a).cmp(&key(b))
-    });
-    let overdue = tasks.iter().filter(|t| t["overdue"].as_bool() == Some(true)).count();
-    let total = tasks.len();
-    tasks.truncate(MAX_ITEMS);
-    json!({ "total": total, "overdue": overdue, "tasks": tasks })
+/// The filter's comma-separated sections (Todoist's own list sections). Commas inside parentheses never split.
+pub fn filter_sections(query: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut depth, mut cur) = (0i32, String::new());
+    for c in query.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth <= 0 => {
+                out.push(std::mem::take(&mut cur));
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    out.push(cur);
+    out.into_iter().map(|q| q.trim().to_string()).filter(|q| !q.is_empty()).collect()
 }
 
-/// Pages of 200 followed through `next_cursor` (at most 5: 1,000 tasks), so counts cover the whole filter.
-pub async fn fetch_todoist(token: &str, filter: &str, today: &str) -> R<Value> {
-    let query = if filter.trim().is_empty() { "today | overdue" } else { filter.trim() };
-    let mut all: Vec<Value> = Vec::new();
-    let mut cursor: Option<String> = None;
-    for _ in 0..5 {
-        let mut params = vec![("query", query.to_string()), ("limit", "200".to_string())];
-        if let Some(c) = &cursor {
-            params.push(("cursor", c.clone()));
-        }
-        let v = send_json(CLIENT.get("https://api.todoist.com/api/v1/tasks/filter").bearer_auth(token).query(&params)).await?;
-        all.extend(v.get("results").and_then(Value::as_array).cloned().unwrap_or_default());
-        cursor = v.get("next_cursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(String::from);
-        if cursor.is_none() {
-            break;
+/// A short heading for a section query (Richard's "Now" filter: Due now / Started, due later / Undated).
+pub fn section_name(query: &str) -> String {
+    let q = query.to_ascii_lowercase();
+    if q.contains("no date") {
+        "Undated".into()
+    } else if q.contains("deadline after") {
+        "Started, due later".into()
+    } else if q.contains("overdue") || q.contains("today") {
+        "Due now".into()
+    } else if q.contains("days") || q.contains("tomorrow") || q.contains("week") {
+        "Coming up".into()
+    } else {
+        query.trim().to_string()
+    }
+}
+
+/// Tasks of a (sectioned) filter: sections in the filter's order, a task only in its first section; within a
+/// section priority first (Todoist's p1 = 4), then due time, then deadline. `sections[i]` holds section i's tasks.
+pub fn parse_todoist_sections(sections: &[(String, Value)], today: &str) -> Value {
+    let mut seen = std::collections::HashSet::new();
+    let mut tasks: Vec<(usize, Value)> = Vec::new();
+    for (index, (name, v)) in sections.iter().enumerate() {
+        let list = v.get("results").or(Some(v)).and_then(Value::as_array).cloned().unwrap_or_default();
+        for t in &list {
+            let (Some(id), Some(content)) = (s(t, "id"), s(t, "content")) else { continue };
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let due = t.get("due").and_then(|d| s(d, "date")).unwrap_or_default();
+            let day: String = due.chars().take(10).collect();
+            let deadline = t.get("deadline").and_then(|d| s(d, "date"));
+            // With a deadline the due date is the day to start: only a missed deadline is overdue.
+            let overdue = match &deadline {
+                Some(d) => d.as_str() < today,
+                None => !day.is_empty() && day.as_str() < today,
+            };
+            let priority = t.get("priority").and_then(Value::as_u64).unwrap_or(1);
+            let labels: Vec<Value> = t.get("labels").and_then(Value::as_array).cloned().unwrap_or_default();
+            tasks.push((
+                index,
+                json!({
+                    "id": id,
+                    "content": content,
+                    "due": if due.is_empty() { Value::Null } else { Value::String(due) },
+                    "deadline": deadline,
+                    "overdue": overdue,
+                    "priority": priority,
+                    "labels": labels,
+                    "section": if sections.len() > 1 { Value::String(name.clone()) } else { Value::Null },
+                    "url": format!("https://app.todoist.com/app/task/{id}"),
+                }),
+            ));
         }
     }
-    Ok(parse_todoist(&json!({ "results": all }), today))
+    tasks.sort_by(|(ia, a), (ib, b)| {
+        let key = |t: &Value| {
+            (
+                std::cmp::Reverse(t["priority"].as_u64().unwrap_or(1)),
+                // Undated last; a date-only due sorts before that day's timed ones (it is due all day).
+                t["due"].as_str().map(String::from).unwrap_or_else(|| "~".into()),
+                t["deadline"].as_str().map(String::from).unwrap_or_else(|| "~".into()),
+            )
+        };
+        ia.cmp(ib).then_with(|| key(a).cmp(&key(b)))
+    });
+    let tasks: Vec<Value> = tasks.into_iter().map(|(_, t)| t).collect();
+    let overdue = tasks.iter().filter(|t| t["overdue"].as_bool() == Some(true)).count();
+    let total = tasks.len();
+    let mut shown = tasks;
+    shown.truncate(MAX_ITEMS);
+    json!({ "total": total, "overdue": overdue, "tasks": shown })
+}
+
+#[cfg(test)]
+/// One flat list (a filter without sections).
+pub fn parse_todoist(v: &Value, today: &str) -> Value {
+    parse_todoist_sections(&[(String::new(), v.clone())], today)
+}
+
+/// A saved filter's name resolves to its live query (Sync API `filters`), cached 10 min; anything else is a query.
+static SAVED: parking_lot::Mutex<Option<(std::time::Instant, Vec<(String, String)>)>> = parking_lot::Mutex::new(None);
+
+async fn saved_filters(token: &str) -> R<Vec<(String, String)>> {
+    if let Some((at, list)) = SAVED.lock().as_ref() {
+        if at.elapsed() < std::time::Duration::from_secs(600) {
+            return Ok(list.clone());
+        }
+    }
+    let v = send_json(
+        CLIENT
+            .post("https://api.todoist.com/api/v1/sync")
+            .bearer_auth(token)
+            .form(&[("sync_token", "*"), ("resource_types", "[\"filters\"]")]),
+    )
+    .await?;
+    let list: Vec<(String, String)> = v
+        .get("filters")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|f| f.get("is_deleted").and_then(Value::as_bool) != Some(true))
+        .filter_map(|f| Some((s(f, "name")?, s(f, "query")?)))
+        .collect();
+    *SAVED.lock() = Some((std::time::Instant::now(), list.clone()));
+    Ok(list)
+}
+
+/// Looks like a saved filter's name rather than a query: no operators or colons.
+pub fn looks_like_name(filter: &str) -> bool {
+    !filter.is_empty() && !filter.chars().any(|c| matches!(c, '|' | '&' | '!' | ':' | '(' | ')' | ',' | '@' | '#'))
+}
+
+/// Pages of 200 followed through `next_cursor` (at most 5 per section), so counts cover the whole filter. The
+/// filter endpoint answers an empty list for a query with a comma, so each section is its own request.
+const OLD_DEFAULT: &str = "today | overdue";
+
+pub async fn fetch_todoist(token: &str, filter: &str, today: &str) -> R<Value> {
+    // The old default (and an empty field) prefer a saved filter named "Now" when the account has one.
+    let filter = match filter.trim() {
+        "" | OLD_DEFAULT => "Now",
+        f => f,
+    };
+    let mut query = filter.to_string();
+    if filter == "Now" {
+        query = OLD_DEFAULT.into();
+    }
+    if looks_like_name(filter) {
+        let saved = saved_filters(token).await.unwrap_or_default();
+        if let Some((_, q)) = saved.iter().find(|(name, _)| name.eq_ignore_ascii_case(filter)) {
+            query = q.clone();
+        } else if filter != "Now" && !matches!(filter.to_ascii_lowercase().as_str(), "today" | "overdue" | "tomorrow") {
+            return Err(format!("no saved Todoist filter named \"{filter}\""));
+        }
+    }
+    let mut sections = Vec::new();
+    for part in filter_sections(&query) {
+        let mut all: Vec<Value> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..5 {
+            let mut params = vec![("query", part.clone()), ("limit", "200".to_string())];
+            if let Some(c) = &cursor {
+                params.push(("cursor", c.clone()));
+            }
+            let v = send_json(CLIENT.get("https://api.todoist.com/api/v1/tasks/filter").bearer_auth(token).query(&params)).await?;
+            all.extend(v.get("results").and_then(Value::as_array).cloned().unwrap_or_default());
+            cursor = v.get("next_cursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(String::from);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        sections.push((section_name(&part), json!({ "results": all })));
+    }
+    Ok(parse_todoist_sections(&sections, today))
 }
 
 pub async fn todoist_close(token: &str, id: &str) -> R<()> {
@@ -421,7 +544,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn todoist_sorts_overdue_then_priority() {
+    fn todoist_sorts_priority_then_due() {
         let v = json!({ "results": [
             { "id": "a", "content": "later", "priority": 1, "due": { "date": "2026-12-07" } },
             { "id": "b", "content": "urgent", "priority": 4, "due": { "date": "2026-12-07T09:00:00" } },
@@ -432,7 +555,37 @@ mod tests {
         assert_eq!(out["total"], 3);
         assert_eq!(out["overdue"], 1);
         let order: Vec<&str> = out["tasks"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
-        assert_eq!(order, ["c", "b", "a"]);
+        assert_eq!(order, ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn todoist_now_filter_keeps_its_sections_in_order() {
+        let now = "(overdue | today) & no deadline | deadline before: tomorrow, (overdue | today) & deadline after: today, no date & !@later";
+        let parts = filter_sections(now);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts.iter().map(|p| section_name(p)).collect::<Vec<_>>(), ["Due now", "Started, due later", "Undated"]);
+        assert_eq!(filter_sections("(a, b) | c"), ["(a, b) | c"]);
+        let due = json!({ "results": [
+            { "id": "1", "content": "low", "priority": 1, "due": { "date": "2026-12-09" } },
+            { "id": "2", "content": "p1", "priority": 4, "due": { "date": "2026-12-09T15:00:00" } }
+        ]});
+        let started = json!({ "results": [
+            { "id": "3", "content": "essay", "priority": 2, "due": { "date": "2026-12-08" }, "deadline": { "date": "2026-12-12" } },
+            { "id": "2", "content": "p1 again", "priority": 4 }
+        ]});
+        let undated = json!({ "results": [{ "id": "4", "content": "someday", "priority": 4 }] });
+        let out = parse_todoist_sections(
+            &[("Due now".into(), due), ("Started, due later".into(), started), ("Undated".into(), undated)],
+            "2026-12-09",
+        );
+        let order: Vec<&str> = out["tasks"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+        assert_eq!(order, ["2", "1", "3", "4"]);
+        assert_eq!(out["total"], 4);
+        assert_eq!(out["tasks"][2]["section"], "Started, due later");
+        assert_eq!(out["tasks"][2]["deadline"], "2026-12-12");
+        assert_eq!(out["tasks"][2]["overdue"], false);
+        assert_eq!(out["overdue"], 0);
+        assert!(looks_like_name("Now") && !looks_like_name("today | overdue"));
     }
 
     #[test]
