@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW,
     MSG, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WNDCLASSW,
-    WM_CLOSE, WM_TIMER, SetTimer, KillTimer, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP, LWA_ALPHA,
+    WM_CLOSE, WM_INPUT, WM_TIMER, SetTimer, KillTimer, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP, LWA_ALPHA,
     SetLayeredWindowAttributes, ShowWindow, SW_SHOWNOACTIVATE, DestroyWindow, PostThreadMessageW, WM_QUIT, WM_DEVICECHANGE,
     DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST, PostMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_APP,
 };
@@ -78,16 +78,94 @@ pub enum SentinelEvent {
 type Callback = Box<dyn Fn(SentinelEvent) + Send + Sync>;
 
 static CALLBACK: OnceCell<Callback> = OnceCell::new();
-/// The Keyboard tile's label, re-read 4 times a second on this thread (two cheap calls; the CJK IME mode one more
-/// message): a switch shows within 250 ms, and the tile no longer keeps the 1 Hz telemetry sampler awake.
+/// The Keyboard tile's label. No polling (Richard, 2026-12-09): it is re-read once, shortly after Windows reports
+/// something that can change it, while a Keyboard tile shows:
+///   * the foreground window changed (EVENT_SYSTEM_FOREGROUND, already hooked here);
+///   * the input language changed (shell hook HSHELL_LANGUAGE);
+///   * a key that switches language or IME mode was released (Shift, Ctrl, Alt, Win, Space, the IME keys), seen
+///     through raw input. Raw input is delivered to this window after the fact: it never sits between a key and the
+///     app the way a keyboard hook does, and only the key code is looked at.
+/// Every read is one-shot (`KEYBOARD_TIMER` armed once per burst of events). The CJK mode question goes to the app's
+/// IME only when the user has not typed for 400 ms; otherwise the read waits and tries again, at most 10 times.
 static KEYBOARD_LABEL: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
 const KEYBOARD_TIMER: usize = 0x4B42;
-const KEYBOARD_EVERY_MS: u32 = 250;
+/// After an event: let the app apply the switch before reading.
+const KEYBOARD_SETTLE_MS: u32 = 120;
+const KEYBOARD_RETRY_MS: u32 = 400;
+static KEYBOARD_RETRIES: AtomicU8 = AtomicU8::new(0);
+/// winuser.h: HSHELL_LANGUAGE.
+const HSHELL_LANGUAGE: usize = 8;
+
+/// Something switched the keyboard from inside Lucent (the tile's list): read once.
+pub fn keyboard_nudge() {
+    let hwnd = HWND_SENTINEL.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut core::ffi::c_void)), WM_APP_KEYBOARD_NUDGE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+fn keyboard_watched() -> bool {
+    !KEYBOARD_WATCHERS.lock().is_empty()
+}
+
+/// One read soon (coalesces a burst of events into one).
+fn schedule_keyboard_read(hwnd: HWND, ms: u32) {
+    unsafe {
+        SetTimer(Some(hwnd), KEYBOARD_TIMER, ms, None);
+    }
+}
+
+/// Keys after whose release the input language or IME mode may have changed.
+pub fn switches_input(vkey: u16) -> bool {
+    matches!(
+        vkey,
+        0x10 | 0xA0 | 0xA1 // Shift
+            | 0x11 | 0xA2 | 0xA3 // Ctrl
+            | 0x12 | 0xA4 | 0xA5 // Alt
+            | 0x5B | 0x5C // Win
+            | 0x20 // Space (Win+Space, Ctrl+Space)
+            | 0x14 // Caps Lock (some IMEs switch on it)
+            | 0x15 | 0x16 | 0x17 | 0x18 | 0x19 | 0x1A | 0x1C | 0x1D | 0x1E | 0x1F // IME keys
+            | 0xF0..=0xF6 // OEM IME keys
+    )
+}
+
+/// Raw keyboard input to this window while a Keyboard tile shows (RIDEV_INPUTSINK: also in the background).
+fn raw_keyboard(hwnd: HWND, on: bool) {
+    use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices};
+    let device = RAWINPUTDEVICE {
+        usUsagePage: 0x01,
+        usUsage: 0x06, // keyboard
+        dwFlags: if on { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if on { hwnd } else { HWND::default() },
+    };
+    if let Err(err) = unsafe { RegisterRawInputDevices(&[device], std::mem::size_of::<RAWINPUTDEVICE>() as u32) } {
+        eprintln!("[lucent] raw keyboard input {}: {err}", if on { "on" } else { "off" });
+    }
+}
+
+/// The released key of a WM_INPUT, if it was a key release.
+fn released_key(lparam: LPARAM) -> Option<u16> {
+    use windows::Win32::UI::Input::{GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT, RIM_TYPEKEYBOARD};
+    const RI_KEY_BREAK: u16 = 1;
+    let mut raw = RAWINPUT::default();
+    let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+    let got = unsafe {
+        GetRawInputData(HRAWINPUT(lparam.0 as *mut core::ffi::c_void), RID_INPUT, Some(&mut raw as *mut RAWINPUT as *mut core::ffi::c_void), &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32)
+    };
+    if got == u32::MAX || got == 0 || raw.header.dwType != RIM_TYPEKEYBOARD.0 {
+        return None;
+    }
+    let kb = unsafe { raw.data.keyboard };
+    (kb.Flags & RI_KEY_BREAK != 0).then_some(kb.VKey)
+}
 /// Start (wParam 1) or stop (0) the keyboard watcher on this thread: only while a Keyboard tile shows.
 const WM_APP_KEYBOARD_WATCH: u32 = WM_APP + 0x34;
+/// The foreground changed: re-read the keyboard label once (posted from the WinEvent callback).
+const WM_APP_KEYBOARD_NUDGE: u32 = WM_APP + 0x35;
 static KEYBOARD_WATCHERS: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
 
-/// A window shows a Keyboard tile (`on`) or stopped showing one: the 250 ms watcher runs only while one does.
+/// A window shows a Keyboard tile (`on`) or stopped showing one: the event-driven watcher (raw keys, language and foreground events) runs only while one does.
 pub fn set_keyboard_watch(label: &str, on: bool) {
     let any = {
         let mut w = KEYBOARD_WATCHERS.lock();
@@ -207,8 +285,28 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             super::appbar::sync();
             LRESULT(0)
         }
+        WM_INPUT => {
+            if released_key(lparam).is_some_and(switches_input) && keyboard_watched() {
+                KEYBOARD_RETRIES.store(0, Ordering::SeqCst);
+                schedule_keyboard_read(hwnd, KEYBOARD_SETTLE_MS);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_APP_KEYBOARD_NUDGE => {
+            if keyboard_watched() {
+                KEYBOARD_RETRIES.store(0, Ordering::SeqCst);
+                schedule_keyboard_read(hwnd, KEYBOARD_SETTLE_MS);
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == KEYBOARD_TIMER => {
-            let label = super::telemetry::keyboard_layout();
+            // One-shot.
+            let _ = unsafe { KillTimer(Some(hwnd), KEYBOARD_TIMER) };
+            let (label, deferred) = super::telemetry::keyboard_layout_read();
+            if deferred && KEYBOARD_RETRIES.fetch_add(1, Ordering::SeqCst) < 10 {
+                // Typing: the IME mode is asked once the keys go quiet; meanwhile the label below is the last known.
+                schedule_keyboard_read(hwnd, KEYBOARD_RETRY_MS);
+            }
             let changed = {
                 let mut last = KEYBOARD_LABEL.lock();
                 if *last != label {
@@ -227,11 +325,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if wparam.0 != 0 {
                 // Fresh at once: the label may have changed while nobody watched.
                 *KEYBOARD_LABEL.lock() = String::new();
-                unsafe {
-                    SetTimer(Some(hwnd), KEYBOARD_TIMER, KEYBOARD_EVERY_MS, None);
-                    let _ = PostMessageW(Some(hwnd), WM_TIMER, WPARAM(KEYBOARD_TIMER), LPARAM(0));
-                }
+                raw_keyboard(hwnd, true);
+                KEYBOARD_RETRIES.store(0, Ordering::SeqCst);
+                schedule_keyboard_read(hwnd, 1);
             } else {
+                raw_keyboard(hwnd, false);
                 let _ = unsafe { KillTimer(Some(hwnd), KEYBOARD_TIMER) };
             }
             LRESULT(0)
@@ -274,7 +372,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             let shell = SHELLHOOK_MSG.load(Ordering::SeqCst);
             if shell != 0 && msg == shell {
-                if wparam.0 == HSHELL_FLASH {
+                if wparam.0 == HSHELL_LANGUAGE {
+                    if keyboard_watched() {
+                        KEYBOARD_RETRIES.store(0, Ordering::SeqCst);
+                        schedule_keyboard_read(hwnd, KEYBOARD_SETTLE_MS);
+                    }
+                } else if wparam.0 == HSHELL_FLASH {
                     dispatch(SentinelEvent::Flash(lparam.0));
                 } else if shell_changes_windows(wparam.0) {
                     dispatch(SentinelEvent::WindowsChanged);
@@ -299,6 +402,10 @@ unsafe extern "system" fn foreground_hook(
     if id_object == 0 && !hwnd.is_invalid() {
         LAST_EXTERNAL_FOREGROUND.store(hwnd.0 as isize, Ordering::SeqCst);
         dispatch(SentinelEvent::ForegroundChanged(hwnd.0 as isize));
+        let me = HWND_SENTINEL.load(Ordering::SeqCst);
+        if me != 0 {
+            let _ = unsafe { PostMessageW(Some(HWND(me as *mut core::ffi::c_void)), WM_APP_KEYBOARD_NUDGE, WPARAM(0), LPARAM(0)) };
+        }
     }
 }
 
@@ -376,8 +483,9 @@ pub fn start(callback: Callback) {
             if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_REPORT_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'B')) {
                 eprintln!("[lucent] could not register Ctrl+Alt+Shift+B: {err}");
             }
-            if !KEYBOARD_WATCHERS.lock().is_empty() {
-                SetTimer(Some(hwnd), KEYBOARD_TIMER, KEYBOARD_EVERY_MS, None);
+            if keyboard_watched() {
+                raw_keyboard(hwnd, true);
+                schedule_keyboard_read(hwnd, 1);
             }
             if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_PRESENT_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'P')) {
                 eprintln!("[lucent] could not register Ctrl+Alt+Shift+P: {err}");
@@ -425,6 +533,16 @@ pub fn start(callback: Callback) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_switching_keys_trigger_a_keyboard_read() {
+        for vk in [0x10u16, 0xA0, 0xA3, 0x5B, 0x20, 0x15, 0xF3] {
+            assert!(super::switches_input(vk), "{vk:#x}");
+        }
+        for vk in [0x41u16, 0x30, 0x0D, 0x08, 0x70] {
+            assert!(!super::switches_input(vk), "{vk:#x}");
+        }
+    }
+
     #[test]
     fn only_window_lifecycle_shell_codes_refresh_the_strip() {
         for code in [1, 2, 5, 6] {

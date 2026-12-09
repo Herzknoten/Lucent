@@ -412,36 +412,50 @@ fn installed_layouts() -> Vec<HKL> {
 
 /// What the Keyboard tile shows for the foreground window's input language: Windows' own short marks for the CJK
 /// languages, following the IME's mode (中 / 英 for Chinese, あ / A for Japanese, 한 / A for Korean: Richard,
-/// 2026-12-09, « instead of ZHO show 中 »), else the ISO 639-2 code ("ENG", "FRA").
+/// 2026-12-09, « instead of ZHO show 中 »), else the ISO 639-2 code ("ENG", "FRA"). On demand: never defers.
 pub fn keyboard_layout() -> String {
+    label_now(false).0
+}
+
+/// The watcher's read (sentinel): `.1` is true when the IME mode was not asked because the user is typing, so the
+/// label carries the last known mode and the caller reads again shortly.
+pub fn keyboard_layout_read() -> (String, bool) {
+    label_now(true)
+}
+
+/// Last known IME mode per window, so a deferred read keeps showing it.
+static IME_MODE: parking_lot::Mutex<Option<(isize, Option<bool>)>> = parking_lot::Mutex::new(None);
+
+fn label_now(defer_while_typing: bool) -> (String, bool) {
     let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
     let hkl = foreground_layout();
     let langid = (hkl.0 as usize & 0xFFFF) as u16;
-    let native = if cjk(langid) && !fg.is_invalid() { ime_mode_gently(fg) } else { None };
-    layout_label(langid, native).unwrap_or_else(|| iso_code(hkl))
+    let mut deferred = false;
+    let native = if cjk(langid) && !fg.is_invalid() {
+        let key = fg.0 as isize;
+        if defer_while_typing && ms_since_input() < 400 {
+            deferred = true;
+            IME_MODE.lock().filter(|(w, _)| *w == key).and_then(|(_, mode)| mode)
+        } else {
+            // Asking means two messages into the app's own IME window on its UI thread (Richard, 2026-12-09:
+            // Chinese input sometimes failed in WeChat), so it happens only after an event and never mid-typing.
+            let mode = ime_native_mode(fg);
+            *IME_MODE.lock() = Some((key, mode));
+            mode
+        }
+    } else {
+        None
+    };
+    (layout_label(langid, native).unwrap_or_else(|| iso_code(hkl)), deferred)
 }
 
-/// The IME mode, asked at most once a second and never while the user is typing (Richard, 2026-12-09: Chinese input
-/// sometimes stopped working in WeChat). Asking means two messages into the app's own IME window on its UI thread;
-/// at 4 Hz in the middle of a composition that is the one thing Lucent did inside the app, so it now waits for 1.2 s
-/// without keyboard or mouse input and keeps the last answer meanwhile (same window) or shows the plain mark.
-fn ime_mode_gently(fg: HWND) -> Option<bool> {
+fn ms_since_input() -> u32 {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    static CACHE: parking_lot::Mutex<Option<(isize, Option<bool>, std::time::Instant)>> = parking_lot::Mutex::new(None);
-    let idle_ms = unsafe {
+    unsafe {
         let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
         if GetLastInputInfo(&mut info).as_bool() { GetTickCount().wrapping_sub(info.dwTime) } else { u32::MAX }
-    };
-    let key = fg.0 as isize;
-    let cached = *CACHE.lock();
-    let fresh = cached.is_some_and(|(w, _, at)| w == key && at.elapsed() < std::time::Duration::from_secs(1));
-    if fresh || idle_ms < 1_200 {
-        return cached.filter(|(w, _, _)| *w == key).and_then(|(_, mode, _)| mode);
     }
-    let mode = ime_native_mode(fg);
-    *CACHE.lock() = Some((key, mode, std::time::Instant::now()));
-    mode
 }
 
 /// Primary language of a LANGID: Chinese, Japanese, Korean.
@@ -523,6 +537,7 @@ pub fn set_keyboard_layout(hkl: i64) -> Result<(), String> {
     if let Some(focus) = focus {
         let _ = unsafe { PostMessageW(Some(focus), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl.0 as isize)) };
     }
+    sentinel::keyboard_nudge();
     Ok(())
 }
 
