@@ -96,6 +96,10 @@ export interface ProviderSettings {
   todoistFilter: string;
   ntfyServer: string;
   claudeSessionsUrl: string;
+  /** Drop verbs: folder files dropped on the bar can be copied into, its label, and the Taildrop device. */
+  dropFolder: string;
+  dropFolderLabel: string;
+  taildropDevice: string;
   stackFeeds: StackLink[];
 }
 

@@ -2,28 +2,36 @@
 //  * Day timeline: a hairline from the morning to midnight, today's calendar events as segments, a tick for now,
 //    free stretches of 90 min or more faintly lit (room for deep work). Hover a segment for its title and time.
 //  * Edge glow: one soft colour for the most urgent signal: a meeting about to start (amber, breathing), a failed
-//    check on an open pull request (red), a focus session (accent). Calm by default: nothing, most of the time.
+//    check on an open pull request (red), a focus session (accent), a Claude session that just finished (green, 2 min). Calm by default: nothing, most of the time.
 // Both switch off from the bar's menu (« Bar extras »), and blank their text while presenting.
 
 import { useNow, useProvider, useSettings } from "../lib/hooks";
 import { readTimers } from "../lib/nowSlot";
 import { usePresenting } from "../lib/presenting";
+import { FINISH_GLOW_MS, useSessionFinished } from "../lib/sessionsSignal";
 import type { CalendarData, CalendarEvent, DockPosition, GithubPrsData } from "../types/lucent";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DEEP_WORK = 90 * MIN;
 
-export type GlowSignal = { kind: "meeting" | "ci" | "focus"; label: string } | null;
+export type GlowSignal = { kind: "meeting" | "claude" | "ci" | "focus"; label: string } | null;
 
 /** The one signal the edge shows, most urgent first. */
-export function pickGlow(events: CalendarEvent[], prs: GithubPrsData | null, focusing: boolean, nowMs: number): GlowSignal {
+export function pickGlow(
+  events: CalendarEvent[],
+  prs: GithubPrsData | null,
+  focusing: boolean,
+  nowMs: number,
+  finished: { title: string; at: number } | null = null,
+): GlowSignal {
   const soon = events.find((e) => {
     if (e.allDay) return false;
     const start = Date.parse(e.start);
     return start > nowMs - MIN && start - nowMs <= 5 * MIN;
   });
   if (soon) return { kind: "meeting", label: soon.title };
+  if (finished && nowMs - finished.at < FINISH_GLOW_MS) return { kind: "claude", label: `${finished.title} finished` };
   const failing = prs?.prs.find((p) => p.ci === "fail");
   if (failing) return { kind: "ci", label: failing.title };
   if (focusing) return { kind: "focus", label: "Focus" };
@@ -46,7 +54,10 @@ export function BarEdge({ position }: { position: DockPosition }) {
 
 function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom" | "top"; timelineOn: boolean; glowWanted: boolean }) {
   const presenting = usePresenting();
-  const nowMs = useNow(30_000);
+  const finished = useSessionFinished();
+  // The clock ticks every 30 s; a fresh finish re-renders through the store, and the next tick after two minutes
+  // ends the glow.
+  const nowMs = Math.max(useNow(30_000), finished?.at ?? 0);
   const calendar = useProvider<CalendarData>("calendar");
   const prs = useProvider<GithubPrsData>("github_prs");
   const glowOn = glowWanted && !presenting;
@@ -58,7 +69,7 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
   } catch {
     /* storage unavailable */
   }
-  const glow = glowOn ? pickGlow(events, prs.isSample ? null : prs.data ?? null, focusing, nowMs) : null;
+  const glow = glowOn ? pickGlow(events, prs.isSample ? null : prs.data ?? null, focusing, nowMs, finished) : null;
 
   const now = new Date(nowMs);
   const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();

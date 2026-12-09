@@ -862,6 +862,26 @@ pub async fn claude_sessions(app: AppHandle) -> Result<serde_json::Value, String
     crate::providers::stack::claude_sessions(&url).await
 }
 
+/// Drop verbs: copy the dropped paths as text.
+#[tauri::command]
+pub async fn drop_copy_paths(paths: Vec<String>) -> Result<(), String> {
+    blocking(move || crate::win32::clipboard::copy_text(&crate::win32::drop_verbs::paths_text(&paths))).await
+}
+
+/// Drop verbs: copy the dropped files into the configured folder; returns how many.
+#[tauri::command]
+pub async fn drop_send_folder(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
+    let folder = app.state::<AppState>().settings.read().providers.drop_folder.clone();
+    blocking(move || crate::win32::drop_verbs::send_to_folder(&paths, &folder)).await
+}
+
+/// Drop verbs: Taildrop the dropped files to the configured device; returns how many.
+#[tauri::command]
+pub async fn drop_taildrop(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
+    let device = app.state::<AppState>().settings.read().providers.taildrop_device.clone();
+    blocking(move || crate::win32::drop_verbs::taildrop(&paths, &device)).await
+}
+
 // Presenting mode: while on, every bar blanks what others should not see on a shared screen (mail counts, revenue,
 // tasks, meeting titles, AI usage). Never saved: a restart always comes back with it off.
 static PRESENTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

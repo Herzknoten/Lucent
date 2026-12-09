@@ -2255,6 +2255,7 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-edge[data-edge="bottom"] .lb-edge-glow { bottom: 0; background: linear-gradient(to top, color-mix(in srgb, var(--glow) 55%, transparent), transparent); }
 .lb-edge-glow[data-glow="meeting"] { --glow: var(--lb-amber); animation: lb-glow-breathe 2.4s steps(4, jump-none) infinite alternate; }
 .lb-edge-glow[data-glow="ci"] { --glow: var(--lb-red); }
+.lb-edge-glow[data-glow="claude"] { --glow: var(--lb-green, #3fb950); }
 .lb-edge-glow[data-glow="focus"] { --glow: var(--lb-accent); opacity: 0.6; }
 @keyframes lb-glow-breathe { from { opacity: 0.35; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .lb-edge-glow[data-glow="meeting"] { animation: none; } }
@@ -2278,3 +2279,12 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-session-dot[data-state="off"] { background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--lb-text) 18%, transparent); }
 @keyframes lb-session-pulse { from { opacity: 0.35; } to { opacity: 0.95; } }
 @media (prefers-reduced-motion: reduce) { .lb-session-dot[data-state="working"] { animation: none; } }
+
+/* Drop verbs (2026-12-09): a row of pills over the bar's middle while files are dragged over it. */
+.lb-drop-verbs { z-index: 40; }
+.lb-drop-row { padding: 3px; border-radius: 999px; background: var(--lb-menu); box-shadow: 0 0 0 1px var(--lb-border), 0 6px 18px rgba(0,0,0,.28); }
+.lb-drop-verb { color: var(--lb-text); background: var(--lb-track); transition: background 120ms, transform 120ms; }
+.lb-drop-verb[data-hover] { background: var(--lb-accent); color: #fff; transform: scale(1.06); }
+.lb-drop-note { color: var(--lb-text); background: var(--lb-menu); box-shadow: 0 0 0 1px var(--lb-border); }
+.lb-drop-note[data-error] { color: var(--lb-red); }
+@media (prefers-reduced-motion: reduce) { .lb-drop-verb { transition: none; } }

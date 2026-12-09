@@ -1,0 +1,49 @@
+// "A Claude session just finished" (Richard, 2026-12-09): the sessions tile notices a session going from working or
+// waiting to done on its own poll and marks it here; the bar edge glows green for a while. No extra requests.
+
+import { useSyncExternalStore } from "react";
+import type { ClaudeSession } from "../types/lucent";
+
+/** How long the edge stays green after a finish, unless the sessions popover is opened first. */
+export const FINISH_GLOW_MS = 2 * 60_000;
+
+let finished: { title: string; at: number } | null = null;
+const listeners = new Set<() => void>();
+const lastState = new Map<string, ClaudeSession["state"]>();
+
+function emit() {
+  listeners.forEach((l) => l());
+}
+
+/** Feed every poll; the first poll only learns the states (no glow for sessions that were already done). */
+export function noteSessions(sessions: ClaudeSession[], nowMs = Date.now()) {
+  const first = lastState.size === 0;
+  let newest: ClaudeSession | null = null;
+  for (const s of sessions) {
+    const before = lastState.get(s.id);
+    if (!first && s.state === "done" && (before === "working" || before === "waiting")) newest = s;
+    lastState.set(s.id, s.state);
+  }
+  if (newest) {
+    finished = { title: newest.title, at: nowMs };
+    emit();
+  }
+}
+
+/** The popover was opened: he has seen it. */
+export function clearFinished() {
+  if (finished) {
+    finished = null;
+    emit();
+  }
+}
+
+export function useSessionFinished(): { title: string; at: number } | null {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => finished,
+  );
+}

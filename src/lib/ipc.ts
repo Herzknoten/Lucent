@@ -172,6 +172,9 @@ export const ipc = {
   micState: () => invoke<MicState>("mic_state"),
   micSetMute: (muted: boolean) => invoke<MicState>("mic_set_mute", { muted }),
   callState: () => invoke<CallState>("call_state"),
+  dropCopyPaths: (paths: string[]) => invoke<void>("drop_copy_paths", { paths }),
+  dropSendFolder: (paths: string[]) => invoke<number>("drop_send_folder", { paths }),
+  dropTaildrop: (paths: string[]) => invoke<number>("drop_taildrop", { paths }),
   topProcesses: () => invoke<TopProcesses>("top_processes"),
   recentFiles: () => invoke<RecentItem[]>("recent_files"),
   /** Only paths from `recentFiles`; programs and scripts are revealed, never run. */

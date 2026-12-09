@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
+import { DropVerbs } from "./DropVerbs";
 import { BarEdge } from "./BarEdge";
 import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
 import { LiquidGlassCanvas } from "./LiquidGlassCanvas";
@@ -811,6 +812,7 @@ export function DockContainer() {
         {/* Ambiance Musique: diffuse cover-tinted light inside the bar (fades out with no music). */}
         <div aria-hidden className="lb-ambient" />
         {full && !vertical && <BarEdge position={position} />}
+        {full && !vertical && <DropVerbs />}
         <div
           ref={headroomRef}
           aria-hidden

@@ -111,6 +111,12 @@ pub struct ProviderConfig {
     pub stack_feeds: Vec<crate::providers::stack::StackFeed>,
     /// Claude sessions widget: the status endpoint (an https URL, e.g. one published with `tailscale serve`).
     pub claude_sessions_url: String,
+    /// Drop verbs « Send to folder »: a local or network folder files dropped on the bar are copied into.
+    pub drop_folder: String,
+    /// A label for that folder on the verb ("rec-dev", "NAS"); empty shows the folder's own name.
+    pub drop_folder_label: String,
+    /// Drop verbs « Send to phone »: the Tailscale device name Taildrop sends to.
+    pub taildrop_device: String,
 }
 impl Default for ProviderConfig {
     fn default() -> Self {
@@ -139,6 +145,9 @@ impl Default for ProviderConfig {
             ntfy_server: "https://ntfy.sh".into(),
             stack_feeds: Vec::new(),
             claude_sessions_url: String::new(),
+            drop_folder: String::new(),
+            drop_folder_label: String::new(),
+            taildrop_device: String::new(),
         }
     }
 }

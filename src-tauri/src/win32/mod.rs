@@ -11,6 +11,7 @@ pub mod apps_enum;
 pub mod audio;
 pub mod battery;
 pub mod dpapi;
+pub mod drop_verbs;
 pub mod file_drag;
 pub mod genie;
 pub mod genie_funnel;

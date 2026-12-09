@@ -2,10 +2,11 @@
 // claude-status endpoint (Settings › Integrations › Claude sessions URL). Amber: waiting on you. Grey, pulsing:
 // working. Green: finished in the last 30 min. Click: every live session; a row opens it on claude.ai.
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { ipc } from "../lib/ipc";
 import { usePolled, usePreview, useSettings } from "../lib/hooks";
+import { clearFinished, noteSessions } from "../lib/sessionsSignal";
 import type { ClaudeSession, ClaudeSessionsData, WidgetProps } from "../types/lucent";
 
 const MAX_DOTS = 6;
@@ -46,6 +47,13 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
   const configured = !!useSettings()?.providers?.claudeSessionsUrl?.trim();
   const [live] = usePolled(load, open ? 5_000 : 20_000, !preview && configured);
   const data = preview ? SAMPLE : live;
+  // The bar edge glows green when a session finishes; opening the list counts as seen.
+  useEffect(() => {
+    if (!preview && live) noteSessions(live.sessions);
+  }, [live, preview]);
+  useEffect(() => {
+    if (open) clearFinished();
+  }, [open]);
   const all = data?.sessions ?? [];
   const active = all.filter((s) => s.state !== "idle");
   const waiting = active.filter((s) => s.state === "waiting").length;

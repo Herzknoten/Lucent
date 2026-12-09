@@ -578,6 +578,11 @@ pub fn hdrop_bytes(paths: &[String]) -> Vec<u8> {
     bytes
 }
 
+/// Plain text onto the clipboard (drop verbs « Copy path »).
+pub fn copy_text(text: &str) -> Result<(), String> {
+    write_clipboard(&Content::Text(text.into()))
+}
+
 /// File shelf « Copier »: the files as CF_HDROP, so Explorer or any app pastes them (Ctrl+V).
 pub fn copy_files(paths: &[String]) -> Result<(), String> {
     const CF_HDROP: u32 = 15;
