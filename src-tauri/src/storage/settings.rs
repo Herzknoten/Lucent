@@ -289,6 +289,9 @@ pub struct Settings {
     /// Full bar: one quiet coloured glow along the inner edge for the most urgent signal (meeting soon, a failed check,
     /// a focus session).
     pub edge_glow: bool,
+    /// Contexts (Richard, 2026-12-09): tiles marked « at the desk » or « away » show only there. "auto" reads it from
+    /// the screens (two or more connected = at the desk); "desk" / "away" pin it.
+    pub bar_context: String,
     /// Clock format: "auto" (the language decides) | "12h" | "24h" (any language).
     pub time_format: String,
     /// The dock's Start button picture: a `storage::media` file name (GIF / PNG / JPG / WebP in `widget_media`),
@@ -372,6 +375,7 @@ impl Default for Settings {
             bar_outline: true,
             bar_timeline: true,
             edge_glow: true,
+            bar_context: "auto".into(),
             time_format: "auto".into(),
             start_button_image_path: None,
             start_button_width: 1.0,

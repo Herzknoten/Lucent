@@ -1875,6 +1875,7 @@ const APPEARANCE_DEFAULTS: Partial<Settings> = {
   barOutline: true,
   barTimeline: true,
   edgeGlow: true,
+  barContext: "auto",
   dockRadius: 22,
   glassRefraction: 1,
 };

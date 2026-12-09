@@ -1282,6 +1282,12 @@ pub async fn mic_set_mute(muted: bool) -> Result<crate::win32::microphone::MicSt
     blocking(move || crate::win32::microphone::set_mute(muted)).await
 }
 
+/// Contexts: how many screens are connected (two or more = at the desk).
+#[tauri::command]
+pub fn display_count(app: AppHandle) -> usize {
+    app.available_monitors().map(|m| m.len()).unwrap_or(1)
+}
+
 /// Meeting mode: who holds the microphone and camera (the watcher's last read, else a fresh one).
 #[tauri::command]
 pub async fn call_state() -> Result<crate::win32::calls::CallState, String> {

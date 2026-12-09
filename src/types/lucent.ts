@@ -179,6 +179,8 @@ export interface Settings {
   barOutline: boolean;
   barTimeline: boolean;
   edgeGlow: boolean;
+  /** Contexts: "auto" (two or more screens = at the desk), or pinned to "desk" / "away". */
+  barContext: "auto" | "desk" | "away";
   /** Clock format: "auto" follows the language, "12h" / "24h" in any language. */
   timeFormat: "auto" | "12h" | "24h";
   /** Start button picture: a stored media file name (wgmedia://), null = the default mark. */
@@ -282,6 +284,8 @@ export interface LayoutItem {
   instanceId: string;
   widgetId: string;
   span: Span;
+  /** Contexts: shown only at the desk or only away from it (absent: always). */
+  only?: "desk" | "away";
 }
 
 export interface WidgetProps {

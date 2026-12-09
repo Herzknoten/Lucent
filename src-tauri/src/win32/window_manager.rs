@@ -1695,6 +1695,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                             if last_displays.as_ref().is_some_and(|prev| *prev != now) {
                                 crate::win32::exit_log(&format!("displays changed: {} monitor(s), relayout", now.len()));
                                 relayout_and_broadcast(&app);
+                                let _ = app.emit("displays:changed", now.len());
                                 // Windows moves top-level windows itself once the new arrangement settles, which can land
                                 // after this relayout: place the docks again when it has (a no-op if they are in place).
                                 settle_at = Some(Instant::now());

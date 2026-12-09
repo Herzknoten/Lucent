@@ -309,6 +309,7 @@ pub fn run() {
             commands::mic_state,
             commands::mic_set_mute,
             commands::call_state,
+            commands::display_count,
             commands::drop_copy_paths,
             commands::drop_send_folder,
             commands::drop_taildrop,

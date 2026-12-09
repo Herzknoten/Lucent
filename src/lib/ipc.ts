@@ -172,6 +172,7 @@ export const ipc = {
   micState: () => invoke<MicState>("mic_state"),
   micSetMute: (muted: boolean) => invoke<MicState>("mic_set_mute", { muted }),
   callState: () => invoke<CallState>("call_state"),
+  displayCount: () => invoke<number>("display_count"),
   dropCopyPaths: (paths: string[]) => invoke<void>("drop_copy_paths", { paths }),
   dropSendFolder: (paths: string[]) => invoke<number>("drop_send_folder", { paths }),
   dropTaildrop: (paths: string[]) => invoke<number>("drop_taildrop", { paths }),
@@ -305,6 +306,7 @@ export interface AppEvents {
   /** The foreground input language / IME mode changed: the new label. */
   "keyboard:layout": string;
   "call:state": CallState;
+  "displays:changed": number;
   /** A taskbar window appeared, closed, minimized / restored or was retitled (shell hook). */
   "apps:windows": null;
   /** A volume arrived or was removed (USB widget re-lists). */

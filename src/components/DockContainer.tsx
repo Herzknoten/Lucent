@@ -24,6 +24,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DropVerbs } from "./DropVerbs";
+import { shownIn, useBarContext } from "../lib/barContext";
 import { BarEdge } from "./BarEdge";
 import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
 import { LiquidGlassCanvas } from "./LiquidGlassCanvas";
@@ -154,6 +155,7 @@ function zoneSorted(items: LayoutItem[]): LayoutItem[] {
 
 export function DockContainer() {
   const settings = useSettings();
+  const barContext = useBarContext(settings?.barContext);
   const i18n = useI18n();
   const { t } = i18n;
   const position = useHub((s) => s.position);
@@ -615,6 +617,17 @@ export function DockContainer() {
           })),
         });
       }
+      const showIn = (only: LayoutItem["only"]) => persist(layout.map((l) => (l.instanceId === inst.instanceId ? { ...l, only } : l)));
+      items.push({
+        id: "context",
+        label: "Show",
+        icon: Layers,
+        submenu: [
+          { id: "ctx-always", label: "Always", checked: !inst.only, onSelect: () => showIn(undefined) },
+          { id: "ctx-desk", label: "At the desk only", checked: inst.only === "desk", onSelect: () => showIn("desk") },
+          { id: "ctx-away", label: "Away from the desk only", checked: inst.only === "away", onSelect: () => showIn("away") },
+        ],
+      });
       items.push({
         id: "remove",
         label: t("menu.removeWidget", { name }),
@@ -678,7 +691,10 @@ export function DockContainer() {
               submenu: [
                 { id: "extra-timeline", label: "Day timeline", checked: settings?.barTimeline !== false, onSelect: () => void patchSettings((s) => ({ ...s, barTimeline: s.barTimeline === false })) },
                 { id: "extra-glow", label: "Edge glow", checked: settings?.edgeGlow !== false, onSelect: () => void patchSettings((s) => ({ ...s, edgeGlow: s.edgeGlow === false })) },
-                { id: "extra-presenting", label: "Presenting mode (Ctrl+Alt+Shift+P)", checked: presenting, onSelect: () => void ipc.setPresenting(!presenting) },
+                { id: "context-auto", label: `Context: automatic (now ${barContext === "desk" ? "desk" : "away"})`, separatorBefore: true, checked: (settings?.barContext ?? "auto") === "auto", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "auto" })) },
+                { id: "context-desk", label: "Context: at the desk", checked: settings?.barContext === "desk", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "desk" })) },
+                { id: "context-away", label: "Context: away", checked: settings?.barContext === "away", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "away" })) },
+                { id: "extra-presenting", separatorBefore: true, label: "Presenting mode (Ctrl+Alt+Shift+P)", checked: presenting, onSelect: () => void ipc.setPresenting(!presenting) },
               ],
             } satisfies MenuItem,
           ]
@@ -848,6 +864,7 @@ export function DockContainer() {
           {(layout ?? []).map((item, index) => {
             const def = getWidget(item.widgetId);
             if (!def || settings?.disabledModules?.includes(def.id)) return null;
+            if (!shownIn(item, barContext)) return null;
             // Side dock: every tile at 1x1; widgets that only exist wide stay in the layout but are not shown.
             const span = !vertical || item.span === "auto" ? item.span : def.sizes.includes("1x1") ? "1x1" : null;
             if (!span) return null;
