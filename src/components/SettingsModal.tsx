@@ -27,6 +27,7 @@ import {
   Puzzle,
   RefreshCw,
   Search,
+  Sparkles,
   Settings2,
   SlidersHorizontal,
   Download,
@@ -54,15 +55,23 @@ import { patchSettings, useSettings } from "../lib/hooks";
 import { clamp, formatPercent } from "../lib/format";
 import { broadcast, errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useAmbientColors } from "../lib/useAmbient";
+import { usePresenting } from "../lib/presenting";
+import { useBarContext } from "../lib/barContext";
 import { APP_VOLUME_STEPS, moveId, orderApps } from "../lib/dockApps";
 import { CitySearch } from "../widgets/WeatherWidget";
 import { PRAYER_METHODS, PrayerAlertControls, PrayerPlacePicker } from "../widgets/PrayerTimesWidget";
 import type { AccountStatus, AppEntry, AutomationSettings, Capability, Language, ProviderId, Settings, StackLink, TaskbarMode } from "../types/lucent";
 
-type Tab = "general" | "appearance" | "widgets" | "modules" | "calendar" | "accounts" | "integrations" | "automations" | "advanced" | "report";
+type Tab = "general" | "bar" | "appearance" | "widgets" | "modules" | "calendar" | "accounts" | "integrations" | "automations" | "advanced" | "report";
 
 const NAV: Array<{ group: TranslationKey; items: Array<{ id: Tab; label: TranslationKey; icon: LucideIcon }> }> = [
-  { group: "settings.group.general", items: [{ id: "general", label: "settings.tab.general", icon: Settings2 }] },
+  {
+    group: "settings.group.general",
+    items: [
+      { id: "general", label: "settings.tab.general", icon: Settings2 },
+      { id: "bar", label: "settings.tab.bar", icon: Sparkles },
+    ],
+  },
   { group: "settings.group.appearance", items: [{ id: "appearance", label: "settings.tab.appearance", icon: Palette }] },
   {
     group: "settings.group.widgets",
@@ -91,7 +100,16 @@ const NAV: Array<{ group: TranslationKey; items: Array<{ id: Tab; label: Transla
 const TABS = NAV.flatMap((g) => g.items);
 
 /** Every setting the sidebar search can jump to (its row is found by its label, `data-setting`). */
-const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey; hint?: TranslationKey }> = [
+/** Labels are translation keys, or plain English for the fork's own rows (not translated yet). */
+const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: TranslationKey | string }> = [
+  { tab: "bar", label: "Day timeline", hint: "Today's meetings as a hairline along the bar's inner edge" },
+  { tab: "bar", label: "Edge glow", hint: "One soft colour for the most urgent signal" },
+  { tab: "bar", label: "Presenting mode", hint: "Ctrl+Alt+Shift+P" },
+  { tab: "bar", label: "Private during calls" },
+  { tab: "bar", label: "Where you are", hint: "At the desk or away" },
+  { tab: "bar", label: "Send-to folder" },
+  { tab: "bar", label: "Send-to folder name" },
+  { tab: "bar", label: "Taildrop device" },
   { tab: "general", label: "settings.position" },
   { tab: "general", label: "settings.visibility", hint: "settings.autoHideDockHint" },
   { tab: "general", label: "settings.windowOverlap", hint: "settings.windowOverlapHint" },
@@ -160,7 +178,9 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey; hint?: Translation
   { tab: "general", label: "report.title", hint: "report.rowHint" },
 ];
 /** Current language + English, so either finds a setting. */
-const both = (t: (k: TranslationKey) => string, key: TranslationKey) => [t(key), TRANSLATIONS.en[key]];
+const isKey = (k: string): k is TranslationKey => k in TRANSLATIONS.en;
+const tr = (t: (k: TranslationKey) => string, k: string) => (isKey(k) ? t(k) : k);
+const both = (t: (k: TranslationKey) => string, key: string) => (isKey(key) ? [t(key), TRANSLATIONS.en[key]] : [key]);
 
 /** Dark obsidian tokens: the canvas stays dark whatever the dock theme is. */
 /** Settings switches: the gel variant of the Liquid Glass toggle. */
@@ -436,6 +456,53 @@ function SearchHotkeyRow({ on }: { on: boolean }) {
     <Row label={t("settings.searchHotkey")} hint={taken ? t("settings.searchHotkeyTaken") : t("settings.searchHotkeyHint")}>
       <Toggle label={t("settings.searchHotkey")} checked={on} onChange={(v) => update((x) => ({ ...x, searchHotkey: v }))} />
     </Row>
+  );
+}
+
+/** Every switch for what the bar does on its own (Richard, 2026-12-09): the edge, privacy, where you are, drop verbs.
+ * The bar's right-click menu (« Bar extras ») flips the same settings. */
+function BarFeaturesTab({ s }: { s: Settings }) {
+  const presenting = usePresenting();
+  const context = useBarContext(s.barContext);
+  const p = s.providers ?? ({} as Settings["providers"]);
+  const setP = (patch: Partial<Settings["providers"]>) => update((x) => ({ ...x, providers: { ...x.providers, ...patch } }));
+  return (
+    <Bento>
+      <Section title="Along the bar" description="Two quiet layers on the bar's inner edge. Both blank their text while presenting.">
+        <Row label="Day timeline" hint="Today's meetings as a hairline along the bar's inner edge, free stretches of 90 min or more lit faintly">
+          <Toggle label="Day timeline" checked={s.barTimeline !== false} onChange={(v) => update((x) => ({ ...x, barTimeline: v }))} />
+        </Row>
+        <Row label="Edge glow" hint="One soft colour for the most urgent signal: a meeting in 5 min, a finished Claude session, a failing check, a focus session">
+          <Toggle label="Edge glow" checked={s.edgeGlow !== false} onChange={(v) => update((x) => ({ ...x, edgeGlow: v }))} />
+        </Row>
+      </Section>
+      <Section title="Privacy" description="Presenting hides the content of private tiles (tasks, mail, sessions, revenue…) and keeps their shape.">
+        <Row label="Presenting mode" hint="Ctrl+Alt+Shift+P from anywhere">
+          <Toggle label="Presenting mode" checked={presenting} onChange={(v) => void ipc.setPresenting(v)} />
+        </Row>
+        <Row label="Private during calls" hint="Turns presenting on when a call takes the microphone and off when it ends, unless you changed it during the call">
+          <Toggle label="Private during calls" checked={s.privateInCalls !== false} onChange={(v) => update((x) => ({ ...x, privateInCalls: v }))} />
+        </Row>
+      </Section>
+      <Section title="At the desk or away" description="Right-click any tile › Show to keep it at the desk only or away only. Automatic means: a second screen is the desk.">
+        <Row label="Where you are" hint={s.barContext === "auto" || !s.barContext ? `Automatic, now ${context === "desk" ? "at the desk" : "away"}` : undefined}>
+          <Segmented
+            value={s.barContext ?? "auto"}
+            options={[
+              { value: "auto", label: "Automatic" },
+              { value: "desk", label: "At the desk" },
+              { value: "away", label: "Away" },
+            ]}
+            onChange={(v) => update((x) => ({ ...x, barContext: v }))}
+          />
+        </Row>
+      </Section>
+      <Section title="Drop verbs" description="Drag files onto the bar: Shelf, Copy path and Task are always there; these two appear once set.">
+        <Row label="Send-to folder" hint="A local or network folder files are copied to"><CommitInput width={240} value={p.dropFolder ?? ""} onCommit={(v) => setP({ dropFolder: v.trim() })} /></Row>
+        <Row label="Send-to folder name" hint="Shown on the verb, e.g. NAS"><CommitInput width={140} value={p.dropFolderLabel ?? ""} onCommit={(v) => setP({ dropFolderLabel: v.trim() })} /></Row>
+        <Row label="Taildrop device" hint="The Tailscale device name to send files to"><CommitInput width={160} value={p.taildropDevice ?? ""} onCommit={(v) => setP({ taildropDevice: v.trim() })} /></Row>
+      </Section>
+    </Bento>
   );
 }
 
@@ -1468,9 +1535,6 @@ function StackSection(props: {
       <Section title="My stack: tasks, PRs and alerts" description="Tasks uses a Todoist API token (Todoist › Settings › Integrations › Developer). Pull Requests reuses the GitHub token above (repo scope for private repositories). Alerts polls ntfy every minute.">
         <Row label="Todoist filter" hint="Any Todoist filter query"><CommitInput width={200} value={p.todoistFilter ?? "today | overdue"} onCommit={(v) => setP({ todoistFilter: v.trim() || "today | overdue" })} /></Row>
         <Row label="Claude sessions URL" hint="The claude-status endpoint, e.g. https://<host>.ts.net:8444/sessions"><CommitInput width={240} value={p.claudeSessionsUrl ?? ""} onCommit={(v) => setP({ claudeSessionsUrl: v.trim() })} /></Row>
-        <Row label="Send-to folder" hint="Drop verbs: files dropped on the bar can be copied here (a local or network folder)"><CommitInput width={240} value={p.dropFolder ?? ""} onCommit={(v) => setP({ dropFolder: v.trim() })} /></Row>
-        <Row label="Send-to folder name" hint="Shown on the verb, e.g. NAS"><CommitInput width={140} value={p.dropFolderLabel ?? ""} onCommit={(v) => setP({ dropFolderLabel: v.trim() })} /></Row>
-        <Row label="Taildrop device" hint="Drop verbs: the Tailscale device name to send files to"><CommitInput width={160} value={p.taildropDevice ?? ""} onCommit={(v) => setP({ taildropDevice: v.trim() })} /></Row>
         <Row label="ntfy server"><CommitInput width={240} value={p.ntfyServer ?? "https://ntfy.sh"} onCommit={(v) => setP({ ntfyServer: v.trim() || "https://ntfy.sh" })} /></Row>
         <div className="flex flex-col gap-2 rounded-lg p-3" style={{ background: "var(--lb-card)" }}>
           {secret("todoist_token", "Todoist API token")}
@@ -1999,7 +2063,7 @@ export function SettingsModal() {
   const widgetHits = q ? searchWidgets(q, "All", i18n).slice(0, 5) : [];
   const jumpTo = (hit: (typeof SETTING_INDEX)[number]) => {
     setTab(hit.tab);
-    setFocusSetting(t(hit.label));
+    setFocusSetting(tr(t, hit.label));
   };
   const current = TABS.find((x) => x.id === tab);
 
@@ -2090,7 +2154,7 @@ export function SettingsModal() {
                     style={{ background: "transparent", color: "var(--lb-text)" }}
                     onClick={() => jumpTo(hit)}
                   >
-                    <span className="w-full truncate text-[12.5px] font-semibold">{t(hit.label)}</span>
+                    <span className="w-full truncate text-[12.5px] font-semibold">{tr(t, hit.label)}</span>
                     <span className="w-full truncate text-[10.5px] lb-muted">{t(TABS.find((x) => x.id === hit.tab)?.label ?? "settings.title")}</span>
                   </button>
                 ))}
@@ -2159,6 +2223,8 @@ export function SettingsModal() {
               <div className="py-10 text-center lb-muted">{t("common.loading")}</div>
             ) : tab === "general" ? (
               <GeneralTab s={settings} />
+            ) : tab === "bar" ? (
+              <BarFeaturesTab s={settings} />
             ) : tab === "appearance" ? (
               <AppearanceTab s={settings} />
             ) : tab === "widgets" ? (

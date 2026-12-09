@@ -270,17 +270,7 @@ export interface DockLayout {
 
 export type Span = "1x1" | "2x1" | "3x1" | "auto";
 
-export type WidgetCategory =
-  | "Apps"
-  | "AI"
-  | "Media"
-  | "Productivity"
-  | "Revenue"
-  | "Social"
-  | "Developer"
-  | "Stack"
-  | "System"
-  | "Utilities";
+export type WidgetCategory = "Taskbar" | "Today" | "Monitor" | "Files" | "AI" | "Developer" | "Social" | "Business";
 
 export interface LayoutItem {
   instanceId: string;

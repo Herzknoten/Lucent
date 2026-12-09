@@ -161,7 +161,7 @@ export function WidgetPickerModal() {
             <button
               key={c}
               className="lb-focus shrink-0 whitespace-nowrap rounded-full border-none px-3 py-1 text-[12px]"
-              style={{ background: c === category ? "var(--lb-text)" : "var(--lb-card)", color: c === category ? "var(--lb-menu)" : undefined }}
+              style={{ background: c === category ? "var(--lb-accent)" : "var(--lb-card)", color: c === category ? "#fff" : undefined, fontWeight: c === category ? 600 : undefined }}
               onClick={() => setCategory(c)}
             >
               {categoryLabel(c, i18n)}
