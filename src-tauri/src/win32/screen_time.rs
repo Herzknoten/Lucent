@@ -84,14 +84,24 @@ pub fn start(app: AppHandle) {
             let mut last_flush = Instant::now();
             let mut last_prune = Instant::now() - Duration::from_secs(3600);
 
+            // Perf (2026-12-09): the foreground window's app is resolved once per window, not every second (an
+            // OpenProcess + path query each time), and the loop slows to 5 s while the user is away.
+            let mut last_app: Option<(isize, u32, String)> = None;
+            let mut away = false;
             loop {
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(Duration::from_secs(if away { 5 } else { 1 }));
 
                 let fg = unsafe { GetForegroundWindow() };
-                if !fg.is_invalid() && idle_ms() < IDLE_CUTOFF_MS {
+                away = idle_ms() >= IDLE_CUTOFF_MS;
+                if !fg.is_invalid() && !away {
                     let pid = window_pid(fg);
-                    if let Some(exe) = process_image_path(pid) {
-                        let label = app_label(&exe);
+                    let cached = last_app.as_ref().filter(|(h, p, _)| *h == fg.0 as isize && *p == pid).map(|(_, _, l)| l.clone());
+                    let label = cached.or_else(|| {
+                        let label = app_label(&process_image_path(pid)?);
+                        last_app = Some((fg.0 as isize, pid, label.clone()));
+                        Some(label)
+                    });
+                    if let Some(label) = label {
                         let lower = label.to_ascii_lowercase();
                         // Our own windows never count, whatever the executable is called (lucent.exe / Lucent.exe).
                         if lower != "lockapp" && pid != std::process::id() {

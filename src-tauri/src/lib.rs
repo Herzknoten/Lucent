@@ -267,6 +267,7 @@ pub fn run() {
             commands::winkey_ack,
             commands::check_for_update,
             commands::keyboard_label,
+            commands::set_keyboard_watch,
             commands::keyboard_layouts,
             commands::set_keyboard_layout,
             commands::get_providers,

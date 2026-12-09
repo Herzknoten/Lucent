@@ -68,6 +68,7 @@ export function startPrayerScheduler(toast: (spec: ToastSpec) => void, once: (ke
     }
   };
 
-  const timer = window.setInterval(tick, 1000);
+  // 5 s is ample against the 60 s alert window; once a second cost a wake-up per second all day (perf, 2026-12-09).
+  const timer = window.setInterval(tick, 5000);
   return () => window.clearInterval(timer);
 }

@@ -5,7 +5,7 @@
 import { useCallback, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { ipc } from "../lib/ipc";
-import { usePolled, usePreview } from "../lib/hooks";
+import { usePolled, usePreview, useSettings } from "../lib/hooks";
 import type { ClaudeSession, ClaudeSessionsData, WidgetProps } from "../types/lucent";
 
 const MAX_DOTS = 6;
@@ -43,12 +43,13 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
       ),
     [],
   );
-  const [live] = usePolled(load, open ? 5_000 : 15_000, !preview);
+  const configured = !!useSettings()?.providers?.claudeSessionsUrl?.trim();
+  const [live] = usePolled(load, open ? 5_000 : 20_000, !preview && configured);
   const data = preview ? SAMPLE : live;
   const all = data?.sessions ?? [];
   const active = all.filter((s) => s.state !== "idle");
   const waiting = active.filter((s) => s.state === "waiting").length;
-  const unconfigured = error?.includes("unconfigured");
+  const unconfigured = !preview && (!configured || error?.includes("unconfigured"));
   const title = unconfigured
     ? "Claude sessions: set the status URL in Settings, Integrations"
     : error && !data

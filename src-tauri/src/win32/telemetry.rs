@@ -703,7 +703,10 @@ pub fn start(app: AppHandle) {
                     vram_used_gb: vram_used.map(|b| b / GIB),
                     vram_total_gb: gpu.as_ref().map(|g| g.1 / GIB),
                 };
-                let _ = app.emit("telemetry:sample", &sample);
+                // Perf: history-only samples (every 10 s, no tile showing telemetry) are recorded, not broadcast.
+                if !DEMAND.lock().iter().all(|l| l == "history") {
+                    let _ = app.emit("telemetry:sample", &sample);
+                }
                 record_history(&sample);
                 if tick % 300 == 0 && tick > 0 {
                     crate::history::save(&app.state::<crate::AppState>().db);

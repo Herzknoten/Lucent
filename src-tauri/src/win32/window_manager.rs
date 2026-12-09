@@ -647,6 +647,7 @@ static HIT_REGIONS: Lazy<Mutex<HashMap<String, HitEntry>>> = Lazy::new(|| Mutex:
 static HIT_THREAD_STARTED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_hit_regions(window: WebviewWindow, rects: Vec<HitRect>, capture_all: bool, hold: bool, css_width: f64) {
+    HIT_GENERATION.fetch_add(1, Ordering::SeqCst);
     let label = window.label().to_string();
     let hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
     // A flyout / menu just opened: give it the whole window now, not on the next hit-test tick (up to 100 ms of
@@ -743,6 +744,10 @@ fn contains(r: &RECT, p: POINT) -> bool {
 const POLL_NEAR_PX: i32 = 240;
 const HIT_TEST_EVERY: Duration = Duration::from_millis(33);
 const HIT_TEST_IDLE_EVERY: Duration = Duration::from_millis(100);
+/// A full pass at least this often while the cursor rests far away (re-asserts the click-through style).
+const HIT_WATCHDOG_EVERY: Duration = Duration::from_millis(1000);
+/// Bumped by every `set_hit_regions`: the regions changed since the last pass.
+static HIT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// One hit-test pass. Returns whether the cursor is near an interactive rect (fast polling).
 fn hit_test_tick() -> bool {
@@ -892,9 +897,26 @@ pub fn start_hit_testing() {
     }
     std::thread::Builder::new()
         .name("lucent-hittest".into())
-        .spawn(|| loop {
-            let near = hit_test_tick();
-            std::thread::sleep(if near { HIT_TEST_EVERY } else { HIT_TEST_IDLE_EVERY });
+        .spawn(|| {
+            let mut last: Option<(POINT, u64)> = None;
+            let mut last_full = Instant::now();
+            let mut near = false;
+            loop {
+                // Perf (2026-12-09): a still cursor far from every rect, with no region changed and nothing held open,
+                // gives the same answer as the last pass: skip it (rect mapping, window shape, style re-asserts) and
+                // run a full pass once a second as the watchdog for a lost click-through style. Any move runs one.
+                let mut cursor = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut cursor) };
+                let now = (cursor, HIT_GENERATION.load(Ordering::SeqCst));
+                let held = HIT_REGIONS.lock().values().any(|e| e.hold || e.capture_all || e.held_at.is_some_and(|t| t.elapsed() < SHAPE_LINGER * 2));
+                let same = last.is_some_and(|(p, g)| p.x == now.0.x && p.y == now.0.y && g == now.1);
+                if near || held || !same || last_full.elapsed() >= HIT_WATCHDOG_EVERY {
+                    near = hit_test_tick();
+                    last_full = Instant::now();
+                }
+                last = Some(now);
+                std::thread::sleep(if near { HIT_TEST_EVERY } else { HIT_TEST_IDLE_EVERY });
+            }
         })
         .expect("spawn hit-test thread");
 }
@@ -1214,7 +1236,8 @@ fn wait_foreground_change(timeout: Duration) -> bool {
 
 /// Fallback poll when no foreground event arrives (exclusive-fullscreen transitions do not
 /// always raise one).
-const FULLSCREEN_POLL: Duration = Duration::from_millis(150);
+/// 300 ms (was 150): most transitions raise the foreground event at once; this is only the fallback (perf, 2026-12-09).
+const FULLSCREEN_POLL: Duration = Duration::from_millis(300);
 /// Taskbar enforcement / affinity / display-change checks keep their 500 ms cadence.
 const HOUSEKEEPING_EVERY: Duration = Duration::from_millis(500);
 /// Slide-out animation length before the dock is truly hidden.

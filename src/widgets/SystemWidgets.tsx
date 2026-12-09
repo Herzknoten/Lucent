@@ -835,6 +835,7 @@ export const TopRamWidget = (p: WidgetProps) => <TopAppsWidget {...p} kind="ram"
 
 /** Click: the installed keyboards, the foreground app's one checked; a pick switches to it. Never a one-click cycle: a
  *  stray click at the end of the bar switched the input language behind the user's back. */
+let keyboardWatchers = 0;
 /** The input language label, pushed by the backend the moment it changes (no telemetry sampler behind it). */
 function useKeyboardLabel(preview: boolean): string {
   const [label, setLabel] = useState(preview ? "ENG" : "–");
@@ -846,9 +847,11 @@ function useKeyboardLabel(preview: boolean): string {
       .then((l) => alive && setLabel(l))
       .catch(() => undefined);
     const off = subscribe("keyboard:layout", (l) => setLabel(l));
+    if (keyboardWatchers++ === 0) void ipc.setKeyboardWatch(true).catch(() => undefined);
     return () => {
       alive = false;
       off();
+      if (--keyboardWatchers === 0) void ipc.setKeyboardWatch(false).catch(() => undefined);
     };
   }, [preview]);
   return label;

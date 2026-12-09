@@ -181,6 +181,7 @@ export const ipc = {
   setRadio: (kind: "wifi" | "bluetooth", on: boolean) => invoke<void>("set_radio", { kind, on }),
   setHotspot: (on: boolean) => invoke<void>("set_hotspot", { on }),
   /** The Keyboard tile's label now ("ENG", "中"); later changes arrive as `keyboard:layout`. */
+  setKeyboardWatch: (on: boolean) => invoke<void>("set_keyboard_watch", { on }),
   keyboardLabel: () => invoke<string>("keyboard_label"),
   keyboardLayouts: () => invoke<KeyboardLayoutEntry[]>("keyboard_layouts"),
   /** Only a keyboard from `keyboardLayouts`; the backend refuses any other. */

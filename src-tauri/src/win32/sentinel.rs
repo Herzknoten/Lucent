@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW,
     MSG, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WNDCLASSW,
-    WM_CLOSE, WM_TIMER, SetTimer, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP, LWA_ALPHA,
+    WM_CLOSE, WM_TIMER, SetTimer, KillTimer, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP, LWA_ALPHA,
     SetLayeredWindowAttributes, ShowWindow, SW_SHOWNOACTIVATE, DestroyWindow, PostThreadMessageW, WM_QUIT, WM_DEVICECHANGE,
     DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST, PostMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_APP,
 };
@@ -81,6 +81,27 @@ static CALLBACK: OnceCell<Callback> = OnceCell::new();
 static KEYBOARD_LABEL: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
 const KEYBOARD_TIMER: usize = 0x4B42;
 const KEYBOARD_EVERY_MS: u32 = 250;
+/// Start (wParam 1) or stop (0) the keyboard watcher on this thread: only while a Keyboard tile shows.
+const WM_APP_KEYBOARD_WATCH: u32 = WM_APP + 0x34;
+static KEYBOARD_WATCHERS: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
+/// A window shows a Keyboard tile (`on`) or stopped showing one: the 250 ms watcher runs only while one does.
+pub fn set_keyboard_watch(label: &str, on: bool) {
+    let any = {
+        let mut w = KEYBOARD_WATCHERS.lock();
+        w.retain(|l| l != label);
+        if on {
+            w.push(label.to_string());
+        }
+        !w.is_empty()
+    };
+    let hwnd = HWND_SENTINEL.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut core::ffi::c_void)), WM_APP_KEYBOARD_WATCH, WPARAM(any as usize), LPARAM(0));
+        }
+    }
+}
 
 /// The last label the watcher saw ("ENG", "中"); empty before its first tick.
 pub fn keyboard_label() -> String {
@@ -191,6 +212,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             };
             if changed {
                 dispatch(SentinelEvent::KeyboardChanged);
+            }
+            LRESULT(0)
+        }
+        WM_APP_KEYBOARD_WATCH => {
+            if wparam.0 != 0 {
+                // Fresh at once: the label may have changed while nobody watched.
+                *KEYBOARD_LABEL.lock() = String::new();
+                unsafe {
+                    SetTimer(Some(hwnd), KEYBOARD_TIMER, KEYBOARD_EVERY_MS, None);
+                    let _ = PostMessageW(Some(hwnd), WM_TIMER, WPARAM(KEYBOARD_TIMER), LPARAM(0));
+                }
+            } else {
+                let _ = unsafe { KillTimer(Some(hwnd), KEYBOARD_TIMER) };
             }
             LRESULT(0)
         }
@@ -332,7 +366,9 @@ pub fn start(callback: Callback) {
             if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_REPORT_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'B')) {
                 eprintln!("[lucent] could not register Ctrl+Alt+Shift+B: {err}");
             }
-            SetTimer(Some(hwnd), KEYBOARD_TIMER, KEYBOARD_EVERY_MS, None);
+            if !KEYBOARD_WATCHERS.lock().is_empty() {
+                SetTimer(Some(hwnd), KEYBOARD_TIMER, KEYBOARD_EVERY_MS, None);
+            }
             if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_PRESENT_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'P')) {
                 eprintln!("[lucent] could not register Ctrl+Alt+Shift+P: {err}");
             }

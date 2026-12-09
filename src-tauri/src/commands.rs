@@ -788,6 +788,11 @@ pub async fn check_for_update(app: AppHandle) -> Result<Option<String>, String> 
 }
 
 #[tauri::command]
+pub fn set_keyboard_watch(window: WebviewWindow, on: bool) {
+    crate::win32::sentinel::set_keyboard_watch(window.label(), on);
+}
+
+#[tauri::command]
 pub fn keyboard_label() -> String {
     crate::win32::sentinel::keyboard_label()
 }

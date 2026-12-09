@@ -23,8 +23,8 @@ function readStoredTimers(nowMs: number) {
 
 export function NowWidget({ span }: WidgetProps) {
   const preview = usePreview();
-  // Perf: a 1 s tick only while a countdown is on screen; otherwise every 15 s (minute texts, a timer started in
-  // another tile shows within 15 s).
+  // Perf: a 1 s tick only while the capsule shows a countdown; otherwise every 15 s (minute texts; a timer started
+  // in another tile shows within 15 s).
   const [fast, setFast] = useState(false);
   const nowMs = useNow(fast ? 1000 : 15_000);
   const calendar = useProvider<CalendarData>("calendar");
@@ -49,7 +49,8 @@ export function NowWidget({ span }: WidgetProps) {
     [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs],
   );
   const top = items[0];
-  useEffect(() => setFast(timers.length > 0), [timers.length]);
+  // The 1 s tick only while the capsule itself counts down (a timer outranked by a meeting needs none).
+  useEffect(() => setFast(top.kind === "timer"), [top.kind]);
 
   useEffect(() => {
     if (open && adding) requestAnimationFrame(() => inputRef.current?.focus());

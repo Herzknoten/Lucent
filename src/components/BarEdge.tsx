@@ -36,18 +36,24 @@ function timeOf(ms: number): string {
 
 export function BarEdge({ position }: { position: DockPosition }) {
   const settings = useSettings();
+  const timelineOn = settings?.barTimeline !== false;
+  const glowWanted = settings?.edgeGlow !== false;
+  // Perf: with both extras off nothing below runs (no clock, no provider reads).
+  if (position !== "bottom" && position !== "top") return null;
+  if (!timelineOn && !glowWanted) return null;
+  return <BarEdgeLayers position={position} timelineOn={timelineOn} glowWanted={glowWanted} />;
+}
+
+function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom" | "top"; timelineOn: boolean; glowWanted: boolean }) {
   const presenting = usePresenting();
   const nowMs = useNow(30_000);
   const calendar = useProvider<CalendarData>("calendar");
   const prs = useProvider<GithubPrsData>("github_prs");
-  const timelineOn = settings?.barTimeline !== false;
-  const glowOn = settings?.edgeGlow !== false && !presenting;
-  if (position !== "bottom" && position !== "top") return null;
-  if (!timelineOn && !glowOn) return null;
+  const glowOn = glowWanted && !presenting;
 
   const events = calendar.isSample ? [] : calendar.data?.events ?? [];
   let focusing = false;
-  try {
+  if (glowOn) try {
     focusing = readTimers(window.localStorage, nowMs).some((t) => t.label.startsWith("Focus") && (t.endsAt ?? 0) > nowMs);
   } catch {
     /* storage unavailable */
