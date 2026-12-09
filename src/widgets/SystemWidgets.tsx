@@ -30,7 +30,7 @@ import { BluetoothView, WifiView } from "../components/SystemMenu";
 import { BarReadout, RangePicker, useBarZone, PANEL_WIDTH, PanelGraph, PanelHeader, PanelLinks, PanelMirrorGraph, PanelRow, PanelSection, Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { formatBytesPerSecond, formatGb, formatPercent } from "../lib/format";
-import { errorMessage, ipc } from "../lib/ipc";
+import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { GRAPH_RANGES, patchSettings, useGraphRange, useMetricSeries, usePolled, usePreview, useSettings, useTelemetry } from "../lib/hooks";
 import type { BatteryDetails, KeyboardLayoutEntry, NetworkDetails, WifiNetwork, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
 
@@ -835,15 +835,33 @@ export const TopRamWidget = (p: WidgetProps) => <TopAppsWidget {...p} kind="ram"
 
 /** Click: the installed keyboards, the foreground app's one checked; a pick switches to it. Never a one-click cycle: a
  *  stray click at the end of the bar switched the input language behind the user's back. */
+/** The input language label, pushed by the backend the moment it changes (no telemetry sampler behind it). */
+function useKeyboardLabel(preview: boolean): string {
+  const [label, setLabel] = useState(preview ? "ENG" : "–");
+  useEffect(() => {
+    if (preview) return;
+    let alive = true;
+    void ipc
+      .keyboardLabel()
+      .then((l) => alive && setLabel(l))
+      .catch(() => undefined);
+    const off = subscribe("keyboard:layout", (l) => setLabel(l));
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [preview]);
+  return label;
+}
+
 export function KeyboardLayoutWidget({ span }: WidgetProps) {
-  const history = useTelemetry();
   const preview = usePreview();
   const { t } = useI18n();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [layouts, setLayouts] = useState<KeyboardLayoutEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const layout = history[history.length - 1]?.keyboardLayout ?? "–";
+  const layout = useKeyboardLabel(preview);
   useEffect(() => {
     if (!open) return;
     setError(null);

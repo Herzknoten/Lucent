@@ -2247,7 +2247,7 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-edge-glow { position: absolute; inset-inline: 0; height: 10px; --glow: var(--lb-accent); }
 .lb-edge[data-edge="top"] .lb-edge-glow { top: 0; background: linear-gradient(to bottom, color-mix(in srgb, var(--glow) 55%, transparent), transparent); }
 .lb-edge[data-edge="bottom"] .lb-edge-glow { bottom: 0; background: linear-gradient(to top, color-mix(in srgb, var(--glow) 55%, transparent), transparent); }
-.lb-edge-glow[data-glow="meeting"] { --glow: var(--lb-amber); animation: lb-glow-breathe 2.4s ease-in-out infinite alternate; }
+.lb-edge-glow[data-glow="meeting"] { --glow: var(--lb-amber); animation: lb-glow-breathe 2.4s steps(4, jump-none) infinite alternate; }
 .lb-edge-glow[data-glow="ci"] { --glow: var(--lb-red); }
 .lb-edge-glow[data-glow="focus"] { --glow: var(--lb-accent); opacity: 0.6; }
 @keyframes lb-glow-breathe { from { opacity: 0.35; } to { opacity: 1; } }
@@ -2265,7 +2265,8 @@ html[data-eco="true"] .lb-stack-pulse {
 /* Claude sessions dots (ClaudeSessionsWidget). */
 .lb-session-dot { display: inline-block; width: 8px; height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--lb-text) 45%, transparent); }
 .lb-session-dot[data-state="waiting"] { background: var(--lb-amber); box-shadow: 0 0 0 2px color-mix(in srgb, var(--lb-amber) 28%, transparent); }
-.lb-session-dot[data-state="working"] { animation: lb-session-pulse 1.6s ease-in-out infinite alternate; }
+/* Perf: 3 frames a cycle, not 60: an endless smooth animation repaints the always-on-top window every frame. */
+.lb-session-dot[data-state="working"] { animation: lb-session-pulse 1.8s steps(3, jump-none) infinite alternate; }
 .lb-session-dot[data-state="done"] { background: var(--lb-green); }
 .lb-session-dot[data-state="idle"], .lb-session-dot[data-state="none"] { background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--lb-text) 35%, transparent); }
 .lb-session-dot[data-state="off"] { background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--lb-text) 18%, transparent); }

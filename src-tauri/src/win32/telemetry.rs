@@ -410,9 +410,61 @@ fn installed_layouts() -> Vec<HKL> {
     }
 }
 
-/// ISO 639-2 code of the foreground window's input language, uppercased ("ENG", "FRA").
+/// What the Keyboard tile shows for the foreground window's input language: Windows' own short marks for the CJK
+/// languages, following the IME's mode (中 / 英 for Chinese, あ / A for Japanese, 한 / A for Korean: Richard,
+/// 2026-12-09, « instead of ZHO show 中 »), else the ISO 639-2 code ("ENG", "FRA").
 pub fn keyboard_layout() -> String {
-    iso_code(foreground_layout())
+    let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
+    let hkl = foreground_layout();
+    let langid = (hkl.0 as usize & 0xFFFF) as u16;
+    let native = if cjk(langid) && !fg.is_invalid() { ime_native_mode(fg) } else { None };
+    layout_label(langid, native).unwrap_or_else(|| iso_code(hkl))
+}
+
+/// Primary language of a LANGID: Chinese, Japanese, Korean.
+fn cjk(langid: u16) -> bool {
+    matches!(langid & 0x3FF, 0x04 | 0x11 | 0x12)
+}
+
+/// The CJK marks; `native`: the IME types the language's own script (Some(false): it is in its English / Latin mode,
+/// None: unknown, shown as native). Other languages: None, the ISO code is used.
+pub fn layout_label(langid: u16, native: Option<bool>) -> Option<String> {
+    let on = native.unwrap_or(true);
+    let mark = match langid & 0x3FF {
+        0x04 => if on { "中" } else { "英" },
+        0x11 => if on { "あ" } else { "A" },
+        0x12 => if on { "한" } else { "A" },
+        _ => return None,
+    };
+    Some(mark.to_string())
+}
+
+/// The IME's mode in the window with keyboard focus, asked the way Windows' own indicator does (the IME window's
+/// WM_IME_CONTROL): closed or not in native mode = typing Latin. 30 ms at most, never waits on a hung app.
+fn ime_native_mode(fg: HWND) -> Option<bool> {
+    use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG};
+    const WM_IME_CONTROL: u32 = 0x0283;
+    const IMC_GETCONVERSIONMODE: usize = 0x0001;
+    const IMC_GETOPENSTATUS: usize = 0x0005;
+    const IME_CMODE_NATIVE: usize = 0x0001;
+    unsafe {
+        let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let focus = if GetGUIThreadInfo(input_thread(fg), &mut gui).is_ok() && !gui.hwndFocus.is_invalid() { gui.hwndFocus } else { fg };
+        let ime = ImmGetDefaultIMEWnd(focus);
+        if ime.is_invalid() {
+            return None;
+        }
+        let ask = |what: usize| -> Option<usize> {
+            let mut out = 0usize;
+            let ok = SendMessageTimeoutW(ime, WM_IME_CONTROL, WPARAM(what), LPARAM(0), SMTO_ABORTIFHUNG, 30, Some(&mut out));
+            (ok.0 != 0).then_some(out)
+        };
+        if ask(IMC_GETOPENSTATUS)? == 0 {
+            return Some(false);
+        }
+        Some(ask(IMC_GETCONVERSIONMODE)? & IME_CMODE_NATIVE != 0)
+    }
 }
 
 /// Installed keyboards in Windows' order. shortcut: a row names the language only, so two layouts of one language look
@@ -643,7 +695,7 @@ pub fn start(app: AppHandle) {
                     charging,
                     disk_free_gb: disk_cache.0,
                     disk_total_gb: disk_cache.1,
-                    keyboard_layout: keyboard_layout(),
+                    keyboard_layout: sentinel::keyboard_label(),
                     radios: radios.clone(),
                     network_type: connection.0,
                     network_adapter: connection.1.clone(),
@@ -995,6 +1047,16 @@ mod monitor_tests {
         assert!((hottest_zone(&[inst("A", 3181.5)], &[]).unwrap() - 45.0).abs() < 1e-9);
         // 0 K and absurd readings are no reading.
         assert_eq!(hottest_zone(&[inst("A", 0.0)], &[inst("A", 0.0), inst("B", 5000.0)]), None);
+    }
+
+    #[test]
+    fn cjk_languages_show_windows_marks_and_follow_the_ime_mode() {
+        assert_eq!(layout_label(0x0804, Some(true)).as_deref(), Some("中")); // zh-CN, Pinyin in Chinese mode
+        assert_eq!(layout_label(0x0804, Some(false)).as_deref(), Some("英")); // Pinyin in English mode
+        assert_eq!(layout_label(0x0404, None).as_deref(), Some("中")); // zh-TW, mode unknown
+        assert_eq!(layout_label(0x0411, Some(true)).as_deref(), Some("あ"));
+        assert_eq!(layout_label(0x0412, Some(false)).as_deref(), Some("A"));
+        assert_eq!(layout_label(0x0409, Some(true)), None, "English keeps its ISO code");
     }
 
     #[test]

@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW,
     MSG, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WNDCLASSW,
-    WM_CLOSE, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP, LWA_ALPHA,
+    WM_CLOSE, WM_TIMER, SetTimer, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP, LWA_ALPHA,
     SetLayeredWindowAttributes, ShowWindow, SW_SHOWNOACTIVATE, DestroyWindow, PostThreadMessageW, WM_QUIT, WM_DEVICECHANGE,
     DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST, PostMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_APP,
 };
@@ -66,6 +66,8 @@ pub enum SentinelEvent {
     BugReportHotkey,
     /// Ctrl+Alt+Shift+P: presenting mode on / off.
     PresentingHotkey,
+    /// The foreground input language or IME mode changed (`keyboard_label`).
+    KeyboardChanged,
     /// HSHELL_FLASH: this window wants attention (a chat message, a finished task); its app button
     /// highlights until the window is activated.
     Flash(isize),
@@ -74,6 +76,17 @@ pub enum SentinelEvent {
 type Callback = Box<dyn Fn(SentinelEvent) + Send + Sync>;
 
 static CALLBACK: OnceCell<Callback> = OnceCell::new();
+/// The Keyboard tile's label, re-read 4 times a second on this thread (two cheap calls; the CJK IME mode one more
+/// message): a switch shows within 250 ms, and the tile no longer keeps the 1 Hz telemetry sampler awake.
+static KEYBOARD_LABEL: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+const KEYBOARD_TIMER: usize = 0x4B42;
+const KEYBOARD_EVERY_MS: u32 = 250;
+
+/// The last label the watcher saw ("ENG", "中"); empty before its first tick.
+pub fn keyboard_label() -> String {
+    let now = KEYBOARD_LABEL.lock().clone();
+    if now.is_empty() { super::telemetry::keyboard_layout() } else { now }
+}
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 static SHELLHOOK_MSG: AtomicU32 = AtomicU32::new(0);
 /// winuser.h: HSHELL_REDRAW | HSHELL_HIGHBIT.
@@ -163,6 +176,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_APP_APPBARS => {
             super::appbar::sync();
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == KEYBOARD_TIMER => {
+            let label = super::telemetry::keyboard_layout();
+            let changed = {
+                let mut last = KEYBOARD_LABEL.lock();
+                if *last != label {
+                    *last = label;
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                dispatch(SentinelEvent::KeyboardChanged);
+            }
             LRESULT(0)
         }
         WM_APP_SEARCH_HOTKEY => {
@@ -303,6 +332,7 @@ pub fn start(callback: Callback) {
             if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_REPORT_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'B')) {
                 eprintln!("[lucent] could not register Ctrl+Alt+Shift+B: {err}");
             }
+            SetTimer(Some(hwnd), KEYBOARD_TIMER, KEYBOARD_EVERY_MS, None);
             if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_PRESENT_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'P')) {
                 eprintln!("[lucent] could not register Ctrl+Alt+Shift+P: {err}");
             }

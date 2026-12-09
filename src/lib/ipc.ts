@@ -180,6 +180,8 @@ export const ipc = {
   getScreenTime: (day?: string) => invoke<ScreenTimeDay>("get_screen_time", { day: day ?? null }),
   setRadio: (kind: "wifi" | "bluetooth", on: boolean) => invoke<void>("set_radio", { kind, on }),
   setHotspot: (on: boolean) => invoke<void>("set_hotspot", { on }),
+  /** The Keyboard tile's label now ("ENG", "中"); later changes arrive as `keyboard:layout`. */
+  keyboardLabel: () => invoke<string>("keyboard_label"),
   keyboardLayouts: () => invoke<KeyboardLayoutEntry[]>("keyboard_layouts"),
   /** Only a keyboard from `keyboardLayouts`; the backend refuses any other. */
   setKeyboardLayout: (hkl: number) => invoke<void>("set_keyboard_layout", { hkl }),
@@ -293,6 +295,8 @@ export interface AppEvents {
   "apps:flash": number;
   /** Presenting mode on / off (Ctrl+Alt+Shift+P, the bar menu). */
   "presenting:changed": boolean;
+  /** The foreground input language / IME mode changed: the new label. */
+  "keyboard:layout": string;
   /** A volume arrived or was removed (USB widget re-lists). */
   "usb:changed": null;
   /** Win+1 … Win+9 (1-9) and Win+0 (10): open or focus the dock's Nth app. */

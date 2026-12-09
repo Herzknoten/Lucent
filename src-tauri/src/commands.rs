@@ -788,6 +788,11 @@ pub async fn check_for_update(app: AppHandle) -> Result<Option<String>, String> 
 }
 
 #[tauri::command]
+pub fn keyboard_label() -> String {
+    crate::win32::sentinel::keyboard_label()
+}
+
+#[tauri::command]
 pub fn keyboard_layouts() -> Vec<telemetry::KeyboardLayoutEntry> {
     telemetry::keyboard_layouts()
 }

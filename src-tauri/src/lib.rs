@@ -266,6 +266,7 @@ pub fn run() {
             commands::set_win_key_search,
             commands::winkey_ack,
             commands::check_for_update,
+            commands::keyboard_label,
             commands::keyboard_layouts,
             commands::set_keyboard_layout,
             commands::get_providers,
@@ -424,6 +425,9 @@ pub fn run() {
                     diagnostics::action("hotkey", "search hotkey");
                     let h = sentinel_handle.clone();
                     std::thread::spawn(move || window_manager::summon_search(&h));
+                }
+                SentinelEvent::KeyboardChanged => {
+                    let _ = window_manager::emit_to_docks(&sentinel_handle, "keyboard:layout", crate::win32::sentinel::keyboard_label());
                 }
                 SentinelEvent::DevicesChanged => {
                     let _ = window_manager::emit_to_docks(&sentinel_handle, "usb:changed", ());

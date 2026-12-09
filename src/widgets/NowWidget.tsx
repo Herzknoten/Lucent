@@ -3,7 +3,7 @@
 // to quick add.
 
 import { CalendarClock, Check, Music, Plus, Sparkles, Timer, Video } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
@@ -23,7 +23,10 @@ function readStoredTimers(nowMs: number) {
 
 export function NowWidget({ span }: WidgetProps) {
   const preview = usePreview();
-  const nowMs = useNow(1000);
+  // Perf: a 1 s tick only while a countdown is on screen; otherwise every 15 s (minute texts, a timer started in
+  // another tile shows within 15 s).
+  const [fast, setFast] = useState(false);
+  const nowMs = useNow(fast ? 1000 : 15_000);
   const calendar = useProvider<CalendarData>("calendar");
   const todoist = useProvider<TodoistData>("todoist");
   const media = useMedia();
@@ -39,8 +42,14 @@ export function NowWidget({ span }: WidgetProps) {
 
   const tasks = (todoist.data?.tasks ?? []).filter((t) => !done.has(t.id));
   const taskTotal = Math.max(0, (todoist.data?.total ?? 0) - done.size);
-  const items = rankNow({ events: calendar.data?.events ?? null, tasks, taskTotal, media, timers: readStoredTimers(nowMs) }, nowMs);
+  const timers = useMemo(() => readStoredTimers(nowMs), [nowMs]);
+  const items = useMemo(
+    () => rankNow({ events: calendar.data?.events ?? null, tasks, taskTotal, media, timers }, nowMs),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs],
+  );
   const top = items[0];
+  useEffect(() => setFast(timers.length > 0), [timers.length]);
 
   useEffect(() => {
     if (open && adding) requestAnimationFrame(() => inputRef.current?.focus());
