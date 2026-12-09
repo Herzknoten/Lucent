@@ -1569,6 +1569,16 @@ fn move_dock_to(app: &AppHandle, monitor_name: String) {
     relayout_and_broadcast(app);
 }
 
+/// One monitor as the display watcher compares it: name, position, size, scale (x1000).
+type DisplayKey = (String, i32, i32, u32, u32, u64);
+
+/// Every monitor's geometry, in a stable order: any difference between two readings means the docks must be re-placed.
+fn display_keys(monitors: impl Iterator<Item = (String, i32, i32, u32, u32, f64)>) -> Vec<DisplayKey> {
+    let mut keys: Vec<DisplayKey> = monitors.map(|(n, x, y, w, h, s)| (n, x, y, w, h, (s * 1000.0).round() as u64)).collect();
+    keys.sort();
+    keys
+}
+
 /// The main dock's page reported once (`overlay_ready`): the taskbar mode is applied from then on.
 static DOCK_REPORTED: AtomicBool = AtomicBool::new(false);
 
@@ -1612,7 +1622,9 @@ pub fn start_fullscreen_watch(app: AppHandle) {
         .name("lucent-fullscreen".into())
         .spawn(move || {
             let mut hidden = false;
-            let mut last_monitor: Option<(i32, i32, u32, u32, u64)> = None;
+            let mut last_displays: Option<Vec<DisplayKey>> = None;
+            let mut settle_at: Option<Instant> = None;
+            let mut settle_step = 0usize;
             let mut cached_hwnd: isize = 0;
             let mut last_housekeeping = Instant::now() - HOUSEKEEPING_EVERY;
             let mut last_broadcast = Instant::now();
@@ -1627,7 +1639,6 @@ pub fn start_fullscreen_watch(app: AppHandle) {
             let mut extra_hidden: HashMap<String, bool> = HashMap::new();
             let mut extra_auto: HashMap<String, AutoHide> = HashMap::new();
             let mut stale: HashMap<String, StaleHold> = HashMap::new();
-            let mut last_monitor_count = 0usize;
             let mut dwm = super::compositor::RestartWatch::default();
             loop {
                 let auto_on = app.state::<AppState>().settings.read().auto_hide_dock;
@@ -1650,25 +1661,35 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                     }
                     taskbar::enforce_hidden();
                     graphics::dxgi_capture::verify_affinity();
-                    // A screen plugged in or out: add / drop its extra dock.
-                    let count = app.available_monitors().map(|m| m.len()).unwrap_or(0);
-                    if last_monitor_count != 0 && count != last_monitor_count {
-                        relayout_and_broadcast(&app);
-                    }
-                    last_monitor_count = count;
-                    // Display configuration changes (resolution / DPI / monitor unplugged).
-                    if let Ok(Some(monitor)) = dock.current_monitor() {
-                        let key = (
-                            monitor.position().x,
-                            monitor.position().y,
-                            monitor.size().width,
-                            monitor.size().height,
-                            (monitor.scale_factor() * 1000.0) as u64,
-                        );
-                        if last_monitor.is_some_and(|prev| prev != key) {
-                            relayout_and_broadcast(&app);
+                    // Any display change: a screen plugged in or out, a resolution / DPI change, or monitors rearranged in
+                    // Settings. Every monitor is compared, not only the main dock's: rearranging a second screen moves
+                    // only that screen, and its extra dock then sat at the old coordinates, off the bottom edge.
+                    if let Ok(monitors) = app.available_monitors() {
+                        let now = display_keys(monitors.iter().map(|m| {
+                            (m.name().cloned().unwrap_or_default(), m.position().x, m.position().y, m.size().width, m.size().height, m.scale_factor())
+                        }));
+                        if !now.is_empty() {
+                            if last_displays.as_ref().is_some_and(|prev| *prev != now) {
+                                crate::win32::exit_log(&format!("displays changed: {} monitor(s), relayout", now.len()));
+                                relayout_and_broadcast(&app);
+                                // Windows moves top-level windows itself once the new arrangement settles, which can land
+                                // after this relayout: place the docks again when it has (a no-op if they are in place).
+                                settle_at = Some(Instant::now());
+                                settle_step = 0;
+                            }
+                            last_displays = Some(now);
                         }
-                        last_monitor = Some(key);
+                    }
+                }
+                if let Some(at) = settle_at {
+                    const SETTLE: [Duration; 2] = [Duration::from_millis(1200), Duration::from_millis(4000)];
+                    if at.elapsed() >= SETTLE[settle_step] {
+                        relayout_and_broadcast(&app);
+                        settle_step += 1;
+                        if settle_step == SETTLE.len() {
+                            settle_at = None;
+                            settle_step = 0;
+                        }
                     }
                 }
                 if last_broadcast.elapsed() >= Duration::from_secs(5) {
@@ -2050,6 +2071,18 @@ mod tests {
         s.position = "left".into();
         assert!(!s.full_bar(), "side docks stay columns");
         assert_eq!(s.edge_offset(), 24.0);
+    }
+
+    #[test]
+    fn rearranging_a_second_monitor_is_a_display_change() {
+        let laptop = ("DISPLAY1".to_string(), 0, 0, 2560u32, 1600u32, 1.5);
+        let right = ("DISPLAY2".to_string(), 2560, 0, 1920u32, 1080u32, 1.0);
+        let before = display_keys([laptop.clone(), right.clone()].into_iter());
+        // Settings > Display: the second screen dragged to sit lower, beside the laptop. The laptop itself is unchanged.
+        let moved = ("DISPLAY2".to_string(), 2560, 520, 1920u32, 1080u32, 1.0);
+        assert_ne!(before, display_keys([laptop.clone(), moved].into_iter()));
+        // The same screens listed in another order are no change.
+        assert_eq!(before, display_keys([right, laptop].into_iter()));
     }
 
     #[test]

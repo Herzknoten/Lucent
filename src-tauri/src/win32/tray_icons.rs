@@ -705,6 +705,9 @@ pub enum TrayHost {
     /// Electron `Tray` (O+Connect and other Electron apps): `WM_APP + 1`, wParam = icon id, lParam = mouse message; the
     /// click fires on the button down.
     Electron,
+    /// PowerToys Awake's own Shell_NotifyIcon window (Awake/Core/TrayHelper.cs): `WM_USER`, wParam = icon id 1000,
+    /// lParam = mouse message; either button down opens its menu.
+    Awake,
 }
 
 /// The host a hidden, untitled top-level window stands for, from its class name.
@@ -718,6 +721,8 @@ pub fn tray_host(class: &str) -> Option<TrayHost> {
         Some(TrayHost::Qt)
     } else if class == "Electron_NotifyIconHostWindow" || class == "Chrome_StatusTrayWindow" {
         Some(TrayHost::Electron)
+    } else if class == "Awake.MessageWindow" {
+        Some(TrayHost::Awake)
     } else {
         None
     }
@@ -735,6 +740,8 @@ pub fn tray_click_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, i
         // shortcut: 3 = the first Tray an Electron app creates (ids start at 2 + 1); an app that rebuilt its icon has a
         // later id, the click is then ignored and open_target falls through to relaunching the exe.
         TrayHost::Electron => vec![(WM_APP + 1, 3, down)],
+        // Awake has no window: a left click opens the same menu, as in the Windows tray.
+        TrayHost::Awake => vec![(WM_USER, 1000, down)],
     }
 }
 
@@ -752,6 +759,7 @@ pub fn tray_menu_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, is
         // click, for the icon whose id is in wParam. Ids are 2 + a counter, so an app that made more than one icon, or
         // rebuilt it, is not at 3: post to ids 1..=8, the host ignores ids it does not have.
         TrayHost::Electron => (1..=8).map(|id| (WM_APP + 1, id, down)).collect(),
+        TrayHost::Awake => vec![(WM_USER, 1000, down)],
     }
 }
 
@@ -760,7 +768,7 @@ pub fn tray_menu_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, is
 fn host_rank(host: TrayHost) -> u8 {
     match host {
         TrayHost::WinForms => 0,
-        TrayHost::Wpf | TrayHost::Qt | TrayHost::Electron => 1,
+        TrayHost::Wpf | TrayHost::Qt | TrayHost::Electron | TrayHost::Awake => 1,
     }
 }
 
@@ -1056,6 +1064,10 @@ mod tests {
         // numbered its icon differently (Vivaldi) still opens its menu.
         let menu = tray_menu_messages(TrayHost::Electron, 0, 0);
         assert_eq!(menu.len(), 8);
+        // PowerToys Awake (hidden classes logged on 2.1.5-15: .NET-BroadcastEventWindow, Awake.MessageWindow, IME).
+        assert_eq!(tray_host("Awake.MessageWindow"), Some(TrayHost::Awake));
+        assert_eq!(tray_host(".NET-BroadcastEventWindow.3b3f729.0"), None);
+        assert_eq!(tray_menu_messages(TrayHost::Awake, 0, 0), [(0x400, 1000, 0x204)]);
         assert!(menu.iter().all(|&(m, _, l)| m == WM_APP + 1 && l == WM_RBUTTONDOWN as isize));
         assert_eq!(menu.iter().map(|&(_, w, _)| w).collect::<Vec<_>>(), (1..=8).collect::<Vec<usize>>());
     }
