@@ -1216,14 +1216,13 @@ pub async fn open_recent(path: String) -> Result<(), String> {
     blocking(move || crate::win32::recent::open(&path)).await
 }
 
-/// From the weather location in Settings.
+/// From the weather's place (the PC's location when that is on, else the city in Settings).
 #[tauri::command]
-pub fn sun_times(state: State<'_, AppState>) -> crate::providers::sun::SunTimes {
-    let (lat, lon) = {
-        let s = state.settings.read();
-        (s.providers.weather_latitude, s.providers.weather_longitude)
-    };
-    crate::providers::sun::sun_times(lat, lon, chrono::Local::now().date_naive())
+pub async fn sun_times(state: State<'_, AppState>) -> Result<crate::providers::sun::SunTimes, String> {
+    let providers = state.settings.read().providers.clone();
+    let place = crate::providers::api_poller::weather_place(&providers).await;
+    let (lat, lon) = (place.latitude, place.longitude);
+    Ok(crate::providers::sun::sun_times(lat, lon, chrono::Local::now().date_naive()))
 }
 
 // ---------------------------------------------------------------------------------------------

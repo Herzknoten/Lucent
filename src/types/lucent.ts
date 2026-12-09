@@ -87,6 +87,7 @@ export interface ProviderSettings {
   weatherLongitude: number;
   weatherCity: string;
   weatherFahrenheit: boolean;
+  weatherAutoLocation: boolean;
   revenueGoal: number;
   deepseekBudget: number;
   grokBudget: number;
@@ -424,6 +425,10 @@ export interface WeatherHour {
 
 export interface WeatherData {
   city: string;
+  /** The city is where the PC is (Windows Location), not the one chosen in Settings. */
+  located?: boolean;
+  /** Why the PC's location was not used: "location-off" (Windows denies it) or an error. */
+  locationNote?: string | null;
   unit: "F" | "C";
   current: number | null;
   code: number | null;

@@ -11,6 +11,7 @@ import {
   CloudSun,
   MapPin,
   Moon,
+  Navigation,
   Search,
   Sun,
   X,
@@ -21,7 +22,7 @@ import { Popover, ProviderState, WidgetCard } from "../components/ui";
 import { useI18n, type TranslationKey } from "../i18n";
 import { formatHour, formatWeekdayShort } from "../lib/format";
 import { errorMessage, ipc } from "../lib/ipc";
-import { patchSettings, usePreview, useProvider } from "../lib/hooks";
+import { patchSettings, usePreview, useProvider, useSettings } from "../lib/hooks";
 import type { GeoPlace, WeatherData, WidgetProps } from "../types/lucent";
 
 export function weatherIcon(code: number | null, isDay = true): LucideIcon {
@@ -85,7 +86,8 @@ export function CitySearch({ onDone }: { onDone: () => void }) {
   }, [query, lang]);
 
   const pick = (p: GeoPlace) => {
-    void patchSettings((s) => ({ ...s, providers: { ...s.providers, weatherCity: p.name, weatherLatitude: p.latitude, weatherLongitude: p.longitude } }));
+    // Choosing a city means « this city », not « where I am ».
+    void patchSettings((s) => ({ ...s, providers: { ...s.providers, weatherCity: p.name, weatherLatitude: p.latitude, weatherLongitude: p.longitude, weatherAutoLocation: false } }));
     onDone();
   };
 
@@ -163,6 +165,9 @@ export function WeatherWidget({ span }: WidgetProps) {
   const [open, setOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  const settings = useSettings();
+  const autoLocation = settings?.providers.weatherAutoLocation ?? true;
+  const setAutoLocation = (on: boolean) => void patchSettings((s) => ({ ...s, providers: { ...s.providers, weatherAutoLocation: on } }));
 
   if (!view.data) {
     return <ProviderState span={span} providerId="weather" glyph={<CloudSun size={20} />} name={t("weather.name")} status={view.status} error={view.error} tab="widgets" />;
@@ -202,7 +207,10 @@ export function WeatherWidget({ span }: WidgetProps) {
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={340} testId="weather-popover">
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center gap-2">
-            <div className="min-w-0 flex-1 truncate text-[14px] font-bold">{d.city}</div>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[14px] font-bold" title={d.located ? "Where this PC is (Windows Location)" : undefined}>
+              {d.located && <Navigation size={12} strokeWidth={2.6} className="shrink-0" style={{ color: "var(--lb-accent)" }} />}
+              <span className="truncate">{d.city}</span>
+            </div>
             <button className="lb-focus shrink-0 rounded-full border-none px-2.5 py-1 text-[11.5px] font-semibold" style={{ background: "var(--lb-card)", color: "var(--lb-accent)" }} onClick={() => setSearching((s) => !s)}>
               {searching ? t("common.done") : t("weather.change")}
             </button>
@@ -210,6 +218,22 @@ export function WeatherWidget({ span }: WidgetProps) {
               <X size={15} strokeWidth={2.4} />
             </button>
           </div>
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-[12px]" data-testid="weather-auto-location">
+            <span className="lb-muted">Use my current location</span>
+            <input type="checkbox" checked={autoLocation} disabled={preview} onChange={() => setAutoLocation(!autoLocation)} style={{ accentColor: "var(--lb-accent)" }} />
+          </label>
+          {autoLocation && d.locationNote && (
+            <div className="text-[11.5px] lb-muted" data-testid="weather-location-note">
+              {d.locationNote === "location-off"
+                ? `Windows Location is off for desktop apps, so this shows ${d.city}. Turn it on in Settings > Privacy & security > Location.`
+                : `Could not read this PC's location (${d.locationNote}), so this shows ${d.city}.`}
+              {d.locationNote === "location-off" && (
+                <button className="lb-focus ms-1 border-none bg-transparent p-0 text-[11.5px] font-semibold" style={{ color: "var(--lb-accent)" }} onClick={() => void ipc.openTarget("ms-settings:privacy-location")}>
+                  Open
+                </button>
+              )}
+            </div>
+          )}
           {searching ? <CitySearch onDone={() => setSearching(false)} /> : <Forecast d={d} />}
         </div>
       </Popover>

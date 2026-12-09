@@ -94,6 +94,8 @@ pub struct ProviderConfig {
     pub weather_longitude: f64,
     pub weather_city: String,
     pub weather_fahrenheit: bool,
+    /// Follow the PC's location (Windows Location API) instead of `weather_city`, which stays the fallback.
+    pub weather_auto_location: bool,
     pub revenue_goal: f64,
     pub deepseek_budget: f64,
     pub grok_budget: f64,
@@ -124,6 +126,7 @@ impl Default for ProviderConfig {
             weather_longitude: -74.0060,
             weather_city: "New York".into(),
             weather_fahrenheit: true,
+            weather_auto_location: true,
             revenue_goal: 15000.0,
             deepseek_budget: 50.0,
             grok_budget: 50.0,

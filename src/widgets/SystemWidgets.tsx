@@ -289,13 +289,13 @@ export function BatteryPanel({
   history,
   open,
   onBack,
-  barDetail,
+  barOptions,
 }: {
   history: TelemetrySample[];
   open: boolean;
   onBack?: () => void;
   /** The status button's "show % and curve on the bar" option, when the panel is opened from it. */
-  barDetail?: { on: boolean; toggle: () => void };
+  barOptions?: { label: string; on: boolean; toggle: () => void }[];
 }) {
   const [details, setDetails] = useState<BatteryDetails | null>(null);
   const [top, setTop] = useState<TopProcesses | null>(null);
@@ -353,12 +353,14 @@ export function BatteryPanel({
           ))}
         </PanelSection>
       )}
-      {barDetail && (
+      {barOptions && (
         <PanelSection>
-          <label className="flex h-[22px] cursor-pointer items-center justify-between gap-3 text-[12px]" data-testid="battery-bar-detail">
-            <span className="lb-muted">Show % and curve on the bar</span>
-            <input type="checkbox" checked={barDetail.on} onChange={barDetail.toggle} style={{ accentColor: "var(--lb-accent)" }} />
-          </label>
+          {barOptions.map((o) => (
+            <label key={o.label} className="flex h-[22px] cursor-pointer items-center justify-between gap-3 text-[12px]" data-testid="battery-bar-option">
+              <span className="lb-muted">{o.label}</span>
+              <input type="checkbox" checked={o.on} onChange={o.toggle} style={{ accentColor: "var(--lb-accent)" }} />
+            </label>
+          ))}
         </PanelSection>
       )}
       <PanelLinks

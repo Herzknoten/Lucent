@@ -16,7 +16,17 @@ import { BatteryPanel, NetworkPanel, batteryColor, batteryState, useRadios } fro
 import { formatBytesPerSecond } from "../lib/format";
 import { setAudio, useAudio, volumeLevel, VolumeGlyph, VolumeSlider } from "./VolumeWidget";
 
-const BATTERY_DETAIL_KEY = "lucent.status.batteryDetail";
+// Two separate bar options. 2.1.5-15 had one toggle for both: whoever turned it on keeps both on.
+const LEGACY_DETAIL_KEY = "lucent.status.batteryDetail";
+const BATTERY_PERCENT_KEY = "lucent.status.batteryPercent";
+const BATTERY_CURVE_KEY = "lucent.status.batteryCurve";
+function legacyDetail(): boolean {
+  try {
+    return window.localStorage.getItem(LEGACY_DETAIL_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
 
 function batteryGlyph(percent: number | null, charging: boolean): LucideIcon {
   if (charging) return BatteryCharging;
@@ -70,15 +80,17 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const history = useTelemetry();
   // Optional: battery % and a small charge curve on the bar itself (off by default, as on Windows).
   const batteryCurve = history.map((h) => h.batteryPercent).filter((v): v is number => v !== null).slice(-60);
-  const [batteryDetail, setBatteryDetail] = useLocalState<boolean>(BATTERY_DETAIL_KEY, false);
+  const [showPercent, setShowPercent] = useLocalState<boolean>(BATTERY_PERCENT_KEY, legacyDetail());
+  const [showCurve, setShowCurve] = useLocalState<boolean>(BATTERY_CURVE_KEY, legacyDetail());
   useEffect(() => {
     // Other monitors' bars follow a change made on this one.
     const onStorage = (e: StorageEvent) => {
-      if (e.key === BATTERY_DETAIL_KEY) setBatteryDetail(e.newValue === "true");
+      if (e.key === BATTERY_PERCENT_KEY) setShowPercent(e.newValue === "true");
+      if (e.key === BATTERY_CURVE_KEY) setShowCurve(e.newValue === "true");
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [setBatteryDetail]);
+  }, [setShowPercent, setShowCurve]);
   const [awake, setAwake] = useState<KeepAwakeState | null>(null);
   const [brightness, setBrightness] = useState<BrightnessDisplay | null>(null);
 
@@ -134,7 +146,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
         <div data-testid="status-group" className="flex h-full items-center gap-2 px-0.5">
           <NetIcon size={15} strokeWidth={2.1} />
           {audio.available && <VolumeGlyph level={level} size={15} />}
-          {percent !== null && batteryDetail && (
+          {percent !== null && showCurve && (
             <span className="lb-keep-size flex items-center" style={{ order: 1 }} data-testid="status-battery-detail">
               <Sparkline
                 values={batteryCurve}
@@ -150,7 +162,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
           {percent !== null && (
             <span className="flex items-center gap-0.5">
               <BatIcon size={16} strokeWidth={2} style={{ color: charging || (percent ?? 100) <= 15 ? batteryColor(last ?? undefined) : undefined }} />
-              <span className={`${batteryDetail ? "" : "lb-caption "}text-[11px] font-semibold tabular-nums`}>{percent}%</span>
+              <span className={`${showPercent ? "" : "lb-caption "}text-[11px] font-semibold tabular-nums`}>{percent}%</span>
             </span>
           )}
         </div>
@@ -165,7 +177,10 @@ export function StatusGroupWidget({ span }: WidgetProps) {
             history={history}
             open={open && page === "battery"}
             onBack={() => setPage("main")}
-            barDetail={{ on: batteryDetail, toggle: () => setBatteryDetail((v) => !v) }}
+            barOptions={[
+              { label: "Show percentage on the bar", on: showPercent, toggle: () => setShowPercent((v) => !v) },
+              { label: "Show charge curve on the bar", on: showCurve, toggle: () => setShowCurve((v) => !v) },
+            ]}
           />
         ) : page === "bluetooth" ? (
           <BluetoothView radioOn={state("bluetooth")} openPage={openPage} radio={radio("bluetooth")} onBack={() => setPage("main")} />

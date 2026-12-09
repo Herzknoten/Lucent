@@ -870,7 +870,12 @@ function WidgetsTab({ s }: { s: Settings }) {
           <CitySearch onDone={() => setWeatherSearch(false)} />
         ) : (
           <>
-            <Row label={p.weatherCity || "–"} hint={`${p.weatherLatitude.toFixed(2)}, ${p.weatherLongitude.toFixed(2)}`}>
+            <Toggle
+              label="Use my current location"
+              checked={p.weatherAutoLocation ?? true}
+              onChange={(v) => update((x) => ({ ...x, providers: { ...x.providers, weatherAutoLocation: v } }))}
+            />
+            <Row label={p.weatherCity || "–"} hint={`${(p.weatherAutoLocation ?? true) ? "When the location is unavailable · " : ""}${p.weatherLatitude.toFixed(2)}, ${p.weatherLongitude.toFixed(2)}`}>
               <span />
             </Row>
             <Row label={t("settings.units")}>

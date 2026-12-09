@@ -1124,12 +1124,85 @@ async fn fetch_stack_feeds(ctx: &Ctx) -> R<Outcome> {
 // Weather (Open-Meteo, no key) & calendar
 // ---------------------------------------------------------------------------------------------
 
+/// Where the weather is for: the PC's own position when « Use my current location » is on and Windows allows it,
+/// else the city chosen in Settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeatherPlace {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub city: String,
+    /// True when the place came from the PC's location.
+    pub located: bool,
+    /// Why the location was not used (shown under the city): "location-off" or an error.
+    pub note: Option<String>,
+}
+
+/// The last located place: a position, its name, and when it was read.
+static LOCATED: Lazy<Mutex<Option<(std::time::Instant, f64, f64, String)>>> = Lazy::new(|| Mutex::new(None));
+/// A position read this recently is reused (the weather polls more often than people travel).
+const LOCATE_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// Great-circle distance, km.
+pub fn distance_km(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (la1, la2) = (a.0.to_radians(), b.0.to_radians());
+    let (dla, dlo) = ((b.0 - a.0).to_radians(), (b.1 - a.1).to_radians());
+    let h = (dla / 2.0).sin().powi(2) + la1.cos() * la2.cos() * (dlo / 2.0).sin().powi(2);
+    6371.0 * 2.0 * h.sqrt().asin()
+}
+
+/// The place name in a BigDataCloud reverse-geocode answer: the city, else the locality.
+pub fn reverse_name(v: &Value) -> Option<String> {
+    ["city", "locality"].iter().filter_map(|k| v[*k].as_str()).map(str::trim).find(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// A name for a position. Sent rounded to 2 decimals (about 1 km): enough for a town name.
+async fn place_name(lat: f64, lon: f64) -> Option<String> {
+    let v = send_json(CLIENT.get("https://api.bigdatacloud.net/data/reverse-geocode-client").query(&[
+        ("latitude", format!("{lat:.2}")),
+        ("longitude", format!("{lon:.2}")),
+        ("localityLanguage", "en".to_string()),
+    ]))
+    .await
+    .ok()?;
+    reverse_name(&v)
+}
+
+pub async fn weather_place(p: &crate::storage::settings::ProviderConfig) -> WeatherPlace {
+    let chosen = |note: Option<String>| WeatherPlace { latitude: p.weather_latitude, longitude: p.weather_longitude, city: p.weather_city.clone(), located: false, note };
+    if !p.weather_auto_location {
+        return chosen(None);
+    }
+    if let Some((at, lat, lon, city)) = LOCATED.lock().clone() {
+        if at.elapsed() < LOCATE_EVERY {
+            return WeatherPlace { latitude: lat, longitude: lon, city, located: true, note: None };
+        }
+    }
+    #[cfg(windows)]
+    let found = tokio::task::spawn_blocking(crate::win32::geolocation::locate).await.map_err(|e| e.to_string()).and_then(|r| r);
+    #[cfg(not(windows))]
+    let found: Result<(f64, f64), String> = Err("location-off".into());
+    match found {
+        Ok((lat, lon)) => {
+            // Only a real move asks for a new name.
+            let previous = LOCATED.lock().clone();
+            let city = match previous {
+                Some((_, plat, plon, name)) if distance_km((plat, plon), (lat, lon)) < 2.0 => name,
+                _ => place_name(lat, lon).await.unwrap_or_else(|| "Current location".into()),
+            };
+            *LOCATED.lock() = Some((std::time::Instant::now(), lat, lon, city.clone()));
+            WeatherPlace { latitude: lat, longitude: lon, city, located: true, note: None }
+        }
+        Err(e) => chosen(Some(e)),
+    }
+}
+
 async fn fetch_weather(ctx: &Ctx) -> R<Outcome> {
     let p = &ctx.settings.providers;
+    let place = weather_place(p).await;
     let unit = if p.weather_fahrenheit { "fahrenheit" } else { "celsius" };
     let v = send_json(CLIENT.get("https://api.open-meteo.com/v1/forecast").query(&[
-        ("latitude", p.weather_latitude.to_string()),
-        ("longitude", p.weather_longitude.to_string()),
+        ("latitude", place.latitude.to_string()),
+        ("longitude", place.longitude.to_string()),
         ("hourly", "temperature_2m,weather_code,precipitation_probability".to_string()),
         ("current", "temperature_2m,weather_code,is_day".to_string()),
         ("daily", "weather_code,temperature_2m_max,temperature_2m_min".to_string()),
@@ -1169,7 +1242,9 @@ async fn fetch_weather(ctx: &Ctx) -> R<Outcome> {
         })
         .collect();
     Ok(Outcome::Data(json!({
-        "city": p.weather_city,
+        "city": place.city,
+        "located": place.located,
+        "locationNote": place.note,
         "unit": if p.weather_fahrenheit { "F" } else { "C" },
         "current": path(&v, "current.temperature_2m").and_then(num),
         "code": path(&v, "current.weather_code").and_then(num),
@@ -1551,6 +1626,17 @@ mod claude_usage_tests {
         assert_eq!(tiers[0]["percent"], 46.8);
         assert_eq!(tiers[0]["resetsAt"], "2026-12-12T00:00:00Z");
         assert_eq!(tiers[0]["windowSeconds"], 604800.0);
+    }
+
+    #[test]
+    fn a_located_place_is_named_by_city_then_locality() {
+        assert_eq!(reverse_name(&json!({"city": "Philadelphia", "locality": "Center City"})).as_deref(), Some("Philadelphia"));
+        assert_eq!(reverse_name(&json!({"city": "", "locality": "Haverford"})).as_deref(), Some("Haverford"));
+        assert_eq!(reverse_name(&json!({"city": " ", "locality": ""})), None);
+        // Philadelphia to New York is about 130 km; two reads a street apart are not a move.
+        let km = distance_km((39.9526, -75.1652), (40.7128, -74.0060));
+        assert!((125.0..135.0).contains(&km), "{km}");
+        assert!(distance_km((39.9526, -75.1652), (39.9530, -75.1660)) < 2.0);
     }
 
     #[test]
