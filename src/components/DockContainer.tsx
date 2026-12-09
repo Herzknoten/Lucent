@@ -131,6 +131,11 @@ const SEARCH_PALETTE: LayoutItem = { instanceId: "search-palette", widgetId: "se
  * on the right. Zones are CSS `order` inside the one strip, so drag-reorder and the magnifier work as before. */
 const LEFT_ZONE = new Set(["apps", "search", "desktops"]);
 const RIGHT_ZONE = new Set(["hidden-tray", "keep-awake", "status", "quick-toggles", "network", "battery", "volume", "brightness", "mic", "keyboard", "usb", "alerts", "clock"]);
+/** App icon size on the full-width bar, by bar height, from Windows itself: the 40 px Windows 10 taskbar and the 48 px
+ *  Windows 11 taskbar both draw 24 px app icons; the 30 px « small buttons » taskbar drew 16 px. Half the bar height
+ *  (the old rule) gave 20 px at 40 px, a step smaller than Windows (Richard, 2026-12-09). */
+const FULL_BAR_ICON: Record<string, number> = { xs: 20, compact: 24, medium: 24, large: 28 };
+
 function zoneOrder(widgetId: string): number {
   return LEFT_ZONE.has(widgetId) ? 0 : RIGHT_ZONE.has(widgetId) ? 4 : 2;
 }
@@ -702,11 +707,10 @@ export function DockContainer() {
     ["--lb-card-radius" as string]: full ? "6px" : `${concentric(dockRadius, size.padding)}px`,
     // Side dock: 25 % thicker than the preset (square tiles and icons grow with it; Large = 72.5 px, inside
     // the backend's 80 px VERTICAL_THICKNESS column).
-    // Full-width bar: one Windows 11 rhythm on both sides. App icons at half the bar height in buttons
-    // 20 px wider (24 in 44 at the 48 px preset), the same 4 px gap between every item, 8 px from the
-    // screen edges. The floating dock keeps its own, larger metrics.
+    // Full-width bar: Windows' own icon sizes (FULL_BAR_ICON) in buttons 20 px wider, the same 4 px gap between
+    // every item, 8 px from the screen edges. The floating dock keeps its own, larger metrics.
     ...(full && !vertical && {
-      ["--lb-icon" as string]: `${Math.round(size.height / 2)}px`,
+      ["--lb-icon" as string]: `${FULL_BAR_ICON[size.id] ?? Math.round(size.height / 2)}px`,
       ["--lb-app-slot" as string]: "calc(var(--lb-icon) + 20px)",
       ["--lb-gap" as string]: "4px",
       ["--lb-padding-x" as string]: "8px",

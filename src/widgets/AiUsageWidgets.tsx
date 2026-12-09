@@ -258,8 +258,8 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
   const zone = useBarZone();
-  // Full-bar middle zone: a 20 px mark, level with the 16-20 px glyphs of its neighbours.
-  const glyph = <BrandGlyph id={providerId} size={zone === 2 ? 20 : span === "1x1" ? 26 : 24} />;
+  // Full-bar middle zone: an 18 px mark, the size of every middle glyph (CPU, weather, music).
+  const glyph = <BrandGlyph id={providerId} size={zone === 2 ? 18 : span === "1x1" ? 26 : 24} />;
   const data = view.data;
 
   useEffect(() => {

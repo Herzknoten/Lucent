@@ -2098,6 +2098,14 @@ html[data-eco="true"] .lb-stack-pulse {
   width: 16px;
   height: 16px;
 }
+/* Optical size: Lucide's battery body fills about 2/3 of its box while the Wi-Fi fan fills most of it, so at the same
+   16 px the battery read smaller (Richard, 2026-12-09). At 18 px its body is about as wide as the Wi-Fi fan (13-14 px),
+   as Segoe Fluent's battery glyph spans its whole 16 px em; the stroke is thinned to keep the same line weight. */
+.lb-pill[data-full] [data-zone="4"] .lb-card svg.lb-glyph-battery {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.78;
+}
 .lb-pill[data-full] [data-zone="4"] .lb-caption,
 .lb-pill[data-full] [data-zone="4"] .lb-spark {
   display: none;

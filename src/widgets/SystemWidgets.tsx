@@ -677,7 +677,7 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
         <WidgetCard span={span} cardRef={cardRef} onClick={toggle} className={toggle ? "cursor-pointer" : ""} title={label} hug>
           <div className="flex h-full items-center gap-2">
             <BarReadout
-              icon={<Icon size={16} style={{ color }} />}
+              icon={<Icon size={18} style={{ color }} />}
               // A fixed minimum width so 9% -> 10% does not shift the bar.
               value={<span className="inline-block min-w-[3.6ch]">{last ? spec.format(last, t) : "–"}</span>}
               label={label}

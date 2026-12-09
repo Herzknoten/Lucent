@@ -406,7 +406,7 @@ export function MediaController({ span }: WidgetProps) {
     return (
       <WidgetCard span={span} hug title={`${t("media.notPlaying")} · ${t("media.hint")}`}>
         <span className="lb-keep-size flex h-full items-center justify-center" data-testid="media-bar-idle">
-          <Music size={16} className="lb-muted" />
+          <Music size={18} className="lb-muted" />
         </span>
       </WidgetCard>
     );
