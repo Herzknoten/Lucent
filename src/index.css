@@ -2187,3 +2187,33 @@ html[data-eco="true"] .lb-stack-pulse {
     transform: none;
   }
 }
+
+/* Full bar, app buttons as Windows 11 draws them (Richard, 2026-12-09: the running dot sat on the screen edge and the
+   amber attention fill ran edge to edge with corners that did not fit). The hover / attention plate is the icon plus
+   8 px each side, never closer than 2 px to the bar's edges: 40 px in the 48 px bar (4 px inset, as Windows), 36 px in
+   the 40 px one. The icon rides 1.5 px high in it so the 3 px indicator has its own row, 2 px above the plate's foot. */
+.lb-pill[data-full] .lb-icon-btn[data-app-id] {
+  height: min(calc(var(--lb-icon) + 16px), calc(var(--lb-height) - 4px));
+  align-self: center;
+  padding-bottom: 3px;
+  border-radius: 5px;
+}
+/* Attention: the plate takes a soft amber tint (no ring) and the indicator turns amber and long, like Windows' orange
+   taskbar flash, pulsing a few times then holding. */
+.lb-pill[data-full] .lb-icon-btn[data-attention] {
+  background: color-mix(in srgb, var(--lb-amber) 18%, transparent);
+  box-shadow: none;
+  animation: lb-attention-plate 1.2s ease-in-out 4 alternate;
+}
+.lb-pill[data-full] .lb-icon-btn[data-attention] .lb-app-pip {
+  width: 16px !important;
+  opacity: 1 !important;
+  background: var(--lb-amber) !important;
+}
+@keyframes lb-attention-plate {
+  from { background: color-mix(in srgb, var(--lb-amber) 8%, transparent); }
+  to { background: color-mix(in srgb, var(--lb-amber) 24%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lb-pill[data-full] .lb-icon-btn[data-attention] { animation: none; }
+}
