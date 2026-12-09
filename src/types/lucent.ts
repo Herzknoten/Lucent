@@ -649,6 +649,20 @@ export interface ClipItem {
 }
 
 /** « Micro » widget (`mic_state`). */
+/** Meeting mode: who holds the microphone and camera (backend win32/calls.rs). */
+export interface CallState {
+  active: boolean;
+  /** "Teams", "Zoom", "Browser" (Meet and the like), … */
+  app: string | null;
+  /** When the call app took the microphone (Unix ms). */
+  sinceMs: number | null;
+  camera: boolean;
+  /** Granola holds the microphone. */
+  recording: boolean;
+  /** Windows' own microphone mute. */
+  muted: boolean;
+}
+
 export interface MicState {
   available: boolean;
   name: string;

@@ -308,6 +308,7 @@ pub fn run() {
             commands::clear_ram,
             commands::mic_state,
             commands::mic_set_mute,
+            commands::call_state,
             commands::top_processes,
             commands::recent_files,
             commands::open_recent,
@@ -477,6 +478,7 @@ pub fn run() {
                 let _ = index_handle.emit("apps-index-updated", hits.len());
             });
             win32::screen_time::start(handle.clone());
+            win32::calls::start(handle.clone());
             history::load(&handle.state::<AppState>().db);
             win32::telemetry::start(handle.clone());
             // History is recorded whether or not a tile shows telemetry (at the slow, history-only rate).

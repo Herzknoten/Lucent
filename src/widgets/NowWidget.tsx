@@ -2,9 +2,10 @@
 // (ranking in lib/nowSlot.ts). Click: everything waiting, with Todoist tick-off and quick add. Middle-click: straight
 // to quick add.
 
-import { CalendarClock, Check, Music, Plus, Sparkles, Timer, Video } from "lucide-react";
+import { CalendarClock, Check, Mic, MicOff, Music, Phone, Plus, Sparkles, Timer, Video } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
+import { toggleCallMute, useCallState } from "../lib/calls";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
 import { clockText, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
@@ -30,6 +31,7 @@ export function NowWidget({ span }: WidgetProps) {
   const calendar = useProvider<CalendarData>("calendar");
   const todoist = useProvider<TodoistData>("todoist");
   const media = useMedia();
+  const call = useCallState();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [open, setOpen] = useState(false);
@@ -44,9 +46,9 @@ export function NowWidget({ span }: WidgetProps) {
   const taskTotal = Math.max(0, (todoist.data?.total ?? 0) - done.size);
   const timers = useMemo(() => readStoredTimers(nowMs), [nowMs]);
   const items = useMemo(
-    () => rankNow({ events: calendar.data?.events ?? null, tasks, taskTotal, media, timers }, nowMs),
+    () => rankNow({ events: calendar.data?.events ?? null, tasks, taskTotal, media, timers, call }, nowMs),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs],
+    [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs, call],
   );
   const top = items[0];
   // The 1 s tick only while the capsule itself counts down (a timer outranked by a meeting needs none).
@@ -133,7 +135,7 @@ export function NowWidget({ span }: WidgetProps) {
       <Popover anchor={cardRef} open={open} onClose={() => (setOpen(false), setAdding(false))} width={340} testId="now-flyout">
         <div className="flex flex-col gap-1">
           {items
-            .filter((it) => it.kind === "meeting" || it.kind === "later" || it.kind === "timer")
+            .filter((it) => it.kind === "call" || it.kind === "meeting" || it.kind === "later" || it.kind === "timer")
             .map((it) => (
               <PanelRow key={it.key} item={it} nowMs={nowMs} />
             ))}
@@ -225,6 +227,8 @@ function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof
     </>
   );
   switch (item.kind) {
+    case "call":
+      return line(<MuteButton muted={!!item.call?.muted} />, <CallText item={item} />, <CallMarks item={item} />);
     case "meeting": {
       const e = item.event!;
       const live = (item.startsInMin ?? 0) <= 0;
@@ -287,7 +291,73 @@ function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof
   }
 }
 
+function MuteButton({ muted }: { muted: boolean }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      className="lb-now-mute lb-keep-size lb-focus flex h-5 w-5 items-center justify-center rounded-full border-none p-0"
+      data-muted={muted ? "" : undefined}
+      aria-label={muted ? "Unmute the microphone" : "Mute the microphone"}
+      title={muted ? "Microphone muted (Windows). Click to unmute." : "Click to mute the microphone (Windows)"}
+      disabled={busy}
+      onClick={(e) => {
+        e.stopPropagation();
+        setBusy(true);
+        toggleCallMute()
+          .catch(() => undefined)
+          .finally(() => setBusy(false));
+      }}
+    >
+      {muted ? <MicOff size={14} /> : <Mic size={14} />}
+    </button>
+  );
+}
+
+function CallText({ item }: { item: NowItem }) {
+  const name = item.event?.title ?? item.call?.app ?? "Call";
+  return (
+    <>
+      {name}
+      <span className="lb-muted font-normal"> · {(item.callMin ?? 0) < 1 ? "just joined" : minutesText(item.callMin ?? 0)}</span>
+      {item.overMin !== undefined && item.overMin >= 1 && (
+        <span className="font-semibold" style={{ color: "var(--lb-amber)" }}>
+          {" "}
+          · over by {minutesText(item.overMin)}
+        </span>
+      )}
+    </>
+  );
+}
+
+function CallMarks({ item }: { item: NowItem }) {
+  return (
+    <>
+      {item.call?.camera && <Video size={14} className="shrink-0 lb-muted" aria-label="Camera on" />}
+      {item.call?.recording && <span className="lb-now-rec shrink-0" title="Granola is recording" aria-label="Recording" />}
+    </>
+  );
+}
+
 function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
+  if (item.kind === "call") {
+    return (
+      <div className="lb-row flex items-center gap-2.5 rounded-lg px-2 py-1.5">
+        <Phone size={16} className="shrink-0 lb-muted" />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[12.5px] font-semibold">
+            <CallText item={item} />
+          </div>
+          <div className="truncate text-[11px] lb-muted">
+            {item.call?.app ?? "Call"}
+            {item.call?.camera ? " · camera on" : ""}
+            {item.call?.recording ? " · Granola recording" : ""}
+            {item.call?.muted ? " · muted" : ""}
+          </div>
+        </div>
+        <MuteButton muted={!!item.call?.muted} />
+      </div>
+    );
+  }
   if (item.kind === "timer") {
     const t = item.timer!;
     const left = t.endsAt !== null ? t.endsAt - nowMs : null;
@@ -337,6 +407,8 @@ function timeOf(iso: string): string {
 
 function tooltip(item: NowItem, nowMs: number): string {
   switch (item.kind) {
+    case "call":
+      return `On a call${item.call?.app ? ` (${item.call.app})` : ""} for ${minutesText(item.callMin ?? 0)}${item.call?.muted ? ", muted" : ""}${item.call?.recording ? ", Granola recording" : ""}`;
     case "meeting":
       return `${item.event!.title}, ${(item.startsInMin ?? 0) <= 0 ? "under way" : `starts in ${minutesText(item.startsInMin ?? 0)}`}`;
     case "timer":

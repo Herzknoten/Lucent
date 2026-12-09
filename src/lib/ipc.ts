@@ -12,6 +12,7 @@ import type {
   ClipItem,
   KeyboardLayoutEntry,
   MicState,
+  CallState,
   RecentItem,
   BrowserProfile,
   SunTimes,
@@ -170,6 +171,7 @@ export const ipc = {
   clearRam: () => invoke<number>("clear_ram"),
   micState: () => invoke<MicState>("mic_state"),
   micSetMute: (muted: boolean) => invoke<MicState>("mic_set_mute", { muted }),
+  callState: () => invoke<CallState>("call_state"),
   topProcesses: () => invoke<TopProcesses>("top_processes"),
   recentFiles: () => invoke<RecentItem[]>("recent_files"),
   /** Only paths from `recentFiles`; programs and scripts are revealed, never run. */
@@ -299,6 +301,7 @@ export interface AppEvents {
   "presenting:changed": boolean;
   /** The foreground input language / IME mode changed: the new label. */
   "keyboard:layout": string;
+  "call:state": CallState;
   /** A taskbar window appeared, closed, minimized / restored or was retitled (shell hook). */
   "apps:windows": null;
   /** A volume arrived or was removed (USB widget re-lists). */

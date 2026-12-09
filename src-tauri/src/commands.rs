@@ -1262,6 +1262,12 @@ pub async fn mic_set_mute(muted: bool) -> Result<crate::win32::microphone::MicSt
     blocking(move || crate::win32::microphone::set_mute(muted)).await
 }
 
+/// Meeting mode: who holds the microphone and camera (the watcher's last read, else a fresh one).
+#[tauri::command]
+pub async fn call_state() -> Result<crate::win32::calls::CallState, String> {
+    blocking(|| Ok(crate::win32::calls::current())).await
+}
+
 #[tauri::command]
 pub async fn top_processes() -> Result<telemetry::TopProcesses, String> {
     blocking(|| Ok(telemetry::top_processes(5))).await

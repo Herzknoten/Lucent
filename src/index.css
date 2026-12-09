@@ -2224,6 +2224,12 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-card.lb-now:has(.lb-now-body[data-urgent]) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lb-amber) 60%, transparent); }
 .lb-now-join { background: var(--lb-accent); color: #fff; }
 .lb-now-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--lb-amber); }
+/* Meeting mode: the mute button (red when muted) and Granola's recording dot (a slow two-step blink, cheap). */
+.lb-now-mute { background: var(--lb-track); color: var(--lb-text); cursor: pointer; }
+.lb-now-mute[data-muted] { background: color-mix(in srgb, var(--lb-red) 22%, transparent); color: var(--lb-red); }
+.lb-now-rec { width: 7px; height: 7px; border-radius: 999px; background: var(--lb-red); animation: lb-now-rec 2s steps(2, jump-none) infinite; }
+@keyframes lb-now-rec { from { opacity: 1; } to { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .lb-now-rec { animation: none; } }
 .lb-now-check { transition: background-color 160ms ease, transform 160ms ease; cursor: pointer; }
 .lb-now-check:hover { transform: scale(1.12); }
 .lb-now-check[data-ticking] { transform: scale(1.18); }

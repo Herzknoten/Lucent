@@ -2,9 +2,9 @@
 // matters right now, swapping as the day moves (Live Activities in the bar, calm technology: it stays quiet until
 // something needs him). Pure ranking here; NowWidget.tsx draws it.
 
-import type { CalendarEvent, MediaState, TodoistTask } from "../types/lucent";
+import type { CalendarEvent, CallState, MediaState, TodoistTask } from "../types/lucent";
 
-export type NowKind = "meeting" | "timer" | "task" | "media" | "later" | "clear";
+export type NowKind = "call" | "meeting" | "timer" | "task" | "media" | "later" | "clear";
 
 export interface NowTimer {
   /** "Focus 2", "Break", "Timer", "Stopwatch". */
@@ -28,6 +28,10 @@ export interface NowItem {
   timer?: NowTimer;
   task?: TodoistTask;
   taskCount?: number;
+  /** Call: the live state, minutes on the call, and minutes past the scheduled end of its calendar event. */
+  call?: CallState;
+  callMin?: number;
+  overMin?: number;
 }
 
 export interface NowInputs {
@@ -36,6 +40,8 @@ export interface NowInputs {
   taskTotal: number;
   media: MediaState | null;
   timers: NowTimer[];
+  /** Meeting mode (microphone held by a call app); null outside the app or before the first read. */
+  call?: CallState | null;
 }
 
 const MIN = 60_000;
@@ -52,7 +58,31 @@ export function rankNow(input: NowInputs, nowMs: number): NowItem[] {
     .filter((x) => Number.isFinite(x.start) && Number.isFinite(x.end) && x.end > nowMs)
     .sort((a, b) => a.start - b.start);
 
+  // Meeting mode: a call app holds the microphone. It outranks everything, and the calendar event it belongs to
+  // (the latest one that started by now and overlaps the call) is folded into it rather than shown twice.
+  const call = input.call;
+  let callEvent: string | null = null;
+  if (call?.active) {
+    const since = call.sinceMs && call.sinceMs > 0 ? call.sinceMs : nowMs;
+    const ev = (input.events ?? [])
+      .filter((e) => !e.allDay)
+      .map((e) => ({ e, start: Date.parse(e.start), end: Date.parse(e.end) }))
+      .filter((x) => x.start <= nowMs + 5 * MIN && x.end >= since - 5 * MIN)
+      .sort((a, b) => b.start - a.start)[0];
+    callEvent = ev ? `${ev.e.uid}:${ev.start}` : null;
+    items.push({
+      kind: "call",
+      score: 110,
+      key: "call",
+      call,
+      event: ev?.e,
+      callMin: Math.max(0, (nowMs - since) / MIN),
+      overMin: ev && nowMs > ev.end ? (nowMs - ev.end) / MIN : undefined,
+    });
+  }
+
   for (const x of timed) {
+    if (callEvent === `${x.e.uid}:${x.start}`) continue;
     const startsIn = (x.start - nowMs) / MIN;
     const endsIn = (x.end - nowMs) / MIN;
     const base = { event: x.e, startsInMin: startsIn, endsInMin: endsIn, key: `event:${x.e.uid}:${x.start}` };
