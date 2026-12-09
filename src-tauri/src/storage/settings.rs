@@ -271,6 +271,12 @@ pub struct Settings {
     pub full_width: bool,
     /// « Contour » (every theme): the bar border, its inner lip, the tile rings and the glass rim. Off = no line at all.
     pub bar_outline: bool,
+    /// Full bar: the day as a hairline along its inner edge, calendar events as segments, a tick for now
+    /// (Richard, 2026-12-09: on by default, switchable from the bar's menu).
+    pub bar_timeline: bool,
+    /// Full bar: one quiet coloured glow along the inner edge for the most urgent signal (meeting soon, a failed check,
+    /// a focus session).
+    pub edge_glow: bool,
     /// Clock format: "auto" (the language decides) | "12h" | "24h" (any language).
     pub time_format: String,
     /// The dock's Start button picture: a `storage::media` file name (GIF / PNG / JPG / WebP in `widget_media`),
@@ -352,6 +358,8 @@ impl Default for Settings {
             dock_offset: DEFAULT_DOCK_OFFSET,
             full_width: false,
             bar_outline: true,
+            bar_timeline: true,
+            edge_glow: true,
             time_format: "auto".into(),
             start_button_image_path: None,
             start_button_width: 1.0,

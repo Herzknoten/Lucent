@@ -203,6 +203,8 @@ export const ipc = {
   deleteTodo: (list: string, id: number) => invoke<Todo[]>("delete_todo", { list, id }),
   clearDoneTodos: (list: string) => invoke<Todo[]>("clear_done_todos", { list }),
   usbDrives: () => invoke<UsbDrive[]>("usb_drives"),
+  getPresenting: () => invoke<boolean>("get_presenting"),
+  setPresenting: (on: boolean) => invoke<void>("set_presenting", { on }),
   todoistClose: (id: string) => invoke<ProviderResult>("todoist_close", { id }),
   /** Todoist quick add: dates, #project, p1-p4 and @labels in the text are parsed by Todoist. */
   todoistQuickAdd: (text: string) => invoke<ProviderResult>("todoist_quick_add", { text }),
@@ -287,6 +289,8 @@ export interface AppEvents {
   "apps:foreground": number;
   /** HSHELL_FLASH: this window asks for attention. */
   "apps:flash": number;
+  /** Presenting mode on / off (Ctrl+Alt+Shift+P, the bar menu). */
+  "presenting:changed": boolean;
   /** A volume arrived or was removed (USB widget re-lists). */
   "usb:changed": null;
   /** Win+1 … Win+9 (1-9) and Win+0 (10): open or focus the dock's Nth app. */

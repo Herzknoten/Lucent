@@ -836,6 +836,30 @@ pub fn account_login(app: AppHandle, provider: String) -> Result<(), String> {
     accounts::start_login(&app, &provider)
 }
 
+// Presenting mode: while on, every bar blanks what others should not see on a shared screen (mail counts, revenue,
+// tasks, meeting titles, AI usage). Never saved: a restart always comes back with it off.
+static PRESENTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn broadcast_presenting(app: &AppHandle, on: bool) {
+    PRESENTING.store(on, std::sync::atomic::Ordering::SeqCst);
+    let _ = app.emit("presenting:changed", on);
+}
+
+pub fn toggle_presenting(app: &AppHandle) {
+    let on = !PRESENTING.load(std::sync::atomic::Ordering::SeqCst);
+    broadcast_presenting(app, on);
+}
+
+#[tauri::command]
+pub fn get_presenting() -> bool {
+    PRESENTING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tauri::command]
+pub fn set_presenting(app: AppHandle, on: bool) {
+    broadcast_presenting(&app, on);
+}
+
 /// Now slot: add a Todoist task with quick-add syntax, then refresh the list.
 #[tauri::command]
 pub async fn todoist_quick_add(app: AppHandle, text: String) -> Result<ProviderResult, String> {

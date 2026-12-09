@@ -274,6 +274,8 @@ pub fn run() {
             commands::get_secret_names,
             commands::todoist_close,
             commands::todoist_quick_add,
+            commands::get_presenting,
+            commands::set_presenting,
             commands::toggle_web_panel,
             commands::geocode_city,
             commands::metric_history,
@@ -408,6 +410,10 @@ pub fn run() {
                     diagnostics::action("system", "Explorer restarted (taskbar recreated)");
                     taskbar::reapply();
                     win32::appbar::explorer_restarted();
+                }
+                SentinelEvent::PresentingHotkey => {
+                    diagnostics::action("hotkey", "presenting mode");
+                    commands::toggle_presenting(&sentinel_handle);
                 }
                 SentinelEvent::BugReportHotkey => {
                     let h = sentinel_handle.clone();

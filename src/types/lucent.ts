@@ -172,6 +172,8 @@ export interface Settings {
   fullWidth: boolean;
   /** « Contour », every theme: border, inner lip, tile rings and glass rim on the bar (on by default). */
   barOutline: boolean;
+  barTimeline: boolean;
+  edgeGlow: boolean;
   /** Clock format: "auto" follows the language, "12h" / "24h" in any language. */
   timeFormat: "auto" | "12h" | "24h";
   /** Start button picture: a stored media file name (wgmedia://), null = the default mark. */

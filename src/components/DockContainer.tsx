@@ -18,9 +18,13 @@ import {
   Settings as SettingsIcon,
   Trash2,
   Zap,
+  EyeOff,
+  Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
+import { BarEdge } from "./BarEdge";
+import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
 import { LiquidGlassCanvas } from "./LiquidGlassCanvas";
 import { WindowsButton } from "./SystemMenu";
 import { LiveIsland } from "./LiveIsland";
@@ -158,6 +162,7 @@ export function DockContainer() {
   // « Distance du bord »: the backend sized the window with this margin (`dock:layout`), the setting until it says.
   // « Pleine largeur »: a top / bottom bar across the whole edge, flush with it, square corners (like the taskbar).
   const full = !vertical && (settings?.fullWidth ?? false);
+  const presenting = usePresenting();
   const edgeGap = useHub((s) => s.dockLayout?.edgeMargin) ?? (full ? 0 : settings?.dockOffset ?? 10);
   const [rawLayout, setLayout] = useState<LayoutItem[] | null>(null);
   // Full-width bar: the strip shows zone order (left, middle, right), so drag-reorder, the context menu and persist
@@ -663,6 +668,20 @@ export function DockContainer() {
           onSelect: () => void patchSettings((s) => ({ ...s, language: l.id })),
         })),
       },
+      ...(full
+        ? [
+            {
+              id: "bar-extras",
+              label: "Bar extras",
+              icon: Sparkles,
+              submenu: [
+                { id: "extra-timeline", label: "Day timeline", checked: settings?.barTimeline !== false, onSelect: () => void patchSettings((s) => ({ ...s, barTimeline: s.barTimeline === false })) },
+                { id: "extra-glow", label: "Edge glow", checked: settings?.edgeGlow !== false, onSelect: () => void patchSettings((s) => ({ ...s, edgeGlow: s.edgeGlow === false })) },
+                { id: "extra-presenting", label: "Presenting mode (Ctrl+Alt+Shift+P)", checked: presenting, onSelect: () => void ipc.setPresenting(!presenting) },
+              ],
+            } satisfies MenuItem,
+          ]
+        : []),
       { id: "automations", label: t("menu.automations"), icon: Zap, onSelect: () => openSettings("automations") },
       { id: "settings", label: t("menu.settings"), icon: SettingsIcon, onSelect: () => openSettings("general") },
       // The snapshot is taken now, before Settings opens over the dock's state.
@@ -791,6 +810,7 @@ export function DockContainer() {
         )}
         {/* Ambiance Musique: diffuse cover-tinted light inside the bar (fades out with no music). */}
         <div aria-hidden className="lb-ambient" />
+        {full && !vertical && <BarEdge position={position} />}
         <div
           ref={headroomRef}
           aria-hidden
@@ -812,6 +832,17 @@ export function DockContainer() {
               : { gap: "var(--lb-gap)", height: `calc(100% + ${2 * MAG_HEADROOM}px)`, paddingBlock: MAG_HEADROOM, marginBlock: -MAG_HEADROOM }
           }
         >
+          {full && presenting && (
+            <button
+              className="lb-presenting-badge lb-focus relative flex h-full shrink-0 items-center gap-1.5 border-none px-2"
+              style={{ order: 4 }}
+              title="Presenting: private tiles are hidden. Click or press Ctrl+Alt+Shift+P to end."
+              onClick={() => void ipc.setPresenting(false)}
+            >
+              <EyeOff size={15} />
+              <span className="text-[11.5px] font-semibold">Presenting</span>
+            </button>
+          )}
           {(layout ?? []).map((item, index) => {
             const def = getWidget(item.widgetId);
             if (!def || settings?.disabledModules?.includes(def.id)) return null;
@@ -825,6 +856,7 @@ export function DockContainer() {
                 data-instance={item.instanceId}
                 data-widget={item.widgetId}
                 data-zone={full ? zoneOrder(item.widgetId) : undefined}
+                data-sensitive={SENSITIVE_WIDGETS.has(item.widgetId) ? "" : undefined}
                 ref={(el) => {
                   if (el) itemRefs.current.set(item.instanceId, el);
                   else itemRefs.current.delete(item.instanceId);

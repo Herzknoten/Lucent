@@ -1869,6 +1869,8 @@ const APPEARANCE_DEFAULTS: Partial<Settings> = {
   glassBulge: true,
   captureVisible: false,
   barOutline: true,
+  barTimeline: true,
+  edgeGlow: true,
   dockRadius: 22,
   glassRefraction: 1,
 };
