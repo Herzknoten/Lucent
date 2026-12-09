@@ -2243,7 +2243,8 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-edge[data-edge="top"] .lb-timeline { top: 0; }
 .lb-edge[data-edge="bottom"] .lb-timeline { bottom: 0; }
 .lb-timeline-past { position: absolute; inset-block: 0; left: 0; background: color-mix(in srgb, var(--lb-text) 6%, transparent); }
-.lb-timeline-gap { position: absolute; inset-block: 0; background: color-mix(in srgb, var(--lb-green) 32%, transparent); }
+/* Free stretches: a brighter neutral, so green on the edge only ever means « a Claude session finished » (2026-12-09). */
+.lb-timeline-gap { position: absolute; inset-block: 0; background: color-mix(in srgb, var(--lb-text) 26%, transparent); }
 .lb-timeline-event { position: absolute; inset-block: 0; border-radius: 1px; background: var(--lb-accent); opacity: 0.9; }
 /* A wider hover target than the 2 px line it draws. */
 .lb-timeline-event::after { content: ""; position: absolute; inset: -4px 0; }
@@ -2255,10 +2256,10 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-edge[data-edge="bottom"] .lb-edge-glow { bottom: 0; background: linear-gradient(to top, color-mix(in srgb, var(--glow) 55%, transparent), transparent); }
 .lb-edge-glow[data-glow="meeting"] { --glow: var(--lb-amber); animation: lb-glow-breathe 2.4s steps(4, jump-none) infinite alternate; }
 .lb-edge-glow[data-glow="ci"] { --glow: var(--lb-red); }
-.lb-edge-glow[data-glow="claude"] { --glow: var(--lb-green, #3fb950); }
+.lb-edge-glow[data-glow="claude"] { --glow: var(--lb-green, #3fb950); animation: lb-glow-breathe 0.8s steps(2, jump-none) 6 alternate; }
 .lb-edge-glow[data-glow="focus"] { --glow: var(--lb-accent); opacity: 0.6; }
 @keyframes lb-glow-breathe { from { opacity: 0.35; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .lb-edge-glow[data-glow="meeting"] { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .lb-edge-glow[data-glow="meeting"], .lb-edge-glow[data-glow="claude"] { animation: none; } }
 
 /* ---- Presenting mode: private tiles keep their place but show nothing (and do not open) ---- */
 :root[data-presenting] [data-sensitive] { pointer-events: none; }

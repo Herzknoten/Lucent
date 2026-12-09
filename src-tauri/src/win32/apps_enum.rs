@@ -1006,9 +1006,28 @@ pub fn activate_window(hwnd_raw: i64, icon: Option<[i32; 4]>) -> Result<(), Stri
     Ok(())
 }
 
+/// Bring `hwnd` forward and make sure it really has the keyboard (2026-12-09: a restored app could come back on screen
+/// while another window kept focus, so the next keystroke went to the wrong place). Windows refuses
+/// SetForegroundWindow to a process that is not the foreground one, which a genie restore (focus after the animation,
+/// from a worker thread) often is not: then this thread borrows the foreground thread's input state for the call,
+/// and the Alt+Tab path is the last resort.
 pub fn focus(hwnd: HWND) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{BringWindowToTop, GetForegroundWindow};
     unsafe {
-        if !SetForegroundWindow(hwnd).as_bool() {
+        if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        let fg_thread = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let me = GetCurrentThreadId();
+        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let ok = SetForegroundWindow(hwnd).as_bool();
+        if attached {
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
+        if !ok || GetForegroundWindow() != hwnd {
             SwitchToThisWindow(hwnd, true);
         }
     }

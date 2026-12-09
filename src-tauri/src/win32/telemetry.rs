@@ -686,7 +686,7 @@ pub fn start(app: AppHandle) {
                 }
                 let history_only = DEMAND.lock().iter().all(|l| l == "history");
                 let with_gpu = gpu_due(!GPU_DEMAND.lock().is_empty(), history_only, tick);
-                let (gpu_percent, vram_used, cores, temp) = pdh.as_ref().map(|p| p.sample(with_gpu)).unwrap_or_default();
+                let (gpu_percent, vram_used, cores, temp) = pdh.as_ref().map(|p| p.sample(with_gpu, gpu.as_ref().is_some_and(|g| g.2))).unwrap_or_default();
                 *CORES.lock() = cores;
                 if tick % 5 == 0 {
                     let (wifi, bluetooth) = radio_states();
@@ -773,6 +773,8 @@ struct Pdh {
     gpu_query: PDH_HQUERY,
     gpu: Option<PDH_HCOUNTER>,
     vram: Option<PDH_HCOUNTER>,
+    /// Shared (system) memory the GPU uses: what an integrated GPU mostly lives on.
+    vram_shared: Option<PDH_HCOUNTER>,
     cores: Option<PDH_HCOUNTER>,
     /// Thermal zones in tenths of a kelvin / whole kelvins. Same data as the WMI perf class it replaces,
     /// without a cross-process WmiPrvSE query every 2 s.
@@ -799,6 +801,7 @@ impl Pdh {
             let pdh = Pdh {
                 gpu: add(gpu_query, w!("\\GPU Engine(*)\\Utilization Percentage")),
                 vram: add(gpu_query, w!("\\GPU Adapter Memory(*)\\Dedicated Usage")),
+                vram_shared: add(gpu_query, w!("\\GPU Adapter Memory(*)\\Shared Usage")),
                 cores: add(query, w!("\\Processor(*)\\% Processor Time")),
                 zone_tenths: add(query, w!("\\Thermal Zone Information(*)\\High Precision Temperature")),
                 zone_kelvin: add(query, w!("\\Thermal Zone Information(*)\\Temperature")),
@@ -813,13 +816,15 @@ impl Pdh {
 
     /// (GPU %, dedicated VRAM bytes in use, per-core %, hottest thermal zone °C).
     /// `with_gpu`: also collect the GPU query (else GPU % and VRAM are None for this sample).
-    fn sample(&self, with_gpu: bool) -> (Option<f64>, Option<f64>, Vec<f64>, Option<f64>) {
+    /// `integrated`: the GPU memory is dedicated + shared use (Task Manager's « GPU memory »), else dedicated only.
+    fn sample(&self, with_gpu: bool, integrated: bool) -> (Option<f64>, Option<f64>, Vec<f64>, Option<f64>) {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return (None, None, Vec::new(), None);
         }
         let gpu_ok = with_gpu && unsafe { PdhCollectQueryData(self.gpu_query) } == 0;
         let gpu = self.gpu.filter(|_| gpu_ok).map(|c| pdh_array(c, PDH_FMT_DOUBLE)).filter(|v| !v.is_empty()).map(|v| gpu_busy(&v));
-        let vram = self.vram.filter(|_| gpu_ok).map(|c| pdh_array(c, FMT_DOUBLE_NOCAP)).and_then(|v| v.into_iter().map(|(_, b)| b).reduce(f64::max));
+        let read = |c: Option<PDH_HCOUNTER>| c.filter(|_| gpu_ok).map(|c| pdh_array(c, FMT_DOUBLE_NOCAP));
+        let vram = read(self.vram).and_then(|dedicated| adapter_memory(dedicated, if integrated { read(self.vram_shared).unwrap_or_default() } else { Vec::new() }));
         let cores = self.cores.map(|c| per_core(pdh_array(c, PDH_FMT_DOUBLE))).unwrap_or_default();
         let zones = |c: Option<PDH_HCOUNTER>| c.map(|c| pdh_array(c, FMT_DOUBLE_NOCAP)).unwrap_or_default();
         let temp = hottest_zone(&zones(self.zone_tenths), &zones(self.zone_kelvin));
@@ -876,11 +881,25 @@ fn per_core(instances: Vec<(String, f64)>) -> Vec<f64> {
     cores.into_iter().map(|c| c.1).collect()
 }
 
-/// Adapter with the most dedicated memory: (name, bytes). Software adapters skipped.
-pub(crate) fn gpu_adapter() -> Option<(String, f64)> {
+/// GPU memory in use for the busiest adapter instance: dedicated plus, for an integrated GPU, shared.
+fn adapter_memory(dedicated: Vec<(String, f64)>, shared: Vec<(String, f64)>) -> Option<f64> {
+    let mut per: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    for (name, bytes) in dedicated.into_iter().chain(shared) {
+        *per.entry(name).or_default() += bytes;
+    }
+    per.into_values().reduce(f64::max)
+}
+
+/// Below this much dedicated memory the adapter is an integrated GPU (a BIOS carve-out of 128 MB or so): its real
+/// budget is shared system memory (2026-12-09: the Arc 140V read « 0 GB / 0.1 GB »).
+const INTEGRATED_BELOW: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// Adapter with the most dedicated memory: (name, bytes of GPU memory, integrated). An integrated GPU's bytes are
+/// dedicated + shared, as Task Manager shows them. Software adapters skipped.
+pub(crate) fn gpu_adapter() -> Option<(String, f64, bool)> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let mut best: Option<(String, f64)> = None;
+        let mut best: Option<(String, f64, f64)> = None;
         let mut i = 0;
         while let Ok(adapter) = factory.EnumAdapters1(i) {
             i += 1;
@@ -890,10 +909,13 @@ pub(crate) fn gpu_adapter() -> Option<(String, f64)> {
             }
             let bytes = desc.DedicatedVideoMemory as f64;
             if best.as_ref().is_none_or(|b| bytes > b.1) {
-                best = Some((from_wide(&desc.Description), bytes));
+                best = Some((from_wide(&desc.Description), bytes, desc.SharedSystemMemory as f64));
             }
         }
-        best.filter(|b| b.1 > 0.0)
+        best.filter(|b| b.1 + b.2 > 0.0).map(|(name, dedicated, shared)| {
+            let integrated = dedicated < INTEGRATED_BELOW;
+            (name, if integrated { dedicated + shared } else { dedicated }, integrated)
+        })
     }
 }
 
@@ -1086,6 +1108,16 @@ mod monitor_tests {
     }
 
     #[test]
+    fn an_integrated_gpu_counts_shared_memory_per_adapter() {
+        let mb = |n: f64| n * 1024.0 * 1024.0;
+        let dedicated = vec![("luid_a_phys_0".to_string(), mb(90.0)), ("luid_b_phys_0".to_string(), mb(5.0))];
+        let shared = vec![("luid_a_phys_0".to_string(), mb(1910.0)), ("luid_b_phys_0".to_string(), mb(40.0))];
+        assert_eq!(adapter_memory(dedicated.clone(), shared), Some(mb(2000.0)));
+        assert_eq!(adapter_memory(dedicated, Vec::new()), Some(mb(90.0)));
+        assert_eq!(adapter_memory(Vec::new(), Vec::new()), None);
+    }
+
+    #[test]
     fn gpu_counters_run_only_when_shown_or_for_the_history() {
         assert!(gpu_due(true, false, 7), "a GPU tile is on screen");
         assert!(gpu_due(false, true, 7), "history-only samples are 10 s apart already");
@@ -1125,7 +1157,7 @@ mod monitor_tests {
     fn live_pdh_sample() {
         let pdh = Pdh::open().expect("PDH query");
         std::thread::sleep(Duration::from_secs(1));
-        let (gpu, vram, cores, temp) = pdh.sample(true);
+        let (gpu, vram, cores, temp) = pdh.sample(true, gpu_adapter().is_some_and(|g| g.2));
         println!("gpu {gpu:?} vram {vram:?} cores {} temp {temp:?}", cores.len());
         println!("counters: gpu {} vram {} cores {} zone_tenths {} zone_kelvin {}", pdh.gpu.is_some(), pdh.vram.is_some(), pdh.cores.is_some(), pdh.zone_tenths.is_some(), pdh.zone_kelvin.is_some());
         assert!(!cores.is_empty());
