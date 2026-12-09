@@ -112,6 +112,23 @@ const ECO_MAX_FPS: u64 = 15;
 const BLUR_MARGIN: i32 = 64;
 /// Safety net for the parked thread; every state change also notifies it explicitly.
 const PARK_TIMEOUT: Duration = Duration::from_secs(5);
+/// The loop's pause after a frame. Changes elsewhere on screen (the tray clock, a caret, another app's animation)
+/// wake the duplication at the refresh rate though nothing under the glass moved: after 30 such frames in a row the
+/// loop drops to 10 fps, after 300 to 5 fps (a first change shows within 200 ms), and the first change under the bar or Settings brings back the full rate
+/// (perf, 2026-12-09: the capture thread was the largest idle cost of the main process).
+pub fn frame_budget(eco: bool, quiet_frames: u32) -> Duration {
+    let fps = if quiet_frames >= 300 {
+        5
+    } else if quiet_frames >= 30 {
+        10
+    } else if eco {
+        ECO_MAX_FPS
+    } else {
+        MAX_FPS
+    };
+    Duration::from_millis(1000 / fps)
+}
+
 /// How long AcquireNextFrame blocks (in the kernel) waiting for the desktop to change.
 const ACQUIRE_TIMEOUT_MS: u32 = 250;
 
@@ -817,6 +834,8 @@ pub fn start(app: AppHandle) {
         .spawn(move || {
             let mut capture: Option<Capture> = None;
             let mut last_panel = Instant::now() - PANEL_MIN_INTERVAL;
+            // Frames in a row that changed nothing under the glass (`frame_budget`).
+            let mut quiet: u32 = 0;
             let mut failures = 0u32;
             loop {
                 let (dock, panel) = targets();
@@ -930,6 +949,7 @@ pub fn start(app: AppHandle) {
                     // After a republish the frame still holds the older region: a change in either refreshes it.
                     let watch = cap.dock_read.map_or(local, |read| union(&read, &local));
                     if dock_force || (presented && cap.region_changed(&info, &watch)) {
+                        quiet = 0;
                         match cap.read_region(texture, &local, inner_rect(&local, &pill), 0, &LATEST) {
                             Ok(seq) => {
                                 cap.dock_read = Some(local);
@@ -952,6 +972,7 @@ pub fn start(app: AppHandle) {
                 if let (Some(texture), Some((local, rect))) = (texture.as_ref(), panel_region) {
                     if presented && cap.region_changed(&info, &local) {
                         PANEL_PENDING.store(true, Ordering::SeqCst);
+                        quiet = 0;
                     }
                     // Never refresh while the pointer is over Settings (a software cursor would be in the
                     // picture, and every pointer move would cost a frame); catch up once it leaves.
@@ -991,7 +1012,8 @@ pub fn start(app: AppHandle) {
                 // Cap the loop at MAX_FPS whether or not a region changed: changes elsewhere on screen
                 // (video, scrolling) would otherwise wake this thread at the refresh rate. DXGI
                 // accumulates dirty rects across the frames skipped meanwhile.
-                let frame_budget = Duration::from_millis(1000 / if crate::win32::os::eco() { ECO_MAX_FPS } else { MAX_FPS });
+                let frame_budget = frame_budget(crate::win32::os::eco(), quiet);
+                quiet = quiet.saturating_add(1);
                 let spent = started.elapsed();
                 if spent < frame_budget {
                     std::thread::sleep(frame_budget - spent);
@@ -1013,6 +1035,15 @@ mod tests {
         // Snapshot taken, or another theme.
         assert_eq!(wanted_affinity(true, false, true), WDA_NONE);
         assert_eq!(wanted_affinity(false, false, false), WDA_NONE);
+    }
+
+    #[test]
+    fn a_quiet_desktop_slows_the_capture_and_a_change_restores_it() {
+        assert_eq!(frame_budget(false, 0), Duration::from_millis(33));
+        assert_eq!(frame_budget(true, 0), Duration::from_millis(66));
+        assert_eq!(frame_budget(false, 29), Duration::from_millis(33));
+        assert_eq!(frame_budget(false, 30), Duration::from_millis(100));
+        assert_eq!(frame_budget(true, 300), Duration::from_millis(200));
     }
 
     #[test]

@@ -268,6 +268,7 @@ pub fn run() {
             commands::check_for_update,
             commands::keyboard_label,
             commands::set_keyboard_watch,
+            commands::set_gpu_demand,
             commands::keyboard_layouts,
             commands::set_keyboard_layout,
             commands::get_providers,
@@ -426,6 +427,9 @@ pub fn run() {
                     diagnostics::action("hotkey", "search hotkey");
                     let h = sentinel_handle.clone();
                     std::thread::spawn(move || window_manager::summon_search(&h));
+                }
+                SentinelEvent::WindowsChanged => {
+                    let _ = window_manager::emit_to_docks(&sentinel_handle, "apps:windows", ());
                 }
                 SentinelEvent::KeyboardChanged => {
                     let _ = window_manager::emit_to_docks(&sentinel_handle, "keyboard:layout", crate::win32::sentinel::keyboard_label());

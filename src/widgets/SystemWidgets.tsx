@@ -31,7 +31,7 @@ import { BarReadout, RangePicker, useBarZone, PANEL_WIDTH, PanelGraph, PanelHead
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { formatBytesPerSecond, formatGb, formatPercent } from "../lib/format";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
-import { GRAPH_RANGES, patchSettings, useGraphRange, useMetricSeries, usePolled, usePreview, useSettings, useTelemetry } from "../lib/hooks";
+import { GRAPH_RANGES, patchSettings, useGpuDemand, useGraphRange, useMetricSeries, usePolled, usePreview, useSettings, useTelemetry } from "../lib/hooks";
 import type { BatteryDetails, KeyboardLayoutEntry, NetworkDetails, WifiNetwork, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
 
 // ---------------------------------------------------------------- quick toggles
@@ -528,6 +528,7 @@ function ClearRamButton() {
 /** « Moniteur système »: the last minute of telemetry plus a 2 s details snapshot. */
 function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; open: boolean }) {
   const { t } = useI18n();
+  useGpuDemand(open);
   const details = useSystemDetails(open);
   const last = history[history.length - 1];
   const series = (f: (s: TelemetrySample) => number | null) => history.map(f).filter((v): v is number => v !== null);
@@ -640,6 +641,7 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
   const hasFlyout = true;
   const toggle = hasFlyout && !preview ? () => setOpen((o) => !o) : undefined;
   const label = t(spec.label);
+  useGpuDemand(metric === "gpu");
   const history = useTelemetry();
   const last = history[history.length - 1];
   const network = metric === "network" && last ? networkStatus(last, t) : null;

@@ -68,6 +68,8 @@ pub enum SentinelEvent {
     PresentingHotkey,
     /// The foreground input language or IME mode changed (`keyboard_label`).
     KeyboardChanged,
+    /// A taskbar window appeared, closed, minimized / restored or changed its title.
+    WindowsChanged,
     /// HSHELL_FLASH: this window wants attention (a chat message, a finished task); its app button
     /// highlights until the window is activated.
     Flash(isize),
@@ -112,6 +114,12 @@ static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 static SHELLHOOK_MSG: AtomicU32 = AtomicU32::new(0);
 /// winuser.h: HSHELL_REDRAW | HSHELL_HIGHBIT.
 const HSHELL_FLASH: usize = 0x8006;
+
+/// Shell notifications that change what the app strip shows: a taskbar window created (1) or destroyed (2), minimized
+/// or restored (5, HSHELL_GETMINRECT), retitled (6, HSHELL_REDRAW). The strip re-lists on them instead of every 1.5 s.
+pub fn shell_changes_windows(code: usize) -> bool {
+    matches!(code, 1 | 2 | 5 | 6)
+}
 static LAST_EXTERNAL_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
 /// Sentinel thread id (0 = not running), for `stop`.
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
@@ -268,6 +276,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if shell != 0 && msg == shell {
                 if wparam.0 == HSHELL_FLASH {
                     dispatch(SentinelEvent::Flash(lparam.0));
+                } else if shell_changes_windows(wparam.0) {
+                    dispatch(SentinelEvent::WindowsChanged);
                 }
                 return LRESULT(0);
             }
@@ -411,4 +421,17 @@ pub fn start(callback: Callback) {
             let _ = DestroyWindow(hwnd);
         })
         .expect("spawn sentinel thread");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_window_lifecycle_shell_codes_refresh_the_strip() {
+        for code in [1, 2, 5, 6] {
+            assert!(super::shell_changes_windows(code), "{code}");
+        }
+        for code in [4, 0x8004, 0x8006, 3, 13] {
+            assert!(!super::shell_changes_windows(code), "{code}");
+        }
+    }
 }

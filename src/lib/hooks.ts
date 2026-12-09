@@ -105,6 +105,19 @@ const SAMPLE_TELEMETRY = sampleTelemetry();
 
 /** Mounted live telemetry readers in this window; the backend samples only while some window has one. */
 let telemetryReaders = 0;
+let gpuReaders = 0;
+
+/** While `shown`, this window displays a GPU reading: the backend collects its (costly) counters every sample. */
+export function useGpuDemand(shown: boolean): void {
+  const preview = usePreview();
+  useEffect(() => {
+    if (preview || !shown) return;
+    if (gpuReaders++ === 0) void ipc.setGpuDemand(true).catch(() => undefined);
+    return () => {
+      if (--gpuReaders === 0) void ipc.setGpuDemand(false).catch(() => undefined);
+    };
+  }, [preview, shown]);
+}
 
 export function useTelemetry(): TelemetrySample[] {
   const preview = usePreview();

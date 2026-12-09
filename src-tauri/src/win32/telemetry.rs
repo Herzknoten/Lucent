@@ -633,6 +633,24 @@ pub fn set_demand(label: &str, wanted: bool) {
     }
 }
 
+/// Windows showing a GPU reading right now (the GPU tile, the system monitor): the GPU counters are collected every
+/// sample only while one does.
+static GPU_DEMAND: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
+pub fn set_gpu_demand(label: &str, wanted: bool) {
+    let mut d = GPU_DEMAND.lock();
+    d.retain(|l| l != label);
+    if wanted {
+        d.push(label.to_string());
+    }
+}
+
+/// Collect the costly GPU counters this sample? Always while shown, at every history-only sample (10 s apart), and
+/// otherwise every 10th sample, so the long GPU history keeps its points.
+pub fn gpu_due(shown: bool, history_only: bool, tick: u64) -> bool {
+    shown || history_only || tick % 10 == 0
+}
+
 /// One sample every 5 s instead of every second while the dock is away, and a fresh one the moment
 /// it comes back (the PDH GPU query, WMI and the radios are the costly parts of a sample).
 pub fn set_dock_hidden(hidden: bool) {
@@ -666,7 +684,9 @@ pub fn start(app: AppHandle) {
                 if tick % 60 == 0 {
                     pdh = Pdh::open();
                 }
-                let (gpu_percent, vram_used, cores, temp) = pdh.as_ref().map(Pdh::sample).unwrap_or_default();
+                let history_only = DEMAND.lock().iter().all(|l| l == "history");
+                let with_gpu = gpu_due(!GPU_DEMAND.lock().is_empty(), history_only, tick);
+                let (gpu_percent, vram_used, cores, temp) = pdh.as_ref().map(|p| p.sample(with_gpu)).unwrap_or_default();
                 *CORES.lock() = cores;
                 if tick % 5 == 0 {
                     let (wifi, bluetooth) = radio_states();
@@ -745,9 +765,12 @@ const DRIVE_FIXED: u32 = 3;
 
 static CORES: Lazy<Mutex<Vec<f64>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
-/// One PDH query owned by the telemetry thread (rate counters need the previous sample).
+/// PDH queries owned by the telemetry thread (rate counters need the previous sample). Two of them (perf,
+/// 2026-12-09): the GPU engine wildcard has hundreds of instances and made every 1 Hz collection costly, so it has its
+/// own query, collected only when `gpu_due` says so.
 struct Pdh {
     query: PDH_HQUERY,
+    gpu_query: PDH_HQUERY,
     gpu: Option<PDH_HCOUNTER>,
     vram: Option<PDH_HCOUNTER>,
     cores: Option<PDH_HCOUNTER>,
@@ -764,30 +787,39 @@ impl Pdh {
             if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
                 return None;
             }
-            let add = |path: PCWSTR| {
+            let mut gpu_query = PDH_HQUERY(std::ptr::null_mut());
+            if PdhOpenQueryW(PCWSTR::null(), 0, &mut gpu_query) != 0 {
+                let _ = PdhCloseQuery(query);
+                return None;
+            }
+            let add = |q: PDH_HQUERY, path: PCWSTR| {
                 let mut counter = PDH_HCOUNTER(std::ptr::null_mut());
-                (PdhAddEnglishCounterW(query, path, 0, &mut counter) == 0).then_some(counter)
+                (PdhAddEnglishCounterW(q, path, 0, &mut counter) == 0).then_some(counter)
             };
             let pdh = Pdh {
-                gpu: add(w!("\\GPU Engine(*)\\Utilization Percentage")),
-                vram: add(w!("\\GPU Adapter Memory(*)\\Dedicated Usage")),
-                cores: add(w!("\\Processor(*)\\% Processor Time")),
-                zone_tenths: add(w!("\\Thermal Zone Information(*)\\High Precision Temperature")),
-                zone_kelvin: add(w!("\\Thermal Zone Information(*)\\Temperature")),
+                gpu: add(gpu_query, w!("\\GPU Engine(*)\\Utilization Percentage")),
+                vram: add(gpu_query, w!("\\GPU Adapter Memory(*)\\Dedicated Usage")),
+                cores: add(query, w!("\\Processor(*)\\% Processor Time")),
+                zone_tenths: add(query, w!("\\Thermal Zone Information(*)\\High Precision Temperature")),
+                zone_kelvin: add(query, w!("\\Thermal Zone Information(*)\\Temperature")),
                 query,
+                gpu_query,
             };
             let _ = PdhCollectQueryData(query);
+            let _ = PdhCollectQueryData(gpu_query);
             Some(pdh)
         }
     }
 
     /// (GPU %, dedicated VRAM bytes in use, per-core %, hottest thermal zone °C).
-    fn sample(&self) -> (Option<f64>, Option<f64>, Vec<f64>, Option<f64>) {
+    /// `with_gpu`: also collect the GPU query (else GPU % and VRAM are None for this sample).
+    fn sample(&self, with_gpu: bool) -> (Option<f64>, Option<f64>, Vec<f64>, Option<f64>) {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return (None, None, Vec::new(), None);
         }
-        let gpu = self.gpu.map(|c| pdh_array(c, PDH_FMT_DOUBLE)).filter(|v| !v.is_empty()).map(|v| gpu_busy(&v));
-        let vram = self.vram.map(|c| pdh_array(c, FMT_DOUBLE_NOCAP)).and_then(|v| v.into_iter().map(|(_, b)| b).reduce(f64::max));
+        let gpu_ok = with_gpu && unsafe { PdhCollectQueryData(self.gpu_query) } == 0;
+        let gpu = self.gpu.filter(|_| gpu_ok).map(|c| pdh_array(c, PDH_FMT_DOUBLE)).filter(|v| !v.is_empty()).map(|v| gpu_busy(&v));
+        let vram = self.vram.filter(|_| gpu_ok).map(|c| pdh_array(c, FMT_DOUBLE_NOCAP)).and_then(|v| v.into_iter().map(|(_, b)| b).reduce(f64::max));
         let cores = self.cores.map(|c| per_core(pdh_array(c, PDH_FMT_DOUBLE))).unwrap_or_default();
         let zones = |c: Option<PDH_HCOUNTER>| c.map(|c| pdh_array(c, FMT_DOUBLE_NOCAP)).unwrap_or_default();
         let temp = hottest_zone(&zones(self.zone_tenths), &zones(self.zone_kelvin));
@@ -799,6 +831,7 @@ impl Drop for Pdh {
     fn drop(&mut self) {
         unsafe {
             let _ = PdhCloseQuery(self.query);
+            let _ = PdhCloseQuery(self.gpu_query);
         }
     }
 }
@@ -1053,6 +1086,14 @@ mod monitor_tests {
     }
 
     #[test]
+    fn gpu_counters_run_only_when_shown_or_for_the_history() {
+        assert!(gpu_due(true, false, 7), "a GPU tile is on screen");
+        assert!(gpu_due(false, true, 7), "history-only samples are 10 s apart already");
+        assert!(gpu_due(false, false, 20), "every 10th live sample feeds the history");
+        assert!(!gpu_due(false, false, 7), "a CPU tile alone does not pay for the GPU query");
+    }
+
+    #[test]
     fn cjk_languages_show_windows_marks_and_follow_the_ime_mode() {
         assert_eq!(layout_label(0x0804, Some(true)).as_deref(), Some("中")); // zh-CN, Pinyin in Chinese mode
         assert_eq!(layout_label(0x0804, Some(false)).as_deref(), Some("英")); // Pinyin in English mode
@@ -1084,7 +1125,7 @@ mod monitor_tests {
     fn live_pdh_sample() {
         let pdh = Pdh::open().expect("PDH query");
         std::thread::sleep(Duration::from_secs(1));
-        let (gpu, vram, cores, temp) = pdh.sample();
+        let (gpu, vram, cores, temp) = pdh.sample(true);
         println!("gpu {gpu:?} vram {vram:?} cores {} temp {temp:?}", cores.len());
         println!("counters: gpu {} vram {} cores {} zone_tenths {} zone_kelvin {}", pdh.gpu.is_some(), pdh.vram.is_some(), pdh.cores.is_some(), pdh.zone_tenths.is_some(), pdh.zone_kelvin.is_some());
         assert!(!cores.is_empty());

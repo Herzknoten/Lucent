@@ -207,6 +207,12 @@ pub fn set_telemetry_demand(window: WebviewWindow, wanted: bool) {
     telemetry::set_demand(window.label(), wanted);
 }
 
+/// The calling window shows a GPU reading (GPU tile, system monitor), or stopped showing one.
+#[tauri::command]
+pub fn set_gpu_demand(window: WebviewWindow, wanted: bool) {
+    telemetry::set_gpu_demand(window.label(), wanted);
+}
+
 /// The last toast faded: the toast window and its renderer go away.
 #[tauri::command]
 pub async fn toast_idle(app: AppHandle) {

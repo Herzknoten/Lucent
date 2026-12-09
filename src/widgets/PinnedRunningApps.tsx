@@ -703,12 +703,22 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
         .finally(() => (pending = false));
     };
     load();
-    const timer = window.setInterval(load, 1500);
-    const off = subscribe("apps:foreground", () => window.setTimeout(load, 60));
+    // Perf (2026-12-09): the shell hook says when windows change, so the poll is only a 5 s safety net (was 1.5 s).
+    // A burst of shell events (an app opening several windows) is read once, 120 ms after the last.
+    const timer = window.setInterval(load, 5000);
+    let soon = 0;
+    const later = (ms: number) => {
+      window.clearTimeout(soon);
+      soon = window.setTimeout(load, ms);
+    };
+    const off = subscribe("apps:foreground", () => later(60));
+    const offWindows = subscribe("apps:windows", () => later(120));
     return () => {
       alive = false;
       window.clearInterval(timer);
+      window.clearTimeout(soon);
       off();
+      offWindows();
     };
   }, [preview, reloadKey, slidAway]);
 

@@ -87,6 +87,7 @@ export const ipc = {
   toastIdle: () => invoke<void>("toast_idle"),
   /** This window shows live telemetry (a hardware tile, Quick Toggles, the Windows menu) or no longer does. */
   setTelemetryDemand: (wanted: boolean) => invoke<void>("set_telemetry_demand", { wanted }),
+  setGpuDemand: (wanted: boolean) => invoke<void>("set_gpu_demand", { wanted }),
   getGlassStatus: () => invoke<string>("get_glass_status"),
   /** The signed-in user's display name, as the Windows Start menu shows it. */
   userDisplayName: () => invoke<string>("user_display_name"),
@@ -298,6 +299,8 @@ export interface AppEvents {
   "presenting:changed": boolean;
   /** The foreground input language / IME mode changed: the new label. */
   "keyboard:layout": string;
+  /** A taskbar window appeared, closed, minimized / restored or was retitled (shell hook). */
+  "apps:windows": null;
   /** A volume arrived or was removed (USB widget re-lists). */
   "usb:changed": null;
   /** Win+1 … Win+9 (1-9) and Win+0 (10): open or focus the dock's Nth app. */
