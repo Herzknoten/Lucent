@@ -836,6 +836,16 @@ pub fn account_login(app: AppHandle, provider: String) -> Result<(), String> {
     accounts::start_login(&app, &provider)
 }
 
+/// Claude sessions widget: the configured status endpoint, polled by the tile.
+#[tauri::command]
+pub async fn claude_sessions(app: AppHandle) -> Result<serde_json::Value, String> {
+    let url = app.state::<AppState>().settings.read().providers.claude_sessions_url.clone();
+    if url.trim().is_empty() {
+        return Err("unconfigured".into());
+    }
+    crate::providers::stack::claude_sessions(&url).await
+}
+
 // Presenting mode: while on, every bar blanks what others should not see on a shared screen (mail counts, revenue,
 // tasks, meeting titles, AI usage). Never saved: a restart always comes back with it off.
 static PRESENTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

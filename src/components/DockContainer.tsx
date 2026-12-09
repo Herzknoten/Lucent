@@ -134,7 +134,7 @@ const SEARCH_PALETTE: LayoutItem = { instanceId: "search-palette", widgetId: "se
 /** Full-width bar, Windows-style: apps on the left, widgets in the middle, the tray side (status, toggles, clock)
  * on the right. Zones are CSS `order` inside the one strip, so drag-reorder and the magnifier work as before. */
 const LEFT_ZONE = new Set(["apps", "search", "desktops"]);
-const RIGHT_ZONE = new Set(["hidden-tray", "keep-awake", "status", "quick-toggles", "network", "battery", "volume", "brightness", "mic", "keyboard", "usb", "alerts", "clock"]);
+const RIGHT_ZONE = new Set(["claude-sessions", "hidden-tray", "keep-awake", "status", "quick-toggles", "network", "battery", "volume", "brightness", "mic", "keyboard", "usb", "alerts", "clock"]);
 /** App icon size on the full-width bar, by bar height, from Windows itself: the 40 px Windows 10 taskbar and the 48 px
  *  Windows 11 taskbar both draw 24 px app icons; the 30 px « small buttons » taskbar drew 16 px. Half the bar height
  *  (the old rule) gave 20 px at 40 px, a step smaller than Windows (Richard, 2026-12-09). */

@@ -109,6 +109,8 @@ pub struct ProviderConfig {
     pub ntfy_server: String,
     /// « Stack feeds »: JSON endpoints in the Stack feed format (headers are a secret).
     pub stack_feeds: Vec<crate::providers::stack::StackFeed>,
+    /// Claude sessions widget: the status endpoint (an https URL, e.g. one published with `tailscale serve`).
+    pub claude_sessions_url: String,
 }
 impl Default for ProviderConfig {
     fn default() -> Self {
@@ -136,6 +138,7 @@ impl Default for ProviderConfig {
             todoist_filter: "today | overdue".into(),
             ntfy_server: "https://ntfy.sh".into(),
             stack_feeds: Vec::new(),
+            claude_sessions_url: String::new(),
         }
     }
 }

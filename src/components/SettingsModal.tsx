@@ -1467,6 +1467,7 @@ function StackSection(props: {
     <>
       <Section title="My stack: tasks, PRs and alerts" description="Tasks uses a Todoist API token (Todoist › Settings › Integrations › Developer). Pull Requests reuses the GitHub token above (repo scope for private repositories). Alerts polls ntfy every minute.">
         <Row label="Todoist filter" hint="Any Todoist filter query"><CommitInput width={200} value={p.todoistFilter ?? "today | overdue"} onCommit={(v) => setP({ todoistFilter: v.trim() || "today | overdue" })} /></Row>
+        <Row label="Claude sessions URL" hint="The claude-status endpoint, e.g. https://<host>.ts.net:8444/sessions"><CommitInput width={240} value={p.claudeSessionsUrl ?? ""} onCommit={(v) => setP({ claudeSessionsUrl: v.trim() })} /></Row>
         <Row label="ntfy server"><CommitInput width={240} value={p.ntfyServer ?? "https://ntfy.sh"} onCommit={(v) => setP({ ntfyServer: v.trim() || "https://ntfy.sh" })} /></Row>
         <div className="flex flex-col gap-2 rounded-lg p-3" style={{ background: "var(--lb-card)" }}>
           {secret("todoist_token", "Todoist API token")}

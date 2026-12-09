@@ -275,6 +275,7 @@ pub fn run() {
             commands::todoist_close,
             commands::todoist_quick_add,
             commands::get_presenting,
+            commands::claude_sessions,
             commands::set_presenting,
             commands::toggle_web_panel,
             commands::geocode_city,

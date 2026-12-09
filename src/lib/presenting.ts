@@ -41,6 +41,7 @@ export function usePresenting(): boolean {
 /** Tiles whose content stays private on a shared screen. */
 export const SENSITIVE_WIDGETS = new Set([
   "now",
+  "claude-sessions",
   "todoist",
   "todos",
   "calendar",

@@ -95,6 +95,7 @@ export interface ProviderSettings {
   pollMinutes: number;
   todoistFilter: string;
   ntfyServer: string;
+  claudeSessionsUrl: string;
   stackFeeds: StackLink[];
 }
 
@@ -854,6 +855,21 @@ export interface TodoistTask {
   /** Todoist API priority: 4 = p1 (urgent) … 1 = p4. */
   priority: number;
   url: string;
+}
+
+export interface ClaudeSession {
+  id: string;
+  title: string;
+  project: string;
+  state: "waiting" | "working" | "done" | "idle";
+  since: string | null;
+  idleS: number;
+  url: string | null;
+}
+
+export interface ClaudeSessionsData {
+  sessions: ClaudeSession[];
+  generatedAt: string;
 }
 
 export interface TodoistData {
