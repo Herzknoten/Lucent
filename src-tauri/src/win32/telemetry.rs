@@ -417,8 +417,31 @@ pub fn keyboard_layout() -> String {
     let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
     let hkl = foreground_layout();
     let langid = (hkl.0 as usize & 0xFFFF) as u16;
-    let native = if cjk(langid) && !fg.is_invalid() { ime_native_mode(fg) } else { None };
+    let native = if cjk(langid) && !fg.is_invalid() { ime_mode_gently(fg) } else { None };
     layout_label(langid, native).unwrap_or_else(|| iso_code(hkl))
+}
+
+/// The IME mode, asked at most once a second and never while the user is typing (Richard, 2026-12-09: Chinese input
+/// sometimes stopped working in WeChat). Asking means two messages into the app's own IME window on its UI thread;
+/// at 4 Hz in the middle of a composition that is the one thing Lucent did inside the app, so it now waits for 1.2 s
+/// without keyboard or mouse input and keeps the last answer meanwhile (same window) or shows the plain mark.
+fn ime_mode_gently(fg: HWND) -> Option<bool> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    static CACHE: parking_lot::Mutex<Option<(isize, Option<bool>, std::time::Instant)>> = parking_lot::Mutex::new(None);
+    let idle_ms = unsafe {
+        let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        if GetLastInputInfo(&mut info).as_bool() { GetTickCount().wrapping_sub(info.dwTime) } else { u32::MAX }
+    };
+    let key = fg.0 as isize;
+    let cached = *CACHE.lock();
+    let fresh = cached.is_some_and(|(w, _, at)| w == key && at.elapsed() < std::time::Duration::from_secs(1));
+    if fresh || idle_ms < 1_200 {
+        return cached.filter(|(w, _, _)| *w == key).and_then(|(_, mode, _)| mode);
+    }
+    let mode = ime_native_mode(fg);
+    *CACHE.lock() = Some((key, mode, std::time::Instant::now()));
+    mode
 }
 
 /// Primary language of a LANGID: Chinese, Japanese, Korean.
@@ -492,7 +515,15 @@ pub fn set_keyboard_layout(hkl: i64) -> Result<(), String> {
     if fg.is_invalid() {
         return Err("no foreground window to switch".into());
     }
-    unsafe { PostMessageW(Some(fg), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl.0 as isize)) }.map_err(|e| e.to_string())
+    // The window with keyboard focus too: an app whose typing thread is not its top window's (Qt and Chromium based
+    // apps such as WeChat can be) switched only the top thread, so the box you type in stayed on the old keyboard.
+    let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    let focus = unsafe { GetGUIThreadInfo(input_thread(fg), &mut gui) }.is_ok().then_some(gui.hwndFocus).filter(|h| !h.is_invalid() && *h != fg);
+    unsafe { PostMessageW(Some(fg), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl.0 as isize)) }.map_err(|e| e.to_string())?;
+    if let Some(focus) = focus {
+        let _ = unsafe { PostMessageW(Some(focus), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl.0 as isize)) };
+    }
+    Ok(())
 }
 
 /// Hottest thermal zone in °C (CPU temperature tile). Per zone the tenths-of-kelvin reading, else the
