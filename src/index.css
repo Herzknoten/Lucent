@@ -2217,3 +2217,14 @@ html[data-eco="true"] .lb-stack-pulse {
 @media (prefers-reduced-motion: reduce) {
   .lb-pill[data-full] .lb-icon-btn[data-attention] { animation: none; }
 }
+
+/* Now slot (NowWidget). A new item slides up into the capsule; a meeting about to start gets an amber hairline. */
+.lb-now-body { animation: lb-now-in 260ms cubic-bezier(.2,.8,.2,1); }
+@keyframes lb-now-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.lb-card.lb-now:has(.lb-now-body[data-urgent]) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lb-amber) 60%, transparent); }
+.lb-now-join { background: var(--lb-accent); color: #fff; }
+.lb-now-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--lb-amber); }
+.lb-now-check { transition: background-color 160ms ease, transform 160ms ease; cursor: pointer; }
+.lb-now-check:hover { transform: scale(1.12); }
+.lb-now-check[data-ticking] { transform: scale(1.18); }
+@media (prefers-reduced-motion: reduce) { .lb-now-body { animation: none; } }

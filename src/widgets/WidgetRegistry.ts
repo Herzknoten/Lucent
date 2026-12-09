@@ -2,6 +2,7 @@
 
 import {
   Activity,
+  Sparkle,
   AppWindow,
   BatteryFull,
   Bot,
@@ -96,6 +97,7 @@ import { DayTimelineWidget, SunWidget } from "./DayWidgets";
 import { MediaFrameWidget } from "./MediaFrameWidget";
 import { UsbEjectWidget } from "./UsbEjectWidget";
 import { DesktopsWidget, ShelfWidget } from "./WorkspaceWidgets";
+import { NowWidget } from "./NowWidget";
 import { AlertsWidget, PullRequestsWidget, StackFeedWidget, TodoistWidget, WebPanelWidget } from "./StackWidgets";
 
 const S1: Span[] = ["1x1"];
@@ -173,6 +175,7 @@ const BASE_WIDGETS: Omit<WidgetDefinition, "capabilities">[] = [
   { id: "leetcode", name: "LeetCode", description: "Problems solved and daily streak", category: "Developer", sizes: S12, defaultSize: "2x1", icon: Code, keywords: ["algorithms", "streak"], providerId: "leetcode", component: LeetcodeWidget },
   { id: "api-counter", name: "API Counter", description: "Any JSON endpoint metric", category: "Developer", sizes: S12, defaultSize: "1x1", icon: Activity, keywords: ["webhook", "metric", "json"], providerId: "api_counter", component: ApiCounterWidget },
 
+  { id: "now", name: "Now", description: "One slot for what matters now: the next meeting, a running timer, your top Todoist task, the music", category: "Productivity", sizes: S12, defaultSize: "2x1", icon: Sparkle, keywords: ["now", "next", "todoist", "meeting", "timer", "live", "island"], component: NowWidget },
   { id: "todoist", name: "Tasks", description: "Todoist: today and overdue, tick tasks off from the dock", category: "Stack", sizes: S12, defaultSize: "2x1", icon: ListChecks, keywords: ["todoist", "todo", "tasks", "reminders", "tâches"], providerId: "todoist", component: TodoistWidget },
   { id: "pull-requests", name: "Pull Requests", description: "Your open PRs with CI and review state", category: "Stack", sizes: S12, defaultSize: "2x1", icon: GitPullRequest, keywords: ["github", "pr", "ci", "checks", "review"], providerId: "github_prs", component: PullRequestsWidget },
   { id: "alerts", name: "Alerts", description: "ntfy push alerts from your scripts and servers", category: "Stack", sizes: S12, defaultSize: "1x1", icon: Bell, keywords: ["ntfy", "notifications", "alerts", "monitoring", "uptime"], providerId: "ntfy", component: AlertsWidget },

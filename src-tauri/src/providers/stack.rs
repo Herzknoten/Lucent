@@ -146,6 +146,22 @@ pub async fn todoist_close(token: &str, id: &str) -> R<()> {
     if resp.status().is_success() { Ok(()) } else { Err(format!("HTTP {}", resp.status().as_u16())) }
 }
 
+/// Quick add (the Now slot): Todoist parses the dates, #project, p1-p4 and @labels in the text itself.
+pub async fn todoist_quick_add(token: &str, text: &str) -> R<()> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 500 {
+        return Err("a task needs 1 to 500 characters".into());
+    }
+    let resp = CLIENT
+        .post("https://api.todoist.com/api/v1/tasks/quick")
+        .bearer_auth(token)
+        .json(&json!({ "text": text }))
+        .send()
+        .await
+        .map_err(|e| format!("network error: {e}"))?;
+    if resp.status().is_success() { Ok(()) } else { Err(format!("HTTP {}", resp.status().as_u16())) }
+}
+
 // ---------------------------------------------------------------------------------------------
 // GitHub pull requests + CI
 // ---------------------------------------------------------------------------------------------

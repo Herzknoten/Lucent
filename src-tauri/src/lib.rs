@@ -273,6 +273,7 @@ pub fn run() {
             commands::set_secret,
             commands::get_secret_names,
             commands::todoist_close,
+            commands::todoist_quick_add,
             commands::toggle_web_panel,
             commands::geocode_city,
             commands::metric_history,

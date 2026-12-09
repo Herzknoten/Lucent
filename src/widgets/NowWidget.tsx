@@ -1,0 +1,341 @@
+// The Now slot: one capsule, the most urgent of the next meeting, a running timer, the top Todoist task and the music
+// (ranking in lib/nowSlot.ts). Click: everything waiting, with Todoist tick-off and quick add. Middle-click: straight
+// to quick add.
+
+import { CalendarClock, Check, Music, Plus, Sparkles, Timer, Video } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Popover, WidgetCard } from "../components/ui";
+import { errorMessage, ipc } from "../lib/ipc";
+import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
+import { clockText, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
+import type { CalendarData, TodoistData, TodoistTask, WidgetProps } from "../types/lucent";
+
+const TODOIST_RED = "#E44332";
+const PRIORITY = ["", "var(--lb-muted-fg, #8a8a8a)", "#246FE0", "#EB8909", "#D1453B"];
+
+function readStoredTimers(nowMs: number) {
+  try {
+    return readTimers(window.localStorage, nowMs);
+  } catch {
+    return [];
+  }
+}
+
+export function NowWidget({ span }: WidgetProps) {
+  const preview = usePreview();
+  const nowMs = useNow(1000);
+  const calendar = useProvider<CalendarData>("calendar");
+  const todoist = useProvider<TodoistData>("todoist");
+  const media = useMedia();
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  const [ticking, setTicking] = useState<string | null>(null);
+
+  const tasks = (todoist.data?.tasks ?? []).filter((t) => !done.has(t.id));
+  const taskTotal = Math.max(0, (todoist.data?.total ?? 0) - done.size);
+  const items = rankNow({ events: calendar.data?.events ?? null, tasks, taskTotal, media, timers: readStoredTimers(nowMs) }, nowMs);
+  const top = items[0];
+
+  useEffect(() => {
+    if (open && adding) requestAnimationFrame(() => inputRef.current?.focus());
+  }, [open, adding]);
+
+  const complete = (task: TodoistTask) => {
+    setTicking(task.id);
+    setError(null);
+    // A short tick first, then the next task slides in.
+    window.setTimeout(() => {
+      setDone((d) => new Set(d).add(task.id));
+      setTicking(null);
+    }, 380);
+    ipc
+      .todoistClose(task.id)
+      .then((r) => {
+        if (r?.status !== "simulated")
+          setDone((d) => {
+            const n = new Set(d);
+            n.delete(task.id);
+            return n;
+          });
+      })
+      .catch((e) => {
+        setDone((d) => {
+          const n = new Set(d);
+          n.delete(task.id);
+          return n;
+        });
+        setError(errorMessage(e));
+      });
+  };
+
+  const add = () => {
+    const text = draft.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    setError(null);
+    ipc
+      .todoistQuickAdd(text)
+      .then(() => {
+        setDraft("");
+        setAdding(false);
+      })
+      .catch((e) => setError(errorMessage(e)))
+      .finally(() => setBusy(false));
+  };
+
+  const openQuickAdd = () => {
+    setAdding(true);
+    setOpen(true);
+  };
+
+  return (
+    <>
+      <WidgetCard
+        span={span}
+        cardRef={cardRef}
+        hug
+        title={tooltip(top, nowMs)}
+        onClick={() => !preview && setOpen((o) => !o)}
+        className="lb-now cursor-pointer"
+      >
+        <div
+          className="lb-now-body flex h-full min-w-0 items-center gap-2"
+          data-kind={top.kind}
+          data-urgent={top.kind === "meeting" && (top.startsInMin ?? 99) <= 5 ? "" : undefined}
+          key={top.key}
+          onAuxClick={(e) => {
+            if (e.button === 1 && !preview) {
+              e.preventDefault();
+              openQuickAdd();
+            }
+          }}
+          onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+        >
+          <BarFace item={top} nowMs={nowMs} media={media} ticking={ticking} onComplete={preview ? undefined : complete} />
+        </div>
+      </WidgetCard>
+      <Popover anchor={cardRef} open={open} onClose={() => (setOpen(false), setAdding(false))} width={340} testId="now-flyout">
+        <div className="flex flex-col gap-1">
+          {items
+            .filter((it) => it.kind === "meeting" || it.kind === "later" || it.kind === "timer")
+            .map((it) => (
+              <PanelRow key={it.key} item={it} nowMs={nowMs} />
+            ))}
+          {media.available && media.title && media.status === "Playing" && (
+            <div className="lb-row flex items-center gap-2.5 rounded-lg px-2 py-1.5">
+              <Music size={16} className="shrink-0 lb-muted" />
+              <div className="min-w-0 flex-1 truncate text-[12.5px]">
+                <span className="font-semibold">{media.title}</span>
+                {media.artist && <span className="lb-muted"> · {media.artist}</span>}
+              </div>
+            </div>
+          )}
+          <div className="mt-1 flex items-center justify-between px-2 text-[11.5px] font-semibold lb-muted">
+            <span>Tasks{todoist.data ? ` · ${taskTotal}` : ""}</span>
+            <button className="lb-focus flex items-center gap-1 rounded-full border-none bg-transparent px-1.5 py-0.5 text-[11.5px] font-semibold" style={{ color: "var(--lb-accent)" }} onClick={() => setAdding((a) => !a)}>
+              <Plus size={13} /> Add
+            </button>
+          </div>
+          {adding && (
+            <form
+              className="flex items-center gap-1.5 px-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                add();
+              }}
+            >
+              <input
+                ref={inputRef}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setAdding(false))}
+                placeholder="Pset 4 fri 5pm #School p2"
+                disabled={busy}
+                className="lb-focus h-7 min-w-0 flex-1 rounded-[6px] border-none px-2 text-[12.5px]"
+                style={{ background: "var(--lb-track)", color: "var(--lb-text)" }}
+                aria-label="New Todoist task"
+              />
+              <button type="submit" disabled={busy || !draft.trim()} className="lb-focus rounded-full border-none px-2.5 py-1 text-[12px] font-semibold" style={{ background: TODOIST_RED, color: "#fff", opacity: busy || !draft.trim() ? 0.5 : 1 }}>
+                Add
+              </button>
+            </form>
+          )}
+          {error && <div className="px-2 text-[11.5px]" style={{ color: "var(--lb-red)" }}>{error}</div>}
+          {!todoist.data ? (
+            <div className="px-2 py-2 text-[12px] lb-muted">Connect Todoist in Settings, Integrations.</div>
+          ) : tasks.length === 0 ? (
+            <div className="px-2 py-2 text-[12px] lb-muted">Nothing left for today.</div>
+          ) : (
+            tasks.slice(0, 6).map((task) => (
+              <div key={task.id} className="lb-row flex items-center gap-2.5 rounded-lg px-2 py-1.5" data-ticking={ticking === task.id ? "" : undefined}>
+                <TaskCheck task={task} ticking={ticking === task.id} onComplete={() => complete(task)} />
+                <button className="lb-focus min-w-0 flex-1 truncate border-none bg-transparent p-0 text-start text-[12.5px]" onClick={() => void ipc.openTarget(task.url)} title={task.content}>
+                  {task.content}
+                </button>
+                {task.overdue && <span className="shrink-0 text-[11px] font-semibold" style={{ color: "var(--lb-amber)" }}>overdue</span>}
+              </div>
+            ))
+          )}
+        </div>
+      </Popover>
+    </>
+  );
+}
+
+function TaskCheck(props: { task: TodoistTask; ticking: boolean; onComplete?: () => void }) {
+  return (
+    <button
+      aria-label={`Complete ${props.task.content}`}
+      className="lb-now-check lb-keep-size lb-focus flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-full border-[1.5px] p-0"
+      data-ticking={props.ticking ? "" : undefined}
+      style={{ borderColor: PRIORITY[props.task.priority] ?? PRIORITY[1], background: props.ticking ? PRIORITY[props.task.priority] ?? PRIORITY[1] : "transparent" }}
+      onClick={(e) => {
+        e.stopPropagation();
+        props.onComplete?.();
+      }}
+    >
+      {props.ticking && <Check size={11} strokeWidth={3} color="#fff" />}
+    </button>
+  );
+}
+
+function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof useMedia>; ticking: string | null; onComplete?: (t: TodoistTask) => void }) {
+  const { item, nowMs } = props;
+  const line = (icon: React.ReactNode, value: React.ReactNode, extra?: React.ReactNode) => (
+    <>
+      <span className="lb-keep-size flex h-5 w-5 shrink-0 items-center justify-center">{icon}</span>
+      <span className="min-w-0 max-w-[260px] truncate text-[12px] font-semibold">{value}</span>
+      {extra}
+    </>
+  );
+  switch (item.kind) {
+    case "meeting": {
+      const e = item.event!;
+      const live = (item.startsInMin ?? 0) <= 0;
+      return line(
+        <CalendarClock size={17} />,
+        <>
+          {e.title}
+          <span className="lb-muted font-normal"> · {live ? `${minutesText(item.endsInMin ?? 0)} left` : `in ${minutesText(item.startsInMin ?? 0)}`}</span>
+        </>,
+        e.url && /^https:\/\//.test(e.url) ? (
+          <button
+            className="lb-now-join lb-focus shrink-0 rounded-full border-none px-2 py-0.5 text-[11px] font-semibold"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              void ipc.openTarget(e.url!);
+            }}
+          >
+            <Video size={12} className="mr-1 inline" />
+            Join
+          </button>
+        ) : undefined,
+      );
+    }
+    case "timer": {
+      const t = item.timer!;
+      const left = t.endsAt !== null ? t.endsAt - nowMs : null;
+      const ring = t.totalMs && left !== null ? Math.min(1, Math.max(0, 1 - left / t.totalMs)) : null;
+      return line(
+        ring !== null ? <ProgressRing value={ring} /> : <Timer size={17} />,
+        <>
+          <span className="tabular-nums">{left !== null ? clockText(left) : clockText(nowMs - (t.startedAt ?? nowMs))}</span>
+          <span className="lb-muted font-normal"> · {t.label}</span>
+        </>,
+      );
+    }
+    case "task": {
+      const task = item.task!;
+      const more = (item.taskCount ?? 1) - 1;
+      return line(
+        <TaskCheck task={task} ticking={props.ticking === task.id} onComplete={props.onComplete ? () => props.onComplete!(task) : undefined} />,
+        <>
+          {task.content}
+          {more > 0 && <span className="lb-muted font-normal"> · +{more}</span>}
+        </>,
+        task.overdue ? <span className="lb-now-dot shrink-0" aria-label="overdue" /> : undefined,
+      );
+    }
+    case "media":
+      return line(
+        <Music size={17} />,
+        <>
+          {props.media.title}
+          {props.media.artist && <span className="lb-muted font-normal"> · {props.media.artist}</span>}
+        </>,
+      );
+    case "later":
+      return line(<CalendarClock size={17} className="lb-muted" />, <span className="font-normal">{item.event!.title} <span className="lb-muted">· {timeOf(item.event!.start)}</span></span>);
+    default:
+      return line(<Sparkles size={16} className="lb-muted" />, <span className="font-normal lb-muted">All clear</span>);
+  }
+}
+
+function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
+  if (item.kind === "timer") {
+    const t = item.timer!;
+    const left = t.endsAt !== null ? t.endsAt - nowMs : null;
+    return (
+      <div className="lb-row flex items-center gap-2.5 rounded-lg px-2 py-1.5">
+        <Timer size={16} className="shrink-0 lb-muted" />
+        <span className="flex-1 text-[12.5px]">{t.label}</span>
+        <span className="text-[12.5px] font-semibold tabular-nums">{left !== null ? clockText(left) : clockText(nowMs - (t.startedAt ?? nowMs))}</span>
+      </div>
+    );
+  }
+  const e = item.event!;
+  const live = (item.startsInMin ?? 0) <= 0;
+  return (
+    <div className="lb-row flex items-center gap-2.5 rounded-lg px-2 py-1.5">
+      <CalendarClock size={16} className="shrink-0 lb-muted" />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[12.5px] font-semibold">{e.title}</div>
+        <div className="truncate text-[11px] lb-muted">
+          {timeOf(e.start)} to {timeOf(e.end)} · {live ? `${minutesText(item.endsInMin ?? 0)} left` : `in ${minutesText(item.startsInMin ?? 0)}`}
+          {e.location ? ` · ${e.location}` : ""}
+        </div>
+      </div>
+      {e.url && /^https:\/\//.test(e.url) && (
+        <button className="lb-now-join lb-focus shrink-0 rounded-full border-none px-2.5 py-1 text-[11.5px] font-semibold" onClick={() => void ipc.openTarget(e.url!)}>
+          Join
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ProgressRing({ value }: { value: number }) {
+  const r = 7;
+  const c = 2 * Math.PI * r;
+  return (
+    <svg width={18} height={18} viewBox="0 0 18 18" aria-hidden>
+      <circle cx={9} cy={9} r={r} fill="none" stroke="currentColor" strokeOpacity={0.22} strokeWidth={2} />
+      <circle cx={9} cy={9} r={r} fill="none" stroke="var(--lb-accent)" strokeWidth={2} strokeLinecap="round" strokeDasharray={`${c * value} ${c}`} transform="rotate(-90 9 9)" />
+    </svg>
+  );
+}
+
+function timeOf(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function tooltip(item: NowItem, nowMs: number): string {
+  switch (item.kind) {
+    case "meeting":
+      return `${item.event!.title}, ${(item.startsInMin ?? 0) <= 0 ? "under way" : `starts in ${minutesText(item.startsInMin ?? 0)}`}`;
+    case "timer":
+      return `${item.timer!.label}${item.timer!.endsAt ? `, ${clockText(item.timer!.endsAt - nowMs)} left` : ""}`;
+    case "task":
+      return `Next task: ${item.task!.content}. Click the circle to complete it; middle-click to add a task.`;
+    case "later":
+      return `Next: ${item.event!.title} at ${timeOf(item.event!.start)}`;
+    default:
+      return "Nothing needs you right now. Middle-click to add a task.";
+  }
+}

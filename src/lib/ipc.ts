@@ -204,6 +204,8 @@ export const ipc = {
   clearDoneTodos: (list: string) => invoke<Todo[]>("clear_done_todos", { list }),
   usbDrives: () => invoke<UsbDrive[]>("usb_drives"),
   todoistClose: (id: string) => invoke<ProviderResult>("todoist_close", { id }),
+  /** Todoist quick add: dates, #project, p1-p4 and @labels in the text are parsed by Todoist. */
+  todoistQuickAdd: (text: string) => invoke<ProviderResult>("todoist_quick_add", { text }),
   /** Open (true) or close (false) a web panel beside `anchor` ([x, y, w, h] CSS px in this window). */
   toggleWebPanel: (url: string, anchor: [number, number, number, number], width: number, height: number) =>
     invoke<boolean>("toggle_web_panel", { url, anchor, width, height }),

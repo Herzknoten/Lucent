@@ -836,6 +836,17 @@ pub fn account_login(app: AppHandle, provider: String) -> Result<(), String> {
     accounts::start_login(&app, &provider)
 }
 
+/// Now slot: add a Todoist task with quick-add syntax, then refresh the list.
+#[tauri::command]
+pub async fn todoist_quick_add(app: AppHandle, text: String) -> Result<ProviderResult, String> {
+    if app.state::<AppState>().settings.read().simulation {
+        return Ok(api_poller::refresh(&app, "todoist").await);
+    }
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    crate::providers::stack::todoist_quick_add(&token, &text).await?;
+    Ok(api_poller::refresh(&app, "todoist").await)
+}
+
 /// Tasks widget: complete a Todoist task, then refresh the list.
 #[tauri::command]
 pub async fn todoist_close(app: AppHandle, id: String) -> Result<ProviderResult, String> {
