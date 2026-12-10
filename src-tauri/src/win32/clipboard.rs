@@ -595,6 +595,30 @@ pub fn copy_files(paths: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The files on the clipboard (Explorer's Copy, CF_HDROP), for the syncfit tile's « Send copied files ».
+pub fn copied_files() -> Result<Vec<String>, String> {
+    const CF_HDROP: u32 = 15;
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) }.is_err() {
+        return Ok(Vec::new());
+    }
+    let owner = HWND(LISTENER.load(Ordering::SeqCst) as *mut core::ffi::c_void);
+    let _guard = open_clipboard(owner)?;
+    let handle = unsafe { GetClipboardData(CF_HDROP) }.map_err(|e| e.to_string())?;
+    let hdrop = windows::Win32::UI::Shell::HDROP(handle.0 as _);
+    let mut out = Vec::new();
+    unsafe {
+        use windows::Win32::UI::Shell::DragQueryFileW;
+        let count = DragQueryFileW(hdrop, u32::MAX, None);
+        for i in 0..count {
+            let len = DragQueryFileW(hdrop, i, None) as usize;
+            let mut buf = vec![0u16; len + 1];
+            DragQueryFileW(hdrop, i, Some(&mut buf));
+            out.push(String::from_utf16_lossy(&buf[..len]));
+        }
+    }
+    Ok(out)
+}
+
 fn send_ctrl_v() -> Result<(), String> {
     let key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,

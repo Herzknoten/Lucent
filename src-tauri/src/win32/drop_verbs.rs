@@ -10,6 +10,17 @@ pub fn paths_text(paths: &[String]) -> String {
     paths.iter().map(|p| if p.contains(' ') { format!("\"{p}\"") } else { p.clone() }).collect::<Vec<_>>().join("\r\n")
 }
 
+/// The Taildrop setting: device names, comma- or space-separated, each one valid (« iphone, rec-dev »).
+pub fn devices(setting: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for d in setting.split([',', ' ', ';']).map(str::trim).filter(|d| valid_device(d)) {
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(d)) {
+            out.push(d.to_string());
+        }
+    }
+    out
+}
+
 /// A Tailscale device name: letters, digits, dashes and dots only (it goes on a command line).
 pub fn valid_device(name: &str) -> bool {
     !name.is_empty() && name.len() <= 63 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') && !name.starts_with(['-', '.'])
@@ -88,6 +99,13 @@ mod tests {
     fn paths_with_spaces_are_quoted_one_per_line() {
         let t = paths_text(&["C:\\a.txt".into(), "C:\\My Docs\\b.pdf".into()]);
         assert_eq!(t, "C:\\a.txt\r\n\"C:\\My Docs\\b.pdf\"");
+    }
+
+    #[test]
+    fn several_taildrop_devices_can_be_set() {
+        assert_eq!(devices("iphone, rec-dev"), ["iphone", "rec-dev"]);
+        assert_eq!(devices(" rec-dev ;REC-DEV,,x&calc"), ["rec-dev"]);
+        assert!(devices("").is_empty());
     }
 
     #[test]

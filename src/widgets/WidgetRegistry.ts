@@ -2,6 +2,7 @@
 
 import {
   Activity,
+  FolderSync,
   Sparkle,
   AppWindow,
   BatteryFull,
@@ -99,6 +100,7 @@ import { UsbEjectWidget } from "./UsbEjectWidget";
 import { DesktopsWidget, ShelfWidget } from "./WorkspaceWidgets";
 import { NowWidget } from "./NowWidget";
 import { ClaudeSessionsWidget } from "./ClaudeSessionsWidget";
+import { SyncfitWidget } from "./SyncfitWidget";
 import { AlertsWidget, PullRequestsWidget, StackFeedWidget, TodoistWidget, WebPanelWidget } from "./StackWidgets";
 
 const S1: Span[] = ["1x1"];
@@ -177,6 +179,7 @@ const BASE_WIDGETS: Omit<WidgetDefinition, "capabilities">[] = [
   { id: "api-counter", name: "API Counter", description: "Any JSON endpoint metric", category: "Developer", sizes: S12, defaultSize: "1x1", icon: Activity, keywords: ["webhook", "metric", "json"], providerId: "api_counter", component: ApiCounterWidget },
 
   { id: "now", name: "Now", description: "One slot for what matters now: the next meeting, a running timer, your top Todoist task, the music", category: "Today", sizes: S12, defaultSize: "2x1", icon: Sparkle, keywords: ["now", "next", "todoist", "meeting", "timer", "live", "island"], component: NowWidget },
+  { id: "syncfit", name: "syncfit", description: "Files on their way to your server: queue, last send and why anything was refused; drop files on it to send", category: "Files", sizes: S12, defaultSize: "1x1", icon: FolderSync, keywords: ["syncfit", "send", "rec-dev", "syncthing", "upload", "queue"], component: SyncfitWidget },
   { id: "claude-sessions", name: "Claude sessions", description: "A dot per Claude Code session on your server: amber waits on you, grey works, green finished", category: "AI", sizes: S1, defaultSize: "1x1", icon: Bot, keywords: ["claude", "sessions", "agents", "code", "status"], component: ClaudeSessionsWidget },
   { id: "todoist", name: "Tasks", description: "Todoist: today and overdue, tick tasks off from the dock", category: "Today", sizes: S12, defaultSize: "2x1", icon: ListChecks, keywords: ["todoist", "todo", "tasks", "reminders", "tâches"], providerId: "todoist", component: TodoistWidget },
   { id: "pull-requests", name: "Pull Requests", description: "Your open PRs with CI and review state", category: "Developer", sizes: S12, defaultSize: "2x1", icon: GitPullRequest, keywords: ["github", "pr", "ci", "checks", "review"], providerId: "github_prs", component: PullRequestsWidget },

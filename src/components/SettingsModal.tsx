@@ -109,7 +109,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: Tr
   { tab: "bar", label: "Where you are", hint: "At the desk or away" },
   { tab: "bar", label: "Send-to folder" },
   { tab: "bar", label: "Send-to folder name" },
-  { tab: "bar", label: "Taildrop device" },
+  { tab: "bar", label: "Taildrop devices" },
   { tab: "general", label: "settings.position" },
   { tab: "general", label: "settings.visibility", hint: "settings.autoHideDockHint" },
   { tab: "general", label: "settings.windowOverlap", hint: "settings.windowOverlapHint" },
@@ -500,7 +500,7 @@ function BarFeaturesTab({ s }: { s: Settings }) {
       <Section title="Drop verbs" description="Drag files onto the bar: Shelf, Copy path and Task are always there; these two appear once set.">
         <Row label="Send-to folder" hint="A local or network folder files are copied to"><CommitInput width={240} value={p.dropFolder ?? ""} onCommit={(v) => setP({ dropFolder: v.trim() })} /></Row>
         <Row label="Send-to folder name" hint="Shown on the verb, e.g. NAS"><CommitInput width={140} value={p.dropFolderLabel ?? ""} onCommit={(v) => setP({ dropFolderLabel: v.trim() })} /></Row>
-        <Row label="Taildrop device" hint="The Tailscale device name to send files to"><CommitInput width={160} value={p.taildropDevice ?? ""} onCommit={(v) => setP({ taildropDevice: v.trim() })} /></Row>
+        <Row label="Taildrop devices" hint="Tailscale device names to send files to, comma-separated (e.g. iphone, rec-dev): one drop button each"><CommitInput width={200} value={p.taildropDevice ?? ""} onCommit={(v) => setP({ taildropDevice: v.trim() })} /></Row>
       </Section>
     </Bento>
   );

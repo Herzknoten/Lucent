@@ -432,13 +432,19 @@ fn installed_layouts() -> Vec<HKL> {
 
 /// What the Keyboard tile shows for the foreground window's input language: Windows' own short marks for the CJK
 /// languages, following the IME's mode (中 / 英 for Chinese, あ / A for Japanese, 한 / A for Korean: Richard,
-/// 2026-12-09, « instead of ZHO show 中 »), else the ISO 639-2 code ("ENG", "FRA"). On demand: never defers.
+/// 2026-12-09, « instead of ZHO show 中 »), else the ISO 639-2 code ("ENG", "FRA"). The mode is a mirror of Windows'
+/// own tray input indicator (ime_indicator.rs): nothing is asked of the app, nothing is guessed.
 pub fn keyboard_layout() -> String {
-    label_now(false, false).0
+    let Some(hkl) = foreground_hkl() else {
+        // Nothing to read (no window, or it closed): keep what the tile shows.
+        let last = sentinel::keyboard_label_cached();
+        return if last.is_empty() { "–".into() } else { last };
+    };
+    let langid = (hkl.0 as usize & 0xFFFF) as u16;
+    let native = if cjk(langid) { super::ime_indicator::native_mode() } else { None };
+    layout_label(langid, native).unwrap_or_else(|| iso_code(hkl))
 }
 
-/// The watcher's read (sentinel): `.1` is true when the IME mode was not asked because the user is typing, so the
-/// label carries the last known mode and the caller reads again shortly.
 /// One line for the diagnostics log: the window read, its input thread and HKL, and the label shown.
 pub fn keyboard_probe(label: &str) -> String {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
@@ -457,80 +463,6 @@ pub fn keyboard_probe(label: &str) -> String {
     line
 }
 
-/// `ask_ime`: a key that can flip the IME mode was pressed, so a known mode is asked again.
-pub fn keyboard_layout_read(ask_ime: bool) -> (String, bool) {
-    label_now(true, ask_ime)
-}
-
-/// Last known IME mode per window (a few dozen at most): a window switch shows it without asking the app, and a
-/// deferred read keeps showing it.
-static IME_MODE: parking_lot::Mutex<Vec<(isize, Option<bool>)>> = parking_lot::Mutex::new(Vec::new());
-
-fn label_now(defer_while_typing: bool, ask_ime: bool) -> (String, bool) {
-    let fg = typing_window();
-    let Some(hkl) = foreground_hkl() else {
-        // Nothing to read (no window, or it closed): keep what the tile shows.
-        let last = sentinel::keyboard_label_cached();
-        return (if last.is_empty() { "–".into() } else { last }, false);
-    };
-    let langid = (hkl.0 as usize & 0xFFFF) as u16;
-    let mut deferred = false;
-    let native = if cjk(langid) && !fg.is_invalid() {
-        let key = fg.0 as isize;
-        let known = IME_MODE.lock().iter().find(|(w, _)| *w == key).map(|(_, mode)| *mode);
-        if let (Some(mode), false) = (known, ask_ime) {
-            mode
-        } else if defer_while_typing && ms_since_input() < 1_500 {
-            deferred = true;
-            known.flatten()
-        } else {
-            // Asking means two messages into the app's own IME window on its UI thread (Richard, 2026-12-09:
-            // Chinese input sometimes failed in WeChat), so it happens only after an event and never mid-typing.
-            let mode = ime_native_mode(fg);
-            let mut cache = IME_MODE.lock();
-            cache.retain(|(w, _)| *w != key);
-            cache.push((key, mode));
-            if cache.len() > 32 {
-                cache.remove(0);
-            }
-            mode
-        }
-    } else {
-        None
-    };
-    (layout_label(langid, native).unwrap_or_else(|| iso_code(hkl)), deferred)
-}
-
-/// A Shift tap or Ctrl+Space in a Chinese / Japanese / Korean IME: flip the window's known mode at once and return the
-/// new label (None: not a CJK keyboard, nothing to flip). An unknown mode counts as native (the IME's default), so the
-/// first tap shows 英; the quiet check after typing stops corrects a wrong guess (the toggle key can be turned off).
-pub fn flip_ime_mode() -> Option<String> {
-    let fg = typing_window();
-    let hkl = foreground_hkl()?;
-    let langid = (hkl.0 as usize & 0xFFFF) as u16;
-    if !cjk(langid) || fg.is_invalid() {
-        return None;
-    }
-    let key = fg.0 as isize;
-    let mut cache = IME_MODE.lock();
-    let now = cache.iter().find(|(w, _)| *w == key).and_then(|(_, mode)| *mode).unwrap_or(true);
-    cache.retain(|(w, _)| *w != key);
-    cache.push((key, Some(!now)));
-    if cache.len() > 32 {
-        cache.remove(0);
-    }
-    layout_label(langid, Some(!now))
-}
-
-fn ms_since_input() -> u32 {
-    use windows::Win32::System::SystemInformation::GetTickCount;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    unsafe {
-        let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-        if GetLastInputInfo(&mut info).as_bool() { GetTickCount().wrapping_sub(info.dwTime) } else { u32::MAX }
-    }
-}
-
 /// Primary language of a LANGID: Chinese, Japanese, Korean.
 fn cjk(langid: u16) -> bool {
     matches!(langid & 0x3FF, 0x04 | 0x11 | 0x12)
@@ -547,34 +479,6 @@ pub fn layout_label(langid: u16, native: Option<bool>) -> Option<String> {
         _ => return None,
     };
     Some(mark.to_string())
-}
-
-/// The IME's mode in the window with keyboard focus, asked the way Windows' own indicator does (the IME window's
-/// WM_IME_CONTROL): closed or not in native mode = typing Latin. 30 ms at most, never waits on a hung app.
-fn ime_native_mode(fg: HWND) -> Option<bool> {
-    use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
-    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG};
-    const WM_IME_CONTROL: u32 = 0x0283;
-    const IMC_GETCONVERSIONMODE: usize = 0x0001;
-    const IMC_GETOPENSTATUS: usize = 0x0005;
-    const IME_CMODE_NATIVE: usize = 0x0001;
-    unsafe {
-        let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-        let focus = if GetGUIThreadInfo(input_thread(fg), &mut gui).is_ok() && !gui.hwndFocus.is_invalid() { gui.hwndFocus } else { fg };
-        let ime = ImmGetDefaultIMEWnd(focus);
-        if ime.is_invalid() {
-            return None;
-        }
-        let ask = |what: usize| -> Option<usize> {
-            let mut out = 0usize;
-            let ok = SendMessageTimeoutW(ime, WM_IME_CONTROL, WPARAM(what), LPARAM(0), SMTO_ABORTIFHUNG, 30, Some(&mut out));
-            (ok.0 != 0).then_some(out)
-        };
-        if ask(IMC_GETOPENSTATUS)? == 0 {
-            return Some(false);
-        }
-        Some(ask(IMC_GETCONVERSIONMODE)? & IME_CMODE_NATIVE != 0)
-    }
 }
 
 /// Installed keyboards in Windows' order. shortcut: a row names the language only, so two layouts of one language look

@@ -875,11 +875,38 @@ pub async fn drop_send_folder(app: AppHandle, paths: Vec<String>) -> Result<usiz
     blocking(move || crate::win32::drop_verbs::send_to_folder(&paths, &folder)).await
 }
 
-/// Drop verbs: Taildrop the dropped files to the configured device; returns how many.
+/// Drop verbs: Taildrop the dropped files to one of the configured devices (Settings: names, comma-separated);
+/// returns how many. Only a configured name is accepted.
 #[tauri::command]
-pub async fn drop_taildrop(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
-    let device = app.state::<AppState>().settings.read().providers.taildrop_device.clone();
+pub async fn drop_taildrop(app: AppHandle, paths: Vec<String>, device: Option<String>) -> Result<usize, String> {
+    let configured = crate::win32::drop_verbs::devices(&app.state::<AppState>().settings.read().providers.taildrop_device);
+    let device = match device {
+        Some(d) => configured.into_iter().find(|c| c.eq_ignore_ascii_case(d.trim())).ok_or("That device is not in Settings")?,
+        None => configured.into_iter().next().unwrap_or_default(),
+    };
     blocking(move || crate::win32::drop_verbs::taildrop(&paths, &device)).await
+}
+
+/// syncfit: the last read of its widget.json.
+#[tauri::command]
+pub async fn syncfit_status() -> Result<crate::win32::syncfit::Status, String> {
+    blocking(|| Ok(crate::win32::syncfit::current())).await
+}
+
+/// syncfit: send files (dropped, or `None` for the files on the clipboard) through its headless enqueue.
+#[tauri::command]
+pub async fn syncfit_send(paths: Option<Vec<String>>) -> Result<crate::win32::syncfit::Send, String> {
+    blocking(move || {
+        let paths = match paths {
+            Some(p) => p,
+            None => crate::win32::clipboard::copied_files()?,
+        };
+        if paths.is_empty() {
+            return Err("No copied files on the clipboard (copy them in Explorer first)".into());
+        }
+        crate::win32::syncfit::send(&paths)
+    })
+    .await
 }
 
 // Presenting mode: while on, every bar blanks what others should not see on a shared screen (mail counts, revenue,
@@ -1049,6 +1076,7 @@ const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
     ("layout_migration_now", "now", "2x1", &["hidden-tray", "status", "clock"]),
     ("layout_migration_todoist", "todoist", "2x1", &["hidden-tray", "status", "clock"]),
     ("layout_migration_claude_sessions", "claude-sessions", "1x1", &["hidden-tray", "status", "clock"]),
+    ("layout_migration_syncfit", "syncfit", "1x1", &["hidden-tray", "status", "clock"]),
 ];
 
 /// Widgets removed once from existing layouts (re-adding them from the picker sticks).

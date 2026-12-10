@@ -13,6 +13,8 @@ import type {
   KeyboardLayoutEntry,
   MicState,
   CallState,
+  SyncfitSend,
+  SyncfitStatus,
   RecentItem,
   BrowserProfile,
   SunTimes,
@@ -175,7 +177,10 @@ export const ipc = {
   displayCount: () => invoke<number>("display_count"),
   dropCopyPaths: (paths: string[]) => invoke<void>("drop_copy_paths", { paths }),
   dropSendFolder: (paths: string[]) => invoke<number>("drop_send_folder", { paths }),
-  dropTaildrop: (paths: string[]) => invoke<number>("drop_taildrop", { paths }),
+  dropTaildrop: (paths: string[], device: string) => invoke<number>("drop_taildrop", { paths, device }),
+  syncfitStatus: () => invoke<SyncfitStatus>("syncfit_status"),
+  /** `null`: the files copied in Explorer (clipboard). */
+  syncfitSend: (paths: string[] | null) => invoke<SyncfitSend>("syncfit_send", { paths }),
   topProcesses: () => invoke<TopProcesses>("top_processes"),
   recentFiles: () => invoke<RecentItem[]>("recent_files"),
   /** Only paths from `recentFiles`; programs and scripts are revealed, never run. */
@@ -309,6 +314,8 @@ export interface AppEvents {
   /** The foreground input language / IME mode changed: the new label. */
   "keyboard:layout": string;
   "call:state": CallState;
+  /** syncfit's widget.json changed (backend watches its folder). */
+  "syncfit:status": SyncfitStatus;
   "displays:changed": number;
   /** A taskbar window appeared, closed, minimized / restored or was retitled (shell hook). */
   "apps:windows": null;

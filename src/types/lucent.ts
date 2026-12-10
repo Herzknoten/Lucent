@@ -663,6 +663,39 @@ export interface CallState {
   muted: boolean;
 }
 
+/** syncfit (backend win32/syncfit.rs): its widget.json, as Lucent read it. */
+export interface SyncfitItem {
+  path: string;
+  state: string;
+  reason: string | null;
+}
+export interface SyncfitSend {
+  seq: number | null;
+  at: string | null;
+  /** "explorer" | "lucent" | "drop-window" */
+  source: string | null;
+  files: number | null;
+  exit: number | null;
+  queued: number;
+  items: SyncfitItem[];
+  error: string | null;
+}
+export interface SyncfitStatus {
+  found: boolean;
+  supported: boolean;
+  heartbeatAt: string | null;
+  staleAfterS: number;
+  stopping: boolean;
+  peerConnected: boolean | null;
+  /** null: unknown (show « unknown », never 0). */
+  queue: { items: number; bytes: number; oldestAt: string | null; sending: boolean } | null;
+  lastReceiptAt: string | null;
+  lastError: { at: string | null; message: string } | null;
+  lastSend: SyncfitSend | null;
+  canSend: boolean;
+  sendProblem: string | null;
+}
+
 export interface MicState {
   available: boolean;
   name: string;

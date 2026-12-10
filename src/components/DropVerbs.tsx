@@ -1,15 +1,25 @@
 // Drop verbs (Richard, 2026-12-09): drag files onto the full bar and a row of verbs rises in the middle: keep on the
-// Shelf, copy the paths, make a Todoist task, copy into the send-to folder, Taildrop to the phone. Drop on one to
+// Shelf, copy the paths, make a Todoist task, copy into the send-to folder, hand to syncfit, Taildrop to each set device. Drop on one to
 // run it; anywhere else, the bar behaves as before (app icons still open the files, the Shelf tile still takes them).
 // The folder and phone verbs show only once they are set in Settings.
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ClipboardCopy, FolderInput, Inbox, ListTodo, Smartphone } from "lucide-react";
+import { ClipboardCopy, FolderInput, FolderSync, Inbox, ListTodo, Send, Smartphone } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, ipc } from "../lib/ipc";
-import { useSettings } from "../lib/hooks";
+import { useNow, useSettings } from "../lib/hooks";
+import { syncfitRunning, useSyncfit } from "../lib/syncfit";
 
-type VerbId = "shelf" | "path" | "todoist" | "folder" | "phone";
+type VerbId = "shelf" | "path" | "todoist" | "folder" | "syncfit" | `taildrop:${string}`;
+
+/** The Taildrop setting holds one or more device names, comma-separated (« iphone, rec-dev »). */
+export function taildropDevices(setting: string | undefined): string[] {
+  const out: string[] = [];
+  for (const d of (setting ?? "").split(/[,; ]+/).map((x) => x.trim())) {
+    if (/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(d) && !out.some((o) => o.toLowerCase() === d.toLowerCase())) out.push(d);
+  }
+  return out;
+}
 
 function baseName(p: string): string {
   return p.split(/[\\/]/).pop() || p;
@@ -23,7 +33,10 @@ export function DropVerbs() {
   const providers = useSettings()?.providers;
   const folder = providers?.dropFolder?.trim() ?? "";
   const folderLabel = providers?.dropFolderLabel?.trim() || baseName(folder.replace(/[\\/]+$/, "")) || "folder";
-  const device = providers?.taildropDevice?.trim() ?? "";
+  const devices = taildropDevices(providers?.taildropDevice);
+  const syncfit = useSyncfit();
+  const nowMs = useNow(60_000);
+  const syncfitOn = !!syncfit?.canSend && syncfitRunning(syncfit, nowMs);
   const [dragging, setDragging] = useState(false);
   const [hover, setHover] = useState<VerbId | null>(null);
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
@@ -34,7 +47,8 @@ export function DropVerbs() {
     { id: "path", label: "Copy path", icon: <ClipboardCopy size={15} /> },
     { id: "todoist", label: "Task", icon: <ListTodo size={15} /> },
     ...(folder ? [{ id: "folder" as const, label: `To ${folderLabel}`, icon: <FolderInput size={15} /> }] : []),
-    ...(device ? [{ id: "phone" as const, label: `To ${device}`, icon: <Smartphone size={15} /> }] : []),
+    ...(syncfitOn ? [{ id: "syncfit" as const, label: "syncfit", icon: <FolderSync size={15} /> }] : []),
+    ...devices.map((d) => ({ id: `taildrop:${d}` as const, label: `To ${d}`, icon: /phone|pad|pixel|galaxy/i.test(d) ? <Smartphone size={15} /> : <Send size={15} /> })),
   ];
 
   const say = (text: string, error = false) => {
@@ -51,6 +65,11 @@ export function DropVerbs() {
     const run = (verb: VerbId, paths: string[]) => {
       const n = paths.length;
       const done = (p: Promise<unknown>, text: (r: unknown) => string) => p.then((r) => say(text(r)), (e) => say(errorMessage(e), true));
+      if (verb.startsWith("taildrop:")) {
+        const device = verb.slice("taildrop:".length);
+        say(`Sending to ${device}…`);
+        return done(ipc.dropTaildrop(paths, device), (r) => `${plural(Number(r), "file")} sent to ${device}`);
+      }
       switch (verb) {
         case "shelf":
           return done(ipc.shelfAdd(paths), () => `${plural(n, "item")} on the Shelf`);
@@ -63,9 +82,13 @@ export function DropVerbs() {
         }
         case "folder":
           return done(ipc.dropSendFolder(paths), (r) => `${plural(Number(r), "file")} copied to ${folderLabel}`);
-        case "phone":
-          say(`Sending to ${device}…`);
-          return done(ipc.dropTaildrop(paths), (r) => `${plural(Number(r), "file")} sent to ${device}`);
+        case "syncfit":
+          say("Handing to syncfit…");
+          return done(ipc.syncfitSend(paths), (r) => {
+            const s = r as { queued: number; files: number | null };
+            const left = (s.files ?? n) - s.queued;
+            return `${plural(s.queued, "file")} queued for syncfit${left > 0 ? `, ${left} refused (see its tile)` : ""}`;
+          });
       }
     };
     const off = getCurrentWebview().onDragDropEvent(({ payload }) => {
@@ -88,7 +111,7 @@ export function DropVerbs() {
     return () => void off.then((f) => f());
     // folderLabel / device only shape the messages; the listener reads them fresh on the next mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [folderLabel, device]);
+  }, [folderLabel]);
 
   if (!dragging && !note) return null;
   return (

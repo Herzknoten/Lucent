@@ -136,7 +136,7 @@ const SEARCH_PALETTE: LayoutItem = { instanceId: "search-palette", widgetId: "se
 /** Full-width bar, Windows-style: apps on the left, widgets in the middle, the tray side (status, toggles, clock)
  * on the right. Zones are CSS `order` inside the one strip, so drag-reorder and the magnifier work as before. */
 const LEFT_ZONE = new Set(["apps", "search", "desktops"]);
-const RIGHT_ZONE = new Set(["claude-sessions", "hidden-tray", "keep-awake", "status", "quick-toggles", "network", "battery", "volume", "brightness", "mic", "keyboard", "usb", "alerts", "clock"]);
+const RIGHT_ZONE = new Set(["claude-sessions", "syncfit", "hidden-tray", "keep-awake", "status", "quick-toggles", "network", "battery", "volume", "brightness", "mic", "keyboard", "usb", "alerts", "clock"]);
 /** App icon size on the full-width bar, by bar height, from Windows itself: the 40 px Windows 10 taskbar and the 48 px
  *  Windows 11 taskbar both draw 24 px app icons; the 30 px « small buttons » taskbar drew 16 px. Half the bar height
  *  (the old rule) gave 20 px at 40 px, a step smaller than Windows (Richard, 2026-12-09). */
@@ -171,6 +171,17 @@ export function DockContainer() {
   // Full-width bar: the strip shows zone order (left, middle, right), so drag-reorder, the context menu and persist
   // all work on that same order; a reorder then saves the layout zone-sorted.
   const layout = useMemo(() => (full && rawLayout ? zoneSorted(rawLayout) : rawLayout), [rawLayout, full]);
+  /** Middle-zone tiles that can shrink to 1x1 when the full bar overflows, rightmost first. */
+  const squeezable = useMemo(
+    () =>
+      full
+        ? (layout ?? [])
+            .filter((it) => zoneOrder(it.widgetId) === 2 && (it.span === "2x1" || it.span === "3x1") && getWidget(it.widgetId)?.sizes.includes("1x1"))
+            .map((it) => it.instanceId)
+            .reverse()
+        : [],
+    [layout, full],
+  );
   const [drag, setDrag] = useState<Drag | null>(null);
   const [instant, setInstant] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number; instanceId: string | null } | null>(null);
@@ -228,9 +239,31 @@ export function DockContainer() {
   // Full bar: the middle zone is centred on the screen, like the Windows 11 taskbar, not between the left and right
   // zones (it moved whenever an app or tray icon came or went). The shorter side's spacer takes the difference.
   const [centerShift, setCenterShift] = useState(0);
+  // Full bar too crowded (Richard, 2026-12-09: « too much in the center, the right side is bleeding »): the middle's
+  // wide tiles drop to 1x1 one by one, rightmost first, until the strip fits; the tray side and clock never clip.
+  // Starts over when the layout or the bar's width changes.
+  const [squeeze, setSqueeze] = useState(0);
+  const squeezeAt = useRef<number | null>(null);
+  useEffect(() => {
+    squeezeAt.current = null;
+    setSqueeze(0);
+  }, [layout]);
   useEffect(() => {
     if (!full) return;
     const measure = () => {
+      const strip = scrollRef.current;
+      if (strip) {
+        if (squeezeAt.current !== null && squeezeAt.current !== window.innerWidth) {
+          squeezeAt.current = null;
+          setSqueeze(0);
+          return;
+        }
+        if (strip.scrollWidth - strip.clientWidth > 1 && squeeze < squeezable.length) {
+          squeezeAt.current = window.innerWidth;
+          setSqueeze(squeeze + 1);
+          return;
+        }
+      }
       let leftEdge = 0;
       let rightEdge = window.innerWidth;
       for (const el of itemRefs.current.values()) {
@@ -867,7 +900,8 @@ export function DockContainer() {
             if (!def || settings?.disabledModules?.includes(def.id)) return null;
             if (!shownIn(item, barContext)) return null;
             // Side dock: every tile at 1x1; widgets that only exist wide stay in the layout but are not shown.
-            const span = !vertical || item.span === "auto" ? item.span : def.sizes.includes("1x1") ? "1x1" : null;
+            const squeezed = full && squeezable.indexOf(item.instanceId) >= 0 && squeezable.indexOf(item.instanceId) < squeeze;
+            const span = squeezed ? "1x1" : !vertical || item.span === "auto" ? item.span : def.sizes.includes("1x1") ? "1x1" : null;
             if (!span) return null;
             const Component = def.component;
             return (
