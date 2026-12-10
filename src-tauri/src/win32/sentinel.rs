@@ -201,6 +201,11 @@ pub fn set_keyboard_watch(label: &str, on: bool) {
     }
 }
 
+/// The watcher's last label, without reading anything.
+pub fn keyboard_label_cached() -> String {
+    KEYBOARD_LABEL.lock().clone()
+}
+
 /// The last label the watcher saw ("ENG", "中"); empty before its first tick.
 pub fn keyboard_label() -> String {
     let now = KEYBOARD_LABEL.lock().clone();

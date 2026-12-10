@@ -393,12 +393,32 @@ fn input_thread(fg: HWND) -> u32 {
     }
 }
 
-fn foreground_layout() -> HKL {
-    unsafe {
-        let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
-        let thread = if fg.is_invalid() { 0 } else { input_thread(fg) };
-        GetKeyboardLayout(thread)
+/// The window the user types in: the foreground window as Windows has it right now, unless it is one of Lucent's own
+/// (a click on the bar), then the last one that was not. Read at the moment, not from the foreground hook's store:
+/// on 2.1.5-40..42 the stored window could be stale after Alt+Tab into WeChat (Richard, 2026-12-09), and a stale or
+/// closed window has no thread, which made GetKeyboardLayout(0) answer with Lucent's own keyboard: ENG.
+fn typing_window() -> HWND {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let now = unsafe { GetForegroundWindow() };
+    let ours = |h: HWND| super::apps_enum::window_pid(h) == std::process::id();
+    if !now.is_invalid() && !ours(now) {
+        return now;
     }
+    HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void)
+}
+
+/// The typing window's keyboard; None when there is no such window or its thread is gone (never Lucent's own).
+fn foreground_hkl() -> Option<HKL> {
+    let fg = typing_window();
+    if fg.is_invalid() {
+        return None;
+    }
+    let thread = input_thread(fg);
+    (thread != 0).then(|| unsafe { GetKeyboardLayout(thread) })
+}
+
+fn foreground_layout() -> HKL {
+    foreground_hkl().unwrap_or_default()
 }
 
 fn installed_layouts() -> Vec<HKL> {
@@ -421,10 +441,20 @@ pub fn keyboard_layout() -> String {
 /// label carries the last known mode and the caller reads again shortly.
 /// One line for the diagnostics log: the window read, its input thread and HKL, and the label shown.
 pub fn keyboard_probe(label: &str) -> String {
-    let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let fg = typing_window();
     let thread = if fg.is_invalid() { 0 } else { input_thread(fg) };
-    let hkl = unsafe { GetKeyboardLayout(thread) };
-    format!("hwnd={:#x} thread={thread} hkl={:#x} label={label}", fg.0 as usize, hkl.0 as usize)
+    let hkl = foreground_hkl().map(|h| h.0 as usize).unwrap_or(0);
+    let line = format!(
+        "{} read hwnd={:#x} thread={thread} hkl={hkl:#x} label={label} | GetForegroundWindow={:#x} stored={:#x}",
+        chrono::Utc::now().format("%H:%M:%S"),
+        fg.0 as usize,
+        unsafe { GetForegroundWindow() }.0 as usize,
+        sentinel::last_external_foreground() as usize,
+    );
+    // The last read, for checking from outside without a bug report (overwritten each time, one line).
+    let _ = std::fs::write(std::env::temp_dir().join("lucent-keyboard-probe.txt"), &line);
+    line
 }
 
 /// `ask_ime`: a key that can flip the IME mode was pressed, so a known mode is asked again.
@@ -437,8 +467,12 @@ pub fn keyboard_layout_read(ask_ime: bool) -> (String, bool) {
 static IME_MODE: parking_lot::Mutex<Vec<(isize, Option<bool>)>> = parking_lot::Mutex::new(Vec::new());
 
 fn label_now(defer_while_typing: bool, ask_ime: bool) -> (String, bool) {
-    let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
-    let hkl = foreground_layout();
+    let fg = typing_window();
+    let Some(hkl) = foreground_hkl() else {
+        // Nothing to read (no window, or it closed): keep what the tile shows.
+        let last = sentinel::keyboard_label_cached();
+        return (if last.is_empty() { "–".into() } else { last }, false);
+    };
     let langid = (hkl.0 as usize & 0xFFFF) as u16;
     let mut deferred = false;
     let native = if cjk(langid) && !fg.is_invalid() {
@@ -543,7 +577,7 @@ pub fn keyboard_layouts() -> Vec<KeyboardLayoutEntry> {
 /// language for all). Only a keyboard Windows lists is posted.
 pub fn set_keyboard_layout(hkl: i64) -> Result<(), String> {
     let hkl = installed_layouts().into_iter().find(|h| h.0 as isize as i64 == hkl).ok_or_else(|| "this keyboard is not installed".to_string())?;
-    let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
+    let fg = typing_window();
     if fg.is_invalid() {
         return Err("no foreground window to switch".into());
     }
