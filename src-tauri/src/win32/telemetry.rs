@@ -414,33 +414,51 @@ fn installed_layouts() -> Vec<HKL> {
 /// languages, following the IME's mode (中 / 英 for Chinese, あ / A for Japanese, 한 / A for Korean: Richard,
 /// 2026-12-09, « instead of ZHO show 中 »), else the ISO 639-2 code ("ENG", "FRA"). On demand: never defers.
 pub fn keyboard_layout() -> String {
-    label_now(false).0
+    label_now(false, false).0
 }
 
 /// The watcher's read (sentinel): `.1` is true when the IME mode was not asked because the user is typing, so the
 /// label carries the last known mode and the caller reads again shortly.
-pub fn keyboard_layout_read() -> (String, bool) {
-    label_now(true)
+/// One line for the diagnostics log: the window read, its input thread and HKL, and the label shown.
+pub fn keyboard_probe(label: &str) -> String {
+    let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
+    let thread = if fg.is_invalid() { 0 } else { input_thread(fg) };
+    let hkl = unsafe { GetKeyboardLayout(thread) };
+    format!("hwnd={:#x} thread={thread} hkl={:#x} label={label}", fg.0 as usize, hkl.0 as usize)
 }
 
-/// Last known IME mode per window, so a deferred read keeps showing it.
-static IME_MODE: parking_lot::Mutex<Option<(isize, Option<bool>)>> = parking_lot::Mutex::new(None);
+/// `ask_ime`: a key that can flip the IME mode was pressed, so a known mode is asked again.
+pub fn keyboard_layout_read(ask_ime: bool) -> (String, bool) {
+    label_now(true, ask_ime)
+}
 
-fn label_now(defer_while_typing: bool) -> (String, bool) {
+/// Last known IME mode per window (a few dozen at most): a window switch shows it without asking the app, and a
+/// deferred read keeps showing it.
+static IME_MODE: parking_lot::Mutex<Vec<(isize, Option<bool>)>> = parking_lot::Mutex::new(Vec::new());
+
+fn label_now(defer_while_typing: bool, ask_ime: bool) -> (String, bool) {
     let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
     let hkl = foreground_layout();
     let langid = (hkl.0 as usize & 0xFFFF) as u16;
     let mut deferred = false;
     let native = if cjk(langid) && !fg.is_invalid() {
         let key = fg.0 as isize;
-        if defer_while_typing && ms_since_input() < 400 {
+        let known = IME_MODE.lock().iter().find(|(w, _)| *w == key).map(|(_, mode)| *mode);
+        if let (Some(mode), false) = (known, ask_ime) {
+            mode
+        } else if defer_while_typing && ms_since_input() < 400 {
             deferred = true;
-            IME_MODE.lock().filter(|(w, _)| *w == key).and_then(|(_, mode)| mode)
+            known.flatten()
         } else {
             // Asking means two messages into the app's own IME window on its UI thread (Richard, 2026-12-09:
             // Chinese input sometimes failed in WeChat), so it happens only after an event and never mid-typing.
             let mode = ime_native_mode(fg);
-            *IME_MODE.lock() = Some((key, mode));
+            let mut cache = IME_MODE.lock();
+            cache.retain(|(w, _)| *w != key);
+            cache.push((key, mode));
+            if cache.len() > 32 {
+                cache.remove(0);
+            }
             mode
         }
     } else {

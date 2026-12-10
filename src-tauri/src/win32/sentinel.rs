@@ -85,14 +85,32 @@ static CALLBACK: OnceCell<Callback> = OnceCell::new();
 ///   * a key that switches language or IME mode was released (Shift, Ctrl, Alt, Win, Space, the IME keys), seen
 ///     through raw input. Raw input is delivered to this window after the fact: it never sits between a key and the
 ///     app the way a keyboard hook does, and only the key code is looked at.
-/// Every read is one-shot (`KEYBOARD_TIMER` armed once per burst of events). The CJK mode question goes to the app's
+/// Each event starts a short burst of one-shot reads (`KEYBOARD_FOLLOW_MS`), then nothing until the next event. The CJK mode question goes to the app's
 /// IME only when the user has not typed for 400 ms; otherwise the read waits and tries again, at most 10 times.
 static KEYBOARD_LABEL: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
 const KEYBOARD_TIMER: usize = 0x4B42;
-/// After an event: let the app apply the switch before reading.
-const KEYBOARD_SETTLE_MS: u32 = 120;
 const KEYBOARD_RETRY_MS: u32 = 400;
 static KEYBOARD_RETRIES: AtomicU8 = AtomicU8::new(0);
+/// After an event, reads at these times (ms after it), then nothing until the next event. Several, because an app
+/// applies its saved input language only once it handles its own activation: a Qt app such as WeChat can take a
+/// while, and a single early read kept ENG (Richard, 2026-12-09, Alt+Tab into WeChat).
+const KEYBOARD_FOLLOW_MS: [u32; 4] = [120, 400, 1_000, 2_500];
+static KEYBOARD_STEP: AtomicU8 = AtomicU8::new(0);
+/// The burst came from a key that can flip the IME mode: ask the IME again even if its mode for the window is known.
+static KEYBOARD_ASK_IME: AtomicBool = AtomicBool::new(false);
+
+/// A new burst of reads after an event.
+fn keyboard_event(hwnd: HWND, ask_ime: bool) {
+    if !keyboard_watched() {
+        return;
+    }
+    KEYBOARD_RETRIES.store(0, Ordering::SeqCst);
+    KEYBOARD_STEP.store(0, Ordering::SeqCst);
+    if ask_ime {
+        KEYBOARD_ASK_IME.store(true, Ordering::SeqCst);
+    }
+    schedule_keyboard_read(hwnd, KEYBOARD_FOLLOW_MS[0]);
+}
 /// winuser.h: HSHELL_LANGUAGE.
 const HSHELL_LANGUAGE: usize = 8;
 
@@ -100,7 +118,7 @@ const HSHELL_LANGUAGE: usize = 8;
 pub fn keyboard_nudge() {
     let hwnd = HWND_SENTINEL.load(Ordering::SeqCst);
     if hwnd != 0 {
-        let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut core::ffi::c_void)), WM_APP_KEYBOARD_NUDGE, WPARAM(0), LPARAM(0)) };
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut core::ffi::c_void)), WM_APP_KEYBOARD_NUDGE, WPARAM(1), LPARAM(0)) };
     }
 }
 
@@ -286,26 +304,34 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_INPUT => {
-            if released_key(lparam).is_some_and(switches_input) && keyboard_watched() {
-                KEYBOARD_RETRIES.store(0, Ordering::SeqCst);
-                schedule_keyboard_read(hwnd, KEYBOARD_SETTLE_MS);
+            if released_key(lparam).is_some_and(switches_input) {
+                keyboard_event(hwnd, true);
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_APP_KEYBOARD_NUDGE => {
-            if keyboard_watched() {
-                KEYBOARD_RETRIES.store(0, Ordering::SeqCst);
-                schedule_keyboard_read(hwnd, KEYBOARD_SETTLE_MS);
-            }
+            // wParam 1: a pick in the tile's list (the mode may differ); 0: a foreground change.
+            keyboard_event(hwnd, wparam.0 != 0);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == KEYBOARD_TIMER => {
             // One-shot.
             let _ = unsafe { KillTimer(Some(hwnd), KEYBOARD_TIMER) };
-            let (label, deferred) = super::telemetry::keyboard_layout_read();
+            let (label, deferred) = super::telemetry::keyboard_layout_read(KEYBOARD_ASK_IME.load(Ordering::SeqCst));
             if deferred && KEYBOARD_RETRIES.fetch_add(1, Ordering::SeqCst) < 10 {
                 // Typing: the IME mode is asked once the keys go quiet; meanwhile the label below is the last known.
                 schedule_keyboard_read(hwnd, KEYBOARD_RETRY_MS);
+            } else {
+                if !deferred {
+                    KEYBOARD_ASK_IME.store(false, Ordering::SeqCst);
+                }
+                let step = KEYBOARD_STEP.fetch_add(1, Ordering::SeqCst) as usize + 1;
+                if let Some(next) = KEYBOARD_FOLLOW_MS.get(step) {
+                    schedule_keyboard_read(hwnd, next - KEYBOARD_FOLLOW_MS[step - 1]);
+                } else if step == KEYBOARD_FOLLOW_MS.len() {
+                    // The burst's last read, in the diagnostics log: what Lucent saw, to compare with the app's own.
+                    crate::diagnostics::action("keyboard", &super::telemetry::keyboard_probe(&label));
+                }
             }
             let changed = {
                 let mut last = KEYBOARD_LABEL.lock();
@@ -327,6 +353,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 *KEYBOARD_LABEL.lock() = String::new();
                 raw_keyboard(hwnd, true);
                 KEYBOARD_RETRIES.store(0, Ordering::SeqCst);
+                KEYBOARD_STEP.store(0, Ordering::SeqCst);
+                KEYBOARD_ASK_IME.store(true, Ordering::SeqCst);
                 schedule_keyboard_read(hwnd, 1);
             } else {
                 raw_keyboard(hwnd, false);
@@ -373,10 +401,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let shell = SHELLHOOK_MSG.load(Ordering::SeqCst);
             if shell != 0 && msg == shell {
                 if wparam.0 == HSHELL_LANGUAGE {
-                    if keyboard_watched() {
-                        KEYBOARD_RETRIES.store(0, Ordering::SeqCst);
-                        schedule_keyboard_read(hwnd, KEYBOARD_SETTLE_MS);
-                    }
+                    keyboard_event(hwnd, false);
                 } else if wparam.0 == HSHELL_FLASH {
                     dispatch(SentinelEvent::Flash(lparam.0));
                 } else if shell_changes_windows(wparam.0) {
