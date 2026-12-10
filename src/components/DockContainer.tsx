@@ -314,7 +314,7 @@ export function DockContainer() {
   // « Effet de bulle »: solid themes also run the shader (over a flat colour) so their capsule can swell.
   const bulgeOn = settings?.glassBulge ?? true;
   // Fully transparent: no shader at all (it would paint a capsule), so no capture and no bulge either.
-  const glass = !clear && theme.id !== "transparent" && (theme.usesGlassShader || bulgeOn);
+  const glass = !clear && theme.id !== "transparent" && theme.id !== "windows-dark" && (theme.usesGlassShader || bulgeOn);
   // Extra docks paint the theme's surface unless « Verre liquide sur tous les écrans » gives them their own capture.
   // Snapshot mode (« Visible dans les captures ») has none for them (extra_loop): waiting for a frame left them on the
   // CSS fallback, without the shader and its bulge.
@@ -782,6 +782,36 @@ export function DockContainer() {
   // ------------------------------------------------------------ render
 
   const hidden = fullscreen;
+  // « Windows 11 dark »: the real taskbar acrylic (DWM, behind the bar) follows the capsule; none otherwise.
+  const acrylic = theme.id === "windows-dark" && !clear && !hidden;
+  useEffect(() => {
+    const pill = pillRef.current;
+    if (!acrylic || !pill) {
+      void ipc.setBarBackdrop(null, window.innerWidth, 0).catch(() => undefined);
+      return;
+    }
+    let last = "";
+    const send = () => {
+      const r = pill.getBoundingClientRect();
+      const rect: [number, number, number, number] = [r.left, r.top, r.width, r.height];
+      const key = JSON.stringify([rect, window.innerWidth, dockRadius]);
+      if (key === last) return;
+      last = key;
+      void ipc.setBarBackdrop(rect, window.innerWidth, dockRadius).catch(() => (last = ""));
+    };
+    const ro = new ResizeObserver(send);
+    ro.observe(pill);
+    window.addEventListener("resize", send);
+    // Transitions (size, position) that no observer reports.
+    const tick = window.setInterval(send, 1000);
+    send();
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", send);
+      window.clearInterval(tick);
+      void ipc.setBarBackdrop(null, window.innerWidth, 0).catch(() => undefined);
+    };
+  }, [acrylic, dockRadius]);
   const snapDy = drag?.kind === "snap" ? drag.dy : 0;
   const ambientVars = Object.fromEntries([0, 1, 2].map((i) => [`--lb-amb-${i + 1}`, ambient[i] ?? ambient[0] ?? "transparent"]));
   const pillStyle: CSSProperties = {

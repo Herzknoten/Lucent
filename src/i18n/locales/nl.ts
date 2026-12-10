@@ -214,6 +214,8 @@ export const nl: Dictionary = {
   "theme.black.desc": "Pikzwart, haarfijne rand",
   "theme.transparent.name": "Volledig transparant",
   "theme.transparent.desc": "Geen vulling, haarfijne rand",
+  "theme.windows-dark.name": "Windows 11 donker",
+  "theme.windows-dark.desc": "Het wazige acryl van de taakbalk",
   "theme.obsidian.name": "Obsidiaanzwart",
   "theme.obsidian.desc": "De kleuren van het Lucent-pictogram",
   "theme.cobalt.name": "Kobaltblauw",

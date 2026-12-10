@@ -214,6 +214,8 @@ export const tr: Dictionary = {
   "theme.black.desc": "Simsiyah, ince kenar",
   "theme.transparent.name": "Tamamen saydam",
   "theme.transparent.desc": "Dolgu yok, ince kenar",
+  "theme.windows-dark.name": "Windows 11 koyu",
+  "theme.windows-dark.desc": "Görev çubuğunun bulanık akriliği",
   "theme.obsidian.name": "Obsidyen siyahı",
   "theme.obsidian.desc": "Lucent simgesinin renkleri",
   "theme.cobalt.name": "Kobalt mavisi",

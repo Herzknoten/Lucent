@@ -214,6 +214,8 @@ export const ru: Dictionary = {
   "theme.black.desc": "Глубокий чёрный, тонкая кромка",
   "theme.transparent.name": "Полностью прозрачная",
   "theme.transparent.desc": "Без заливки, тонкая кромка",
+  "theme.windows-dark.name": "Windows 11 тёмная",
+  "theme.windows-dark.desc": "Размытый акрил панели задач",
   "theme.obsidian.name": "Обсидиановый чёрный",
   "theme.obsidian.desc": "Цвета значка Lucent",
   "theme.cobalt.name": "Кобальтовый синий",

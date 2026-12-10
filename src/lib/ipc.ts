@@ -67,6 +67,8 @@ export const ipc = {
   /** `rects` in CSS px; `cssWidth` = window.innerWidth (the backend derives the real scale from it). */
   setHitRegions: (rects: HitRect[], captureAll: boolean, hold: boolean, cssWidth: number) =>
     invoke<void>("set_hit_regions", { rects, captureAll, hold, cssWidth }),
+  /** « Windows 11 dark »: the taskbar's acrylic under the bar (`rect` CSS px, `cssWidth` = window.innerWidth), or none. */
+  setBarBackdrop: (rect: HitRect | null, cssWidth: number, radius: number) => invoke<void>("set_bar_backdrop", { rect, cssWidth, radius }),
   snapDockToCursor: () => invoke<DockPosition>("snap_dock_to_cursor"),
   setDockPosition: (position: DockPosition) => invoke<void>("set_dock_position", { position }),
   setTaskbarMode: (mode: TaskbarMode) => invoke<void>("set_taskbar_mode", { mode }),

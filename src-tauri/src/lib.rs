@@ -135,12 +135,18 @@ pub fn run() {
             .iter()
             .any(|addr| std::net::TcpStream::connect_timeout(addr, std::time::Duration::from_millis(500)).is_ok());
         if !vite_up {
+            win32::exit_log("start refused: dev build without its Vite server");
             return;
         }
     }
 
+    // Every start and every refusal is logged (2026-12-10: after a reboot Lucent did not come up and left no trace, so
+    // a launch that never happened could not be told from one that quit at once).
+    let since_boot = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    win32::exit_log(&format!("start {} ({} s after boot)", env!("CARGO_PKG_VERSION"), since_boot));
     // Invariant 4: refuse to start (and touch nothing) when another instance is running.
     let Some(instance_guard) = win32::acquire_single_instance() else {
+        win32::exit_log("start refused: another Lucent holds the single-instance mutex");
         return;
     };
     // Before anything below opens %APPDATA%\lucent (taskbar state, db) or creates the WebView2 profile.
@@ -196,6 +202,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
+            commands::set_bar_backdrop,
             commands::update_settings,
             commands::get_dock_layout,
             commands::set_hit_regions,

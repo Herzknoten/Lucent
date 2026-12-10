@@ -214,6 +214,8 @@ export const fa: Dictionary = {
   "theme.black.desc": "سیاه مطلق، لبه باریک",
   "theme.transparent.name": "کاملاً شفاف",
   "theme.transparent.desc": "بدون پس‌زمینه، لبه باریک",
+  "theme.windows-dark.name": "Windows 11 تیره",
+  "theme.windows-dark.desc": "آکریلیک مات نوار وظیفه",
   "theme.obsidian.name": "مشکی ابسیدین",
   "theme.obsidian.desc": "رنگ‌های نماد Lucent",
   "theme.cobalt.name": "آبی کبالتی",

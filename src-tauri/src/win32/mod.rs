@@ -1,5 +1,6 @@
 pub mod app_search;
 pub mod appbar;
+pub mod backdrop;
 pub mod bluetooth;
 pub mod calls;
 pub mod brightness;

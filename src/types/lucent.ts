@@ -10,7 +10,9 @@ export type ThemeId =
   | "liquid-glass" | "matte-glass" | "white" | "beige" | "black"
   | "obsidian" | "cobalt" | "purple" | "teal" | "frost" | "rose" | "orange" | "cerulean"
   /** Fully transparent: no fill on the bar or its pills, only a hairline; icons and text sit on the wallpaper. */
-  | "transparent";
+  | "transparent"
+  /** The Windows 11 dark taskbar: DWM acrylic (the desktop behind it blurred and tinted), flat tiles. */
+  | "windows-dark";
 /** Extra small · Small (`compact`, its historic id) · Medium · Large. */
 export type SizePreset = "xs" | "compact" | "medium" | "large";
 export type DockPosition = "bottom" | "top" | "left" | "right";

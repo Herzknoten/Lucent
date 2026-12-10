@@ -722,6 +722,8 @@ function AppearanceTab({ s }: { s: Settings }) {
                   style={{
                     background: id === "transparent"
                       ? "repeating-conic-gradient(rgb(255 255 255 / 0.22) 0 25%, transparent 0 50%) 0 0 / 11px 11px"
+                      : id === "windows-dark"
+                      ? "linear-gradient(rgb(28 28 28 / 0.72), rgb(28 28 28 / 0.72)), linear-gradient(135deg in oklch, rgb(70 110 200), rgb(150 90 160))"
                       : tokens.usesGlassShader
                       ? `radial-gradient(circle at 32% 28%, rgb(255 255 255 / 0.55), transparent 42%), linear-gradient(${tokens.surface}, ${tokens.surface}), linear-gradient(135deg in oklch, rgb(120 160 255), rgb(255 140 190))`
                       : `radial-gradient(circle at 32% 28%, rgb(255 255 255 / 0.35), transparent 45%), ${tokens.surface}`,

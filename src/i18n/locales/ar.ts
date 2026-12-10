@@ -214,6 +214,8 @@ export const ar: Dictionary = {
   "theme.black.desc": "أسود حالك، حافة رفيعة",
   "theme.transparent.name": "شفاف بالكامل",
   "theme.transparent.desc": "بلا خلفية، حافة رفيعة",
+  "theme.windows-dark.name": "Windows 11 داكن",
+  "theme.windows-dark.desc": "أكريليك شريط المهام الضبابي",
   "theme.obsidian.name": "أسود سبجي",
   "theme.obsidian.desc": "ألوان أيقونة Lucent",
   "theme.cobalt.name": "أزرق كوبالتي",

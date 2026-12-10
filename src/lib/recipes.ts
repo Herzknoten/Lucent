@@ -12,7 +12,7 @@ export const RECIPE_VERSION = 1;
 const MAX_ITEMS = 60;
 const MAX_BYTES = 256 * 1024;
 
-const THEME_IDS: ThemeId[] = ["liquid-glass", "matte-glass", "white", "beige", "black", "obsidian", "cobalt", "purple", "teal", "frost", "rose", "orange", "cerulean", "transparent"];
+const THEME_IDS: ThemeId[] = ["liquid-glass", "matte-glass", "white", "beige", "black", "obsidian", "cobalt", "purple", "teal", "frost", "rose", "orange", "cerulean", "transparent", "windows-dark"];
 const SIZE_IDS: SizePreset[] = ["xs", "compact", "medium", "large"];
 const POSITIONS: DockPosition[] = ["bottom", "top", "left", "right"];
 const TINTS: GlassTint[] = ["clear", "azure", "violet", "mint", "smoke", "rose", "amber", "ocean"];

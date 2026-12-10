@@ -214,6 +214,8 @@ export const zh: Dictionary = {
   "theme.black.desc": "纯黑，极细边缘",
   "theme.transparent.name": "完全透明",
   "theme.transparent.desc": "无填充，极细边缘",
+  "theme.windows-dark.name": "Windows 11 深色",
+  "theme.windows-dark.desc": "任务栏的模糊亚克力效果",
   "theme.obsidian.name": "黑曜石黑",
   "theme.obsidian.desc": "Lucent 图标的配色",
   "theme.cobalt.name": "钴蓝",

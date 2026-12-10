@@ -214,6 +214,8 @@ export const ja: Dictionary = {
   "theme.black.desc": "漆黒、極細の縁",
   "theme.transparent.name": "完全に透明",
   "theme.transparent.desc": "塗りなし、極細の縁",
+  "theme.windows-dark.name": "Windows 11 ダーク",
+  "theme.windows-dark.desc": "タスクバーのぼかしアクリル",
   "theme.obsidian.name": "オブシディアンブラック",
   "theme.obsidian.desc": "Lucent アイコンの色",
   "theme.cobalt.name": "コバルトブルー",

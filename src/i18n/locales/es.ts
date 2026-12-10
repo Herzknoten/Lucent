@@ -214,6 +214,8 @@ export const es: Dictionary = {
   "theme.black.desc": "Negro total, borde fino",
   "theme.transparent.name": "Totalmente transparente",
   "theme.transparent.desc": "Sin relleno, borde fino",
+  "theme.windows-dark.name": "Windows 11 oscuro",
+  "theme.windows-dark.desc": "El acrílico difuminado de la barra de tareas",
   "theme.obsidian.name": "Negro obsidiana",
   "theme.obsidian.desc": "Los colores del icono de Lucent",
   "theme.cobalt.name": "Azul cobalto",

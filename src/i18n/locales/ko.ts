@@ -214,6 +214,8 @@ export const ko: Dictionary = {
   "theme.black.desc": "칠흑, 가는 테두리",
   "theme.transparent.name": "완전 투명",
   "theme.transparent.desc": "채우기 없음, 가는 테두리",
+  "theme.windows-dark.name": "Windows 11 다크",
+  "theme.windows-dark.desc": "작업 표시줄의 흐린 아크릴",
   "theme.obsidian.name": "옵시디언 블랙",
   "theme.obsidian.desc": "Lucent 아이콘의 색",
   "theme.cobalt.name": "코발트 블루",
