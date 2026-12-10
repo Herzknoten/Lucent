@@ -1083,6 +1083,28 @@ const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
 /// Wi-Fi / Bluetooth / Focus now live in the Windows-button system menu.
 const LAYOUT_REMOVALS: &[(&str, &str)] = &[("layout_remove_quick_toggles", "quick-toggles")];
 
+/// Tiles that make sense once per bar: a second copy is dropped on load, the first kept (Richard, 2026-12-09: « two
+/// tasks widget showing, just show one »).
+const SINGLE_INSTANCE: &[&str] = &["todoist", "now", "claude-sessions", "syncfit", "hidden-tray", "status", "clock", "keyboard", "apps", "start-button"];
+
+/// Drop later copies of single-instance tiles; true when the layout changed.
+pub fn dedupe_single(layout: &mut Vec<Value>) -> bool {
+    let before = layout.len();
+    let mut seen: Vec<String> = Vec::new();
+    layout.retain(|i| {
+        let Some(w) = i.get("widgetId").and_then(|w| w.as_str()) else { return true };
+        if !SINGLE_INSTANCE.contains(&w) {
+            return true;
+        }
+        if seen.iter().any(|s| s == w) {
+            return false;
+        }
+        seen.push(w.to_string());
+        true
+    });
+    layout.len() != before
+}
+
 /// Remove every instance of `widget_id`; true when the layout changed.
 pub fn remove_widget(layout: &mut Vec<Value>, widget_id: &str) -> bool {
     let before = layout.len();
@@ -1141,6 +1163,7 @@ pub fn get_layout(state: State<'_, AppState>) -> Option<Value> {
     let mut layout: Value = state.db.kv_get("layout").and_then(|json| serde_json::from_str(&json).ok())?;
     if let Some(items) = layout.as_array_mut() {
         let mut changed = drop_retired(items);
+        changed |= dedupe_single(items);
         for (flag, widget) in LAYOUT_REMOVALS {
             if state.db.kv_get(flag).is_none() {
                 changed |= remove_widget(items, widget);
@@ -1225,6 +1248,18 @@ pub fn clear_done_todos(state: State<'_, AppState>, list: String) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_tasks_tile_is_dropped_and_the_first_kept() {
+        let mut layout: Vec<Value> = serde_json::from_str(
+            r#"[{"instanceId":"t1","widgetId":"todoist","span":"2x1"},{"instanceId":"n1","widgetId":"notes","span":"1x1"},{"instanceId":"n2","widgetId":"notes","span":"1x1"},{"instanceId":"todoist-default","widgetId":"todoist","span":"2x1"},{"instanceId":"c","widgetId":"clock","span":"1x1"}]"#,
+        )
+        .unwrap();
+        assert!(dedupe_single(&mut layout));
+        let ids: Vec<&str> = layout.iter().map(|i| i["instanceId"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["t1", "n1", "n2", "c"]);
+        assert!(!dedupe_single(&mut layout));
+    }
 
     #[test]
     fn volume_widget_is_added_once_before_the_clock() {
