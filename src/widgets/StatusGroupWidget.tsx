@@ -7,7 +7,7 @@
 import { BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BluetoothView, WifiView } from "../components/SystemMenu";
-import { Popover, Sparkline, WidgetCard } from "../components/ui";
+import { Popover, Sparkline, useBarCompact, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
 import { patchSettings, useGraphRange, useLocalState, useMetricSeries, usePreview, useSettings, useTelemetry } from "../lib/hooks";
@@ -93,6 +93,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, [setShowPercent, setShowCurve]);
+  const compact = useBarCompact();
   const [awake, setAwake] = useState<KeepAwakeState | null>(null);
   const [brightness, setBrightness] = useState<BrightnessDisplay | null>(null);
 
@@ -148,7 +149,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
         <div data-testid="status-group" className="flex h-full items-center gap-2 px-0.5">
           <NetIcon size={15} strokeWidth={2.1} />
           {audio.available && <VolumeGlyph level={level} size={15} />}
-          {percent !== null && showCurve && (
+          {percent !== null && showCurve && !compact && (
             <span className="lb-keep-size flex items-center" style={{ order: 1 }} data-testid="status-battery-detail">
               <Sparkline
                 values={batteryCurve}

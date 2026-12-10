@@ -95,6 +95,14 @@ export function useBarZone(): number | null {
   return useContext(BarZone);
 }
 
+/** Full bar too crowded (Richard, 2026-12-09): the right zone gives up only its extras (the Claude session dots, the
+ *  battery curve) before the left part of the bar starts to scroll. */
+const BarCompact = createContext(false);
+export const BarCompactProvider = BarCompact.Provider;
+export function useBarCompact(): boolean {
+  return useContext(BarCompact);
+}
+
 /** The 1m / 1h / 1d / 1w / 1mo switch above a popup's graphs (iStat Menus style). */
 export function RangePicker(props: { value: GraphRange; onChange: (r: GraphRange) => void; ranges?: GraphRange[]; labels?: Partial<Record<GraphRange, string>>; testId?: string }) {
   const ranges = GRAPH_RANGES.filter((r) => !props.ranges || props.ranges.includes(r.value));

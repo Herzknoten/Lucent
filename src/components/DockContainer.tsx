@@ -30,7 +30,7 @@ import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
 import { LiquidGlassCanvas } from "./LiquidGlassCanvas";
 import { WindowsButton } from "./SystemMenu";
 import { LiveIsland } from "./LiveIsland";
-import { BarZoneProvider, openSettings, WidgetBoundary } from "./ui";
+import { BarCompactProvider, BarZoneProvider, openSettings, WidgetBoundary } from "./ui";
 import { createPortal } from "react-dom";
 import { getHub, useHub } from "../engine/DataHub";
 import { APP_ICON_THEMES, GLASS_TINTS, SIZE_ORDER, SIZES, THEMES, THEME_ORDER, concentric, frostPreset } from "../engine/ThemeEngine";
@@ -242,36 +242,50 @@ export function DockContainer() {
   // Full bar too crowded (Richard, 2026-12-09: « too much in the center, the right side is bleeding »): the middle's
   // wide tiles drop to 1x1 one by one, rightmost first, until the strip fits; the tray side and clock never clip.
   // Starts over when the layout or the bar's width changes.
+  // Then (Richard, 2026-12-09: « bottom right can be compromised to no claude light and battery no curve, but that's
+  // it ... everything left of that can then scroll »): the right zone sits outside the scroller and never clips; when
+  // the rest does not fit it first drops the Claude session dots and the battery curve, then the middle squeezes, then
+  // the left part (apps, middle) scrolls. Starts over when apps close (the left zone shrinks).
   const [squeeze, setSqueeze] = useState(0);
+  const [compact, setCompact] = useState(false);
   const squeezeAt = useRef<number | null>(null);
+  const leftAt = useRef(0);
   useEffect(() => {
     squeezeAt.current = null;
     setSqueeze(0);
+    setCompact(false);
   }, [layout]);
   useEffect(() => {
     if (!full) return;
     const measure = () => {
       const strip = scrollRef.current;
-      if (strip) {
-        if (squeezeAt.current !== null && squeezeAt.current !== window.innerWidth) {
-          squeezeAt.current = null;
-          setSqueeze(0);
-          return;
-        }
-        if (strip.scrollWidth - strip.clientWidth > 1 && squeeze < squeezable.length) {
-          squeezeAt.current = window.innerWidth;
-          setSqueeze(squeeze + 1);
-          return;
-        }
-      }
       let leftEdge = 0;
+      let leftWidth = 0;
       let rightEdge = window.innerWidth;
       for (const el of itemRefs.current.values()) {
         const zone = el.dataset.zone;
         const box = el.getBoundingClientRect();
         if (box.width === 0) continue;
-        if (zone === "0") leftEdge = Math.max(leftEdge, box.right);
-        else if (zone === "4") rightEdge = Math.min(rightEdge, box.left);
+        if (zone === "0") {
+          leftEdge = Math.max(leftEdge, box.right);
+          leftWidth += box.width;
+        } else if (zone === "4") rightEdge = Math.min(rightEdge, box.left);
+      }
+      const shrunk = leftWidth < leftAt.current - 8;
+      leftAt.current = leftWidth;
+      if (strip) {
+        if ((squeezeAt.current !== null && squeezeAt.current !== window.innerWidth) || (shrunk && (compact || squeeze > 0))) {
+          squeezeAt.current = null;
+          setSqueeze(0);
+          setCompact(false);
+          return;
+        }
+        if (strip.scrollWidth - strip.clientWidth > 1 && (!compact || squeeze < squeezable.length)) {
+          squeezeAt.current = window.innerWidth;
+          if (!compact) setCompact(true);
+          else setSqueeze(squeeze + 1);
+          return;
+        }
       }
       const shift = Math.round(window.innerWidth - rightEdge - leftEdge);
       setCenterShift((prev) => (Math.abs(prev - shift) > 1 ? shift : prev));
@@ -818,6 +832,43 @@ export function DockContainer() {
 
   const snapTarget = drag?.kind === "snap" && Math.abs(drag.dy) > 40 ? edgeForScreenY(drag.screenY) : null;
 
+  // The bar's tiles; on the full bar the right zone renders outside the scroller (below), so it never scrolls or clips.
+  const tiles = (layout ?? []).flatMap((item, index) => {
+    const def = getWidget(item.widgetId);
+    if (!def || settings?.disabledModules?.includes(def.id)) return [];
+    if (!shownIn(item, barContext)) return [];
+    // Crowded full bar: the session dots are the one right-zone widget that steps aside.
+    if (full && compact && item.widgetId === "claude-sessions") return [];
+    // Side dock: every tile at 1x1; widgets that only exist wide stay in the layout but are not shown.
+    const squeezed = full && squeezable.indexOf(item.instanceId) >= 0 && squeezable.indexOf(item.instanceId) < squeeze;
+    const span = squeezed ? "1x1" : !vertical || item.span === "auto" ? item.span : def.sizes.includes("1x1") ? "1x1" : null;
+    if (!span) return [];
+    const Component = def.component;
+    const node = (
+      <div
+        key={item.instanceId}
+        data-instance={item.instanceId}
+        data-widget={item.widgetId}
+        data-zone={full ? zoneOrder(item.widgetId) : undefined}
+        data-sensitive={SENSITIVE_WIDGETS.has(item.widgetId) ? "" : undefined}
+        ref={(el) => {
+          if (el) itemRefs.current.set(item.instanceId, el);
+          else itemRefs.current.delete(item.instanceId);
+        }}
+        className={`relative flex shrink-0 items-center ${vertical ? "w-full justify-center" : "h-full"}`}
+        style={full ? { ...itemStyle(index, item.instanceId), order: zoneOrder(item.widgetId) } : itemStyle(index, item.instanceId)}
+      >
+        <BarZoneProvider value={full ? zoneOrder(item.widgetId) : null}>
+          <WidgetBoundary span={span}>
+            <Component instance={item} span={span} />
+          </WidgetBoundary>
+        </BarZoneProvider>
+      </div>
+    );
+    return { zone: zoneOrder(item.widgetId), node };
+  });
+  const rightTiles = full ? tiles.filter((t) => t.zone === 4) : [];
+
   return (
     // Full-window wrapper: never a click target itself (only the pill and its flyouts take the pointer).
     <div
@@ -884,48 +935,7 @@ export function DockContainer() {
               : { gap: "var(--lb-gap)", height: `calc(100% + ${2 * MAG_HEADROOM}px)`, paddingBlock: MAG_HEADROOM, marginBlock: -MAG_HEADROOM }
           }
         >
-          {full && presenting && (
-            <button
-              className="lb-presenting-badge lb-focus relative flex h-full shrink-0 items-center gap-1.5 border-none px-2"
-              style={{ order: 4 }}
-              title="Presenting: private tiles are hidden. Click or press Ctrl+Alt+Shift+P to end."
-              onClick={() => void ipc.setPresenting(false)}
-            >
-              <EyeOff size={15} />
-              <span className="text-[11.5px] font-semibold">Presenting</span>
-            </button>
-          )}
-          {(layout ?? []).map((item, index) => {
-            const def = getWidget(item.widgetId);
-            if (!def || settings?.disabledModules?.includes(def.id)) return null;
-            if (!shownIn(item, barContext)) return null;
-            // Side dock: every tile at 1x1; widgets that only exist wide stay in the layout but are not shown.
-            const squeezed = full && squeezable.indexOf(item.instanceId) >= 0 && squeezable.indexOf(item.instanceId) < squeeze;
-            const span = squeezed ? "1x1" : !vertical || item.span === "auto" ? item.span : def.sizes.includes("1x1") ? "1x1" : null;
-            if (!span) return null;
-            const Component = def.component;
-            return (
-              <div
-                key={item.instanceId}
-                data-instance={item.instanceId}
-                data-widget={item.widgetId}
-                data-zone={full ? zoneOrder(item.widgetId) : undefined}
-                data-sensitive={SENSITIVE_WIDGETS.has(item.widgetId) ? "" : undefined}
-                ref={(el) => {
-                  if (el) itemRefs.current.set(item.instanceId, el);
-                  else itemRefs.current.delete(item.instanceId);
-                }}
-                className={`relative flex shrink-0 items-center ${vertical ? "w-full justify-center" : "h-full"}`}
-                style={full ? { ...itemStyle(index, item.instanceId), order: zoneOrder(item.widgetId) } : itemStyle(index, item.instanceId)}
-              >
-                <BarZoneProvider value={full ? zoneOrder(item.widgetId) : null}>
-                  <WidgetBoundary span={span}>
-                    <Component instance={item} span={span} />
-                  </WidgetBoundary>
-                </BarZoneProvider>
-              </div>
-            );
-          })}
+          {tiles.filter((t) => !full || t.zone !== 4).map((t) => t.node)}
           {full && (
             <>
               {/* Both grow by the same share from these bases, so the bases' difference is what centres the middle. */}
@@ -939,6 +949,21 @@ export function DockContainer() {
             </button>
           )}
         </div>
+        {full && (presenting || rightTiles.length > 0) && (
+          <div className="relative flex h-full shrink-0 items-center" style={{ gap: "var(--lb-gap)", marginInlineStart: "var(--lb-gap)" }}>
+            {presenting && (
+              <button
+                className="lb-presenting-badge lb-focus relative flex h-full shrink-0 items-center gap-1.5 border-none px-2"
+                title="Presenting: private tiles are hidden. Click or press Ctrl+Alt+Shift+P to end."
+                onClick={() => void ipc.setPresenting(false)}
+              >
+                <EyeOff size={15} />
+                <span className="text-[11.5px] font-semibold">Presenting</span>
+              </button>
+            )}
+            <BarCompactProvider value={compact}>{rightTiles.map((t) => t.node)}</BarCompactProvider>
+          </div>
+        )}
         {/* Thin « show desktop » strip at the end of the bar (right / bottom), like Windows: Windows' own toggle, like Win+D. */}
         <button
           className="lb-desktop-strip lb-focus"
