@@ -1045,6 +1045,10 @@ pub async fn delete_local_event(app: AppHandle, uid: String) -> Result<(), Strin
 const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
     ("layout_migration_volume", "volume", "1x1", &["clock"]),
     ("layout_migration_hidden_tray", "hidden-tray", "auto", &["clock"]),
+    // Tiles Richard asked for (2026-12-09): on his bar once, by default (removing one afterwards sticks).
+    ("layout_migration_now", "now", "2x1", &["hidden-tray", "status", "clock"]),
+    ("layout_migration_todoist", "todoist", "2x1", &["hidden-tray", "status", "clock"]),
+    ("layout_migration_claude_sessions", "claude-sessions", "1x1", &["hidden-tray", "status", "clock"]),
 ];
 
 /// Widgets removed once from existing layouts (re-adding them from the picker sticks).
