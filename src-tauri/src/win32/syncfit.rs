@@ -8,7 +8,7 @@
 //! fields are ignored, an unknown `v` is shown as unsupported.
 //!
 //! Reading: a watcher thread sleeps on a directory change notification (no poll) and emits `syncfit:status` when
-//! the answer changed. Sending: `sendCommand` plus the paths, run directly (never through a shell), stdout piped; it
+//! the answer changed; only widget.json and last-send.json are read (lock.tmp and `.syncfit-*.tmp` writes just wake it). Sending: `sendCommand` plus the paths, run directly (never through a shell), stdout piped; it
 //! prints one JSON line `{v, exit, queued, items:[{path, state, reason}], error}`; « anything sent » is queued > 0.
 //! The security boundary is ours, not the file's: argv[0] must be exactly
 //! `%LOCALAPPDATA%\syncthing-fit\native\<one folder>\SyncFitDaemon.exe` and exist, and the argv must end with "--".
@@ -286,9 +286,11 @@ pub fn send(paths: &[String]) -> Result<Send, String> {
         let _ = stdout.read_to_string(&mut out);
         let _ = tx.send(out);
     });
-    let out = match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+    // syncfit gives a Lucent send (-Source lucent) a 15 min budget and ends it itself (deadlineAt in last-send.json):
+    // wait a little longer than that, never kill it. Its tile shows progress meanwhile.
+    let out = match rx.recv_timeout(std::time::Duration::from_secs(16 * 60)) {
         Ok(out) => out,
-        Err(_) => return Err("syncfit did not answer within 2 minutes; check its tile in a moment".into()),
+        Err(_) => return Err("syncfit has not finished after 16 minutes; its tile shows the outcome".into()),
     };
     let status = child.wait().ok();
     let err = err_reader.join().unwrap_or_default();
