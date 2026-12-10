@@ -15,7 +15,8 @@ use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    FindWindowExW, FindWindowW, GWL_EXSTYLE, GetLayeredWindowAttributes, GetWindowLongPtrW, IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
+    LWA_ALPHA, SW_HIDE, SW_SHOWNA, SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 use windows::core::w;
 
@@ -26,7 +27,8 @@ pub enum TaskbarMode {
     Native,
     /// Force ABS_AUTOHIDE so the native taskbar collapses off-screen.
     AutoHide,
-    /// ABS_AUTOHIDE (reclaims the work area) + SW_HIDE on every tray window.
+    /// ABS_AUTOHIDE (reclaims the work area); the secondary trays SW_HIDE, the primary one shown but fully transparent
+    /// and click-through (`ghost`), so Windows' input indicator inside it stays readable (ime_indicator.rs).
     CompletelyHidden,
 }
 
@@ -149,16 +151,80 @@ fn change_state(state: u32, wait: bool) {
 
 fn show_all() {
     for hwnd in find_taskbars() {
+        unghost(hwnd);
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNA);
         }
     }
 }
 
+fn primary() -> HWND {
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default()
+}
+
 fn hide_all() {
+    let main = primary();
     for hwnd in find_taskbars() {
+        if hwnd == main {
+            ghost(hwnd);
+            continue;
+        }
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// Our ghost marks on the primary tray: it was not layered / not transparent before (so `unghost` takes them off).
+static ADDED_LAYERED: AtomicBool = AtomicBool::new(false);
+static ADDED_TRANSPARENT: AtomicBool = AtomicBool::new(false);
+
+/// The primary taskbar invisible (alpha 0) and click-through, but still shown: a hidden (SW_HIDE) taskbar drops out of
+/// UI Automation, and with it Windows' 中 / 英 indicator that the Keyboard tile mirrors (Richard, 2026-12-09: the tile
+/// stopped changing). Idempotent; Explorer re-showing or re-styling it is handled by `enforce_hidden`.
+fn ghost(hwnd: HWND) {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_LAYERED.0 == 0 {
+            ADDED_LAYERED.store(true, Ordering::SeqCst);
+        }
+        if ex & WS_EX_TRANSPARENT.0 == 0 {
+            ADDED_TRANSPARENT.store(true, Ordering::SeqCst);
+        }
+        let want = ex | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+        if want != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want as isize);
+        }
+        let _ = SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 0, LWA_ALPHA);
+        if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOWNA);
+        }
+    }
+}
+
+/// The ghost undone. After a crash (no marks in memory) an alpha-0 tray is made opaque and click-through is cleared,
+/// so a taskbar can never stay invisible.
+fn unghost(hwnd: HWND) {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_LAYERED.0 == 0 {
+            return;
+        }
+        let mut alpha = 255u8;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        let _ = GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags));
+        let ghosted = flags.0 & LWA_ALPHA.0 != 0 && alpha == 0;
+        if !ghosted && !ADDED_LAYERED.load(Ordering::SeqCst) {
+            return; // Explorer's own layering: not ours.
+        }
+        let _ = SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
+        let mut next = ex & !WS_EX_TRANSPARENT.0;
+        if ADDED_LAYERED.swap(false, Ordering::SeqCst) {
+            next &= !WS_EX_LAYERED.0;
+        }
+        ADDED_TRANSPARENT.store(false, Ordering::SeqCst);
+        if next != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
         }
     }
 }
@@ -244,7 +310,12 @@ pub fn enforce_hidden() {
     if QUITTING.load(Ordering::SeqCst) || CURRENT_MODE.load(Ordering::SeqCst) != 2 {
         return;
     }
+    let main = primary();
     for hwnd in find_taskbars() {
+        if hwnd == main {
+            ghost(hwnd);
+            continue;
+        }
         unsafe {
             if IsWindowVisible(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_HIDE);

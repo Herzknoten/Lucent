@@ -149,8 +149,13 @@ mod uia {
                 let _ = uia.AddPropertyChangedEventHandlerNativeArray(&tray, TreeScope_Subtree, None, &handler, &[UIA_NamePropertyId]);
                 let _ = uia.AddStructureChangedEventHandler(&tray, TreeScope_Subtree, None, &structure);
                 crate::diagnostics::action("keyboard", "mirroring Windows' input indicator");
+                let mut reported = false;
                 loop {
                     let found = names(&uia, &tray, &cond);
+                    if !reported {
+                        reported = true;
+                        crate::diagnostics::action("keyboard", &format!("indicator reachable={}", if found.is_empty() { "no" } else { "yes" }));
+                    }
                     let mode = mode_of(&found);
                     if mode.is_none() && !unknown_logged && found.iter().any(|n| n.lines().next().is_some_and(|l| l.trim_end().ends_with("Mode"))) {
                         unknown_logged = true;
