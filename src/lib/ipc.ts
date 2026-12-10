@@ -299,6 +299,8 @@ export interface AppEvents {
   "glass:frame": number;
   "glass:panel": number;
   "apps:foreground": number;
+  /** A Claude window (app, browser tab, terminal running Claude Code) came to the front. */
+  "claude:focused": null;
   /** HSHELL_FLASH: this window asks for attention. */
   "apps:flash": number;
   /** Presenting mode on / off (Ctrl+Alt+Shift+P, the bar menu). */

@@ -468,11 +468,11 @@ function BarFeaturesTab({ s }: { s: Settings }) {
   const setP = (patch: Partial<Settings["providers"]>) => update((x) => ({ ...x, providers: { ...x.providers, ...patch } }));
   return (
     <Bento>
-      <Section title="Along the bar" description="Two quiet layers on the bar's inner edge. Both blank their text while presenting.">
+      <Section title="Along the bar" description="The timeline on the bar's inner edge, the glow on its screen-side edge. Both blank their text while presenting.">
         <Row label="Day timeline" hint="Today's meetings as a hairline along the bar's inner edge, free stretches of 90 min or more lit faintly">
           <Toggle label="Day timeline" checked={s.barTimeline !== false} onChange={(v) => update((x) => ({ ...x, barTimeline: v }))} />
         </Row>
-        <Row label="Edge glow" hint="One soft colour for the most urgent signal: a meeting in 5 min, a finished Claude session, a failing check, a focus session">
+        <Row label="Edge glow" hint="One soft colour for the most urgent signal: a meeting in 5 min, a finished Claude session (clears when you open Claude), a failing check, a focus session">
           <Toggle label="Edge glow" checked={s.edgeGlow !== false} onChange={(v) => update((x) => ({ ...x, edgeGlow: v }))} />
         </Row>
       </Section>

@@ -451,6 +451,9 @@ pub fn run() {
                     // Alt+Tab / Win key out of a fullscreen game: re-evaluate the dock right now.
                     window_manager::notify_foreground_changed();
                     let _ = window_manager::emit_to_docks(&sentinel_handle, "apps:foreground", hwnd as i64);
+                    if win32::apps_enum::is_claude_window(windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void)) {
+                        let _ = window_manager::emit_to_docks(&sentinel_handle, "claude:focused", ());
+                    }
                 }
             }));
 

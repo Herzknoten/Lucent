@@ -2,8 +2,9 @@
 //  * Day timeline: a hairline from the morning to midnight, today's calendar events as segments, a tick for now,
 //    free stretches of 90 min or more faintly lit (room for deep work). Hover a segment for its title and time.
 //  * Edge glow: one soft colour for the most urgent signal: a meeting about to start (amber, breathing), a failed
-//    check on an open pull request (red), a focus session (accent), a Claude session that just finished (green, 2 min). Calm by default: nothing, most of the time.
-// Both switch off from the bar's menu (« Bar extras »), and blank their text while presenting.
+//    check on an open pull request (red), a focus session (accent), a Claude session that just finished (green, until a Claude window is in front or the session resumes, 2 min at most). Calm by default: nothing, most of the time.
+// The glow sits on the bar's screen-side edge, the timeline on the inner one. Both switch off from the bar's menu
+// (« Bar extras ») or Settings › Bar features, and blank their text while presenting.
 
 import { useNow, useProvider, useSettings } from "../lib/hooks";
 import { readTimers } from "../lib/nowSlot";
@@ -93,8 +94,14 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
   }
 
   return (
+    <>
+    {/* The glow on the screen-side edge, the timeline on the inner one: they never overlap (Richard, 2026-12-09). */}
+    {glow && (
+      <div aria-hidden className="lb-edge pointer-events-none absolute inset-x-0" data-edge={position === "bottom" ? "bottom" : "top"}>
+        <div className="lb-edge-glow" data-glow={glow.kind} />
+      </div>
+    )}
     <div aria-hidden={presenting || undefined} className="lb-edge pointer-events-none absolute inset-x-0" data-edge={position === "bottom" ? "top" : "bottom"}>
-      {glow && <div className="lb-edge-glow" data-glow={glow.kind} />}
       {timelineOn && (
         <div className="lb-timeline" data-testid="bar-timeline">
           <div className="lb-timeline-past" style={{ width: `${pct(nowMs)}%` }} />
@@ -118,5 +125,6 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
         </div>
       )}
     </div>
+    </>
   );
 }

@@ -188,6 +188,28 @@ pub fn window_pid(hwnd: HWND) -> u32 {
     pid
 }
 
+/// A window where Richard talks to Claude (the green "session finished" glow clears when one comes to the front):
+/// the Claude app, a browser tab titled Claude, or a terminal running Claude Code (its title says Claude or starts
+/// with Claude Code's ✳ mark).
+pub fn claude_window(exe_file: &str, title: &str) -> bool {
+    let exe = exe_file.to_ascii_lowercase();
+    let exe = exe.strip_suffix(".exe").unwrap_or(&exe);
+    let t = title.to_lowercase();
+    match exe {
+        "claude" => true,
+        "chrome" | "msedge" | "vivaldi" | "firefox" | "brave" | "arc" | "opera" => t.contains("claude"),
+        "windowsterminal" | "wt" | "conhost" | "openconsole" | "pwsh" | "powershell" | "cmd" | "alacritty" | "wezterm-gui"
+        | "code" | "cursor" | "ssh" | "mintty" | "tabby" | "warp" => t.contains("claude") || title.trim_start().starts_with('✳'),
+        _ => false,
+    }
+}
+
+pub fn is_claude_window(hwnd: HWND) -> bool {
+    let Some(path) = process_image_path(window_pid(hwnd)) else { return false };
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+    claude_window(&file, &window_title(hwnd))
+}
+
 pub fn window_title(hwnd: HWND) -> String {
     unsafe {
         let len = GetWindowTextLengthW(hwnd);
@@ -1438,6 +1460,15 @@ fn shell_exec(verb: &str, target: &str, args: Option<&str>, show: SHOW_WINDOW_CM
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claude_windows_are_recognised() {
+        assert!(claude_window("claude.exe", "Claude"));
+        assert!(claude_window("vivaldi.exe", "Lucent fork - Claude - Vivaldi"));
+        assert!(claude_window("WindowsTerminal.exe", "✳ Keyboard tile fix"));
+        assert!(!claude_window("vivaldi.exe", "Inbox - Outlook"));
+        assert!(!claude_window("Weixin.exe", "Claude"));
+    }
+
     use super::*;
 
     #[test]
