@@ -8,7 +8,10 @@ import { ipc } from "../lib/ipc";
 const ICONS = new Map<string, string | null>();
 const ICON_LIMIT = 64;
 
-export function useIcon(path: string): string | null {
+export function useIcon(iconKey: string, cssPx = 24): string | null {
+  // Rendered by the shell at the size it is shown (device pixels), not stretched.
+  const px = Math.round(cssPx * (window.devicePixelRatio || 1));
+  const path = `${iconKey}@${px}`;
   const [url, setUrl] = useState<string | null>(() => ICONS.get(path) ?? null);
   useEffect(() => {
     if (ICONS.has(path)) {
@@ -17,7 +20,7 @@ export function useIcon(path: string): string | null {
     }
     let alive = true;
     void ipc
-      .getAppIcon(path)
+      .getAppIcon(iconKey, px)
       .then((u) => {
         if (ICONS.size >= ICON_LIMIT) ICONS.delete(ICONS.keys().next().value as string);
         ICONS.set(path, u);
@@ -27,12 +30,12 @@ export function useIcon(path: string): string | null {
     return () => {
       alive = false;
     };
-  }, [path]);
+  }, [path, iconKey, px]);
   return url;
 }
 
 export function AppIcon({ iconKey, size = 24 }: { iconKey: string; size?: number }) {
-  const url = useIcon(iconKey);
+  const url = useIcon(iconKey, size);
   return url ? (
     <img src={url} alt="" className="shrink-0 object-contain" style={{ width: size, height: size }} draggable={false} />
   ) : (

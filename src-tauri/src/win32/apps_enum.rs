@@ -742,7 +742,11 @@ fn icon_size(icon: HICON) -> i32 {
 
 /// Render an HICON into straight-alpha RGBA and encode as PNG.
 pub fn hicon_to_png(icon: HICON) -> Option<Vec<u8>> {
-    let size = icon_size(icon).min(64).max(32);
+    hicon_to_png_at(icon, icon_size(icon).min(64).max(32))
+}
+
+/// An icon drawn at `size` px (an icon extracted at that size is drawn 1:1).
+fn hicon_to_png_at(icon: HICON, size: i32) -> Option<Vec<u8>> {
     unsafe {
         let color = DibCanvas::new(size)?;
         DrawIconEx(color.dc, 0, 0, icon, size, size, 0, None, DI_NORMAL).ok()?;
@@ -830,6 +834,41 @@ unsafe fn pidl_icon(pidl: *const ITEMIDLIST) -> Option<HICON> {
 /// icon location if it has one, else the icon of the item it points to (an exe, File Explorer, a
 /// packaged app's AppsFolder entry). Asking the shell for the `.lnk` itself is what adds the arrow.
 /// Must run on the STA thread.
+/// A shortcut's own icon at `px`, as PNG: its custom icon location extracted at that size, else the shell's rendering
+/// of the item it points to (no shortcut arrow). Must run on the STA thread.
+fn shortcut_png(path: &str, px: i32) -> Option<Vec<u8>> {
+    use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromIDList, SHDefExtractIconW};
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let persist: IPersistFile = windows::core::Interface::cast(&link).ok()?;
+        let wpath = wide(path);
+        persist.Load(PCWSTR(wpath.as_ptr()), STGM_READ).ok()?;
+        let mut raw = vec![0u16; 1024];
+        let mut index = 0i32;
+        if link.GetIconLocation(&mut raw, &mut index).is_ok() && raw[0] != 0 {
+            let mut expanded = vec![0u16; 1024];
+            let n = ExpandEnvironmentStringsW(PCWSTR(raw.as_ptr()), Some(&mut expanded));
+            let file = if n > 0 && (n as usize) <= expanded.len() { expanded } else { raw };
+            let mut icon = HICON::default();
+            if SHDefExtractIconW(PCWSTR(file.as_ptr()), index, 0, Some(&mut icon), None, px as u32).is_ok() && !icon.is_invalid() {
+                let png = hicon_to_png_at(icon, px);
+                let _ = DestroyIcon(icon);
+                if png.is_some() {
+                    return png;
+                }
+            }
+        }
+        let pidl = link.GetIDList().ok()?;
+        if pidl.is_null() {
+            return None;
+        }
+        let factory: Option<IShellItemImageFactory> = SHCreateItemFromIDList(pidl as *const ITEMIDLIST).ok();
+        ILFree(Some(pidl as *const ITEMIDLIST));
+        factory_png(&factory?, px)
+    }
+}
+
 fn shortcut_target_icon(path: &str) -> Option<HICON> {
     use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
     use windows::Win32::UI::Shell::SHDefExtractIconW;
@@ -878,19 +917,27 @@ fn window_icon(hwnd: HWND) -> Option<HICON> {
 
 /// 64x64 PNG of a shell item (`shell:AppsFolder\<AUMID>`, an `.exe`) via IShellItemImageFactory:
 /// packaged apps' real tile artwork instead of SHGetFileInfo's 32 px icon. Must run on the STA thread.
-fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
+fn shell_image_png(parsing_name: &str, px: i32) -> Option<Vec<u8>> {
+    use windows::Win32::System::Com::IBindCtx;
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName};
+    let wname = wide(parsing_name);
+    let factory: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(PCWSTR(wname.as_ptr()), None::<&IBindCtx>) }.ok()?;
+    factory_png(&factory, px)
+}
+
+/// The shell's own rendering of an item's icon at exactly `px` device pixels (Richard, 2026-12-10: the Windows
+/// taskbar's icons « felt more high res and more premium »): the shell picks the icon's best frame for that size,
+/// as the taskbar does, instead of a 32 px icon stretched by the browser. Must run on the STA thread.
+fn factory_png(factory: &windows::Win32::UI::Shell::IShellItemImageFactory, px: i32) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::GetDIBits;
-    use windows::Win32::System::Com::IBindCtx;
-    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY};
-    let wname = wide(parsing_name);
+    use windows::Win32::UI::Shell::{SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY};
     unsafe {
-        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(wname.as_ptr()), None::<&IBindCtx>).ok()?;
-        let bmp = factory.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY).ok()?;
+        let bmp = factory.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
         let mut bm = BITMAP::default();
         let got = GetObjectW(bmp.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
         let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-        let mut px = vec![0u8; (w.max(0) * h * 4) as usize];
+        let mut pixels = vec![0u8; (w.max(0) * h * 4) as usize];
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -905,7 +952,7 @@ fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
         };
         let dc = GetDC(None);
         let lines = if got > 0 && w > 0 && h > 0 {
-            GetDIBits(dc, bmp, 0, h as u32, Some(px.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS)
+            GetDIBits(dc, bmp, 0, h as u32, Some(pixels.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS)
         } else {
             0
         };
@@ -915,7 +962,7 @@ fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
             return None;
         }
         // Premultiplied BGRA -> straight RGBA.
-        for p in px.chunks_exact_mut(4) {
+        for p in pixels.chunks_exact_mut(4) {
             let a = p[3] as u32;
             let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a / 2) / a).min(255) as u8 };
             let (b, g, r) = (un(p[0]), un(p[1]), un(p[2]));
@@ -923,7 +970,11 @@ fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
             p[1] = g;
             p[2] = b;
         }
-        let img = image::RgbaImage::from_raw(w as u32, h as u32, px)?;
+        let mut img = image::RgbaImage::from_raw(w as u32, h as u32, pixels)?;
+        // BIGGERSIZEOK may hand back a larger frame: brought down to the exact size with a sharp filter.
+        if img.width() != px as u32 || img.height() != px as u32 {
+            img = image::imageops::resize(&img, px as u32, px as u32, image::imageops::FilterType::Lanczos3);
+        }
         let mut png = Vec::new();
         img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
         Some(png)
@@ -932,7 +983,7 @@ fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
 
 /// `%APPDATA%\lucent\icon_cache\<fnv64(key + mtime)>.png`: launcher icons survive restarts. A file
 /// key includes its modification time, so a reinstalled app's new icon is picked up.
-fn disk_icon_path(key: &str) -> Option<PathBuf> {
+fn disk_icon_path(cache_key: &str, key: &str) -> Option<PathBuf> {
     let mtime = std::fs::metadata(key)
         .and_then(|m| m.modified())
         .ok()
@@ -940,7 +991,7 @@ fn disk_icon_path(key: &str) -> Option<PathBuf> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in key.to_ascii_lowercase().bytes().chain(mtime.to_le_bytes()) {
+    for byte in cache_key.to_ascii_lowercase().bytes().chain(mtime.to_le_bytes()) {
         hash = (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
     }
     let dir = crate::storage::db::data_dir().join("icon_cache");
@@ -948,9 +999,17 @@ fn disk_icon_path(key: &str) -> Option<PathBuf> {
     Some(dir.join(format!("{hash:016x}.png")))
 }
 
-/// Data URL for an icon key (file path, or `hwnd:<n>`), served from the bounded LRU cache.
+/// Data URL for an icon key (file path, or `hwnd:<n>`) at the old default size (64 px).
 pub fn icon_data_url(key: &str) -> Option<String> {
-    if let Some(hit) = ICON_CACHE.lock().get(key) {
+    icon_data_url_at(key, 64)
+}
+
+/// Data URL for an icon key at `px` device pixels (the bar asks for its icon size × the screen's scale), served from
+/// the bounded LRU cache.
+pub fn icon_data_url_at(key: &str, px: u32) -> Option<String> {
+    let px = px.clamp(16, 256) as i32;
+    let cache_key = format!("{key}@{px}");
+    if let Some(hit) = ICON_CACHE.lock().get(&cache_key) {
         return Some(hit);
     }
     let png = if let Some(raw) = key.strip_prefix("hwnd:") {
@@ -958,14 +1017,19 @@ pub fn icon_data_url(key: &str) -> Option<String> {
             // Window icons are owned by the window; never destroy them.
             window_icon(HWND(h as isize as *mut core::ffi::c_void)).and_then(hicon_to_png)
         })
-    } else if let Some(bytes) = disk_icon_path(key).and_then(|p| std::fs::read(p).ok()) {
+    } else if let Some(bytes) = disk_icon_path(&cache_key, key).and_then(|p| std::fs::read(p).ok()) {
         Some(bytes)
     } else {
         let path = key.to_string();
         let png = with_com(move || {
             let packaged = path.starts_with(super::app_search::APPS_FOLDER_PREFIX);
             if packaged || path.to_ascii_lowercase().ends_with(".exe") {
-                if let Some(png) = shell_image_png(&path) {
+                if let Some(png) = shell_image_png(&path, px) {
+                    return Some(png);
+                }
+            }
+            if is_shortcut(&path) {
+                if let Some(png) = shortcut_png(&path, px) {
                     return Some(png);
                 }
             }
@@ -985,13 +1049,13 @@ pub fn icon_data_url(key: &str) -> Option<String> {
             })
         })
         .flatten();
-        if let (Some(bytes), Some(file)) = (&png, disk_icon_path(key)) {
+        if let (Some(bytes), Some(file)) = (&png, disk_icon_path(&cache_key, key)) {
             let _ = std::fs::write(file, bytes);
         }
         png
     };
     let url = png.map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes)))?;
-    ICON_CACHE.lock().insert(key.to_string(), url.clone());
+    ICON_CACHE.lock().insert(cache_key, url.clone());
     Some(url)
 }
 

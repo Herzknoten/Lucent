@@ -363,8 +363,8 @@ pub fn unpin_app(state: State<'_, AppState>, target: String) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub async fn get_app_icon(key: String) -> Result<Option<String>, String> {
-    blocking(move || Ok(apps_enum::icon_data_url(&key))).await
+pub async fn get_app_icon(key: String, px: Option<u32>) -> Result<Option<String>, String> {
+    blocking(move || Ok(apps_enum::icon_data_url_at(&key, px.unwrap_or(64)))).await
 }
 
 /// The dock's app icons on screen, one entry per listed window (title-bar minimize genie target).

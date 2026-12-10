@@ -69,11 +69,20 @@ function rememberIcon(key: string, url: string): void {
   }
 }
 
-function fetchIcon(key: string): Promise<string | null> {
+/** The bar's icon size in device pixels (Richard, 2026-12-10: Windows' taskbar icons « felt more high res »): each
+ *  icon is rendered by the shell at exactly the size it is shown, not a 32 px icon stretched. */
+export function barIconPx(): number {
+  const host = document.querySelector(".lb-pill") ?? document.documentElement;
+  const css = parseFloat(getComputedStyle(host).getPropertyValue("--lb-icon")) || 30;
+  return Math.round(css * (window.devicePixelRatio || 1));
+}
+
+function fetchIcon(iconKey: string, px: number): Promise<string | null> {
+  const key = `${iconKey}@${px}`;
   let p = inflight.get(key);
   if (!p) {
     p = ipc
-      .getAppIcon(key)
+      .getAppIcon(iconKey, px)
       .catch(() => null)
       .then((url) => {
         inflight.delete(key);
@@ -85,7 +94,9 @@ function fetchIcon(key: string): Promise<string | null> {
   return p;
 }
 
-function useIcon(key: string): string | null {
+function useIcon(iconKey: string): string | null {
+  const px = barIconPx();
+  const key = `${iconKey}@${px}`;
   const [src, setSrc] = useState<string | null>(() => iconCache.get(key) ?? null);
   useEffect(() => {
     const cached = iconCache.get(key);
@@ -98,7 +109,7 @@ function useIcon(key: string): string | null {
     let timer = 0;
     const attempt = () => {
       attempts += 1;
-      void fetchIcon(key).then((url) => {
+      void fetchIcon(iconKey, px).then((url) => {
         if (!alive) return;
         if (url) setSrc(url);
         else if (attempts < 4) timer = window.setTimeout(attempt, 2500 * attempts);
