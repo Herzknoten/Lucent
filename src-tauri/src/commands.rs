@@ -117,8 +117,8 @@ pub fn set_hit_regions(window: WebviewWindow, rects: Vec<HitRect>, capture_all: 
 
 /// « Windows 11 dark »: the taskbar's acrylic under the bar (`rect` in CSS px of a page `css_width` wide), or none.
 #[tauri::command]
-pub fn set_bar_backdrop(app: AppHandle, rect: Option<[f64; 4]>, css_width: f64, radius: f64) {
-    crate::win32::backdrop::set(&app, rect, css_width, radius);
+pub fn set_bar_backdrop(app: AppHandle, window: WebviewWindow, rect: Option<[f64; 4]>, css_width: f64, radius: f64) {
+    crate::win32::backdrop::set(&app, &window, rect, css_width, radius);
 }
 
 /// "off" | "on" | "taken": whether Alt+Space is Lucent's (`searchHotkey`), or another program holds it.

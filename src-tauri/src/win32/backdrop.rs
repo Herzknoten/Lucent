@@ -8,18 +8,14 @@
 //! inactive; Windows 11's DWMWA_SYSTEMBACKDROP_TYPE turns flat when its window is not the active one, and this window
 //! never is. With « Transparency effects » off in Windows, it falls back to a solid dark fill, as the taskbar does.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
-
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, WebviewWindow};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, HWND_TOPMOST, LWA_ALPHA, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    CreateWindowExW, DefWindowProcW, LWA_ALPHA, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
-static WINDOW: AtomicIsize = AtomicIsize::new(0);
-static DOCK: AtomicIsize = AtomicIsize::new(0);
 
 /// The taskbar's dark tint, ABGR (alpha first): #1C1C1C at about 70 %.
 const TINT_ACRYLIC: u32 = 0xB31C_1C1C;
@@ -91,15 +87,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
-fn window() -> Option<HWND> {
-    let existing = WINDOW.load(Ordering::SeqCst);
-    if existing != 0 {
-        return Some(HWND(existing as *mut core::ffi::c_void));
-    }
+/// A new acrylic window (one per dock: the main one and one per extra monitor). Main thread.
+fn create_window() -> Option<HWND> {
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
     unsafe {
         let instance = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).ok()?;
-        let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("LucentBarBackdrop"), ..Default::default() };
-        RegisterClassW(&class);
+        REGISTERED.call_once(|| {
+            let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("LucentBarBackdrop"), ..Default::default() };
+            RegisterClassW(&class);
+        });
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             w!("LucentBarBackdrop"),
@@ -117,8 +113,6 @@ fn window() -> Option<HWND> {
         .ok()?;
         let _ = SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
         apply_accent(hwnd);
-        WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
-        start_keeper();
         Some(hwnd)
     }
 }
@@ -131,9 +125,15 @@ struct Want {
     css_width: f64,
     radius: f64,
 }
-static WANT: parking_lot::Mutex<Option<Want>> = parking_lot::Mutex::new(None);
-/// Last screen rect and region applied: SetWindowPos / SetWindowRgn only when they change.
-static PLACED: parking_lot::Mutex<Option<([i32; 4], i32)>> = parking_lot::Mutex::new(None);
+
+/// One acrylic window per dock window (keyed by the dock's hwnd).
+struct Slot {
+    window: isize,
+    want: Option<Want>,
+    /// Last screen rect and region applied: SetWindowPos / SetWindowRgn only when they change.
+    placed: Option<([i32; 4], i32)>,
+}
+static SLOTS: parking_lot::Mutex<Vec<(isize, Slot)>> = parking_lot::Mutex::new(Vec::new());
 
 fn hwnd_of(v: isize) -> HWND {
     HWND(v as *mut core::ffi::c_void)
@@ -150,82 +150,102 @@ fn screen_of(want: Want, dock: isize) -> Option<([i32; 4], i32)> {
     (right > left && bottom > top).then(|| ([left, top, right - left, bottom - top], (want.radius * 2.0 * scale).round() as i32))
 }
 
-/// Place the acrylic under the bar, just below the dock (both topmost): the dock's tiles draw over it, every other
+/// Place the acrylic under the bar, just below its dock (both topmost): the dock's tiles draw over it, every other
 /// window stays under it. Rounded like the bar when it floats.
-fn place(hwnd: HWND, dock: isize, at: ([i32; 4], i32)) {
+fn place(slot: &mut Slot, dock: isize, at: ([i32; 4], i32)) {
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
-    let after = if dock != 0 { hwnd_of(dock) } else { HWND_TOPMOST };
+    let hwnd = hwnd_of(slot.window);
     let ([x, y, w, h], diameter) = at;
-    let mut placed = PLACED.lock();
     unsafe {
-        if placed.map(|p| p.1) != Some(diameter) || placed.map(|p| (p.0[2], p.0[3])) != Some((w, h)) {
+        if slot.placed.map(|p| (p.0[2], p.0[3], p.1)) != Some((w, h, diameter)) {
             let region = if diameter > 0 { Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter)) } else { None };
             // The system owns the region once set.
             let _ = SetWindowRgn(hwnd, region, true);
         }
-        let _ = SetWindowPos(hwnd, Some(after), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = SetWindowPos(hwnd, Some(hwnd_of(dock)), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
-    *placed = Some(at);
+    slot.placed = Some(at);
 }
 
-fn hide() {
-    let hwnd = WINDOW.load(Ordering::SeqCst);
-    if hwnd != 0 {
-        unsafe {
-            let _ = ShowWindow(hwnd_of(hwnd), SW_HIDE);
-        }
+fn hide(slot: &mut Slot) {
+    unsafe {
+        let _ = ShowWindow(hwnd_of(slot.window), SW_HIDE);
     }
-    *PLACED.lock() = None;
+    slot.placed = None;
 }
 
-/// Follows the dock ten times a second (a few window queries, no drawing): moves with it, hides with it (fullscreen
-/// app, auto-hide, Mode Clear), goes back under it when another topmost window came between them.
-fn start_keeper() {
-    let _ = std::thread::Builder::new().name("lucent-backdrop".into()).spawn(|| loop {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let hwnd = WINDOW.load(Ordering::SeqCst);
-        let dock = DOCK.load(Ordering::SeqCst);
-        let Some(want) = *WANT.lock() else { continue };
-        if hwnd == 0 || dock == 0 {
-            continue;
-        }
-        let window = hwnd_of(hwnd);
-        unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDPREV, GetWindow, IsIconic, IsWindowVisible};
-            if !IsWindowVisible(hwnd_of(dock)).as_bool() || IsIconic(hwnd_of(dock)).as_bool() {
-                if IsWindowVisible(window).as_bool() {
-                    hide();
-                }
-                continue;
+/// Follows each dock ten times a second (a few window queries, no drawing): moves with it, hides with it (fullscreen
+/// app, auto-hide, Mode Clear, a monitor gone), goes back under it when another topmost window came between them.
+fn start_keeper(app: &AppHandle) {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    let app = app.clone();
+    STARTED.call_once(move || {
+        let _ = std::thread::Builder::new().name("lucent-backdrop".into()).spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            // Read-only queries here; moving or hiding a window happens on the main thread that owns it (a
+            // cross-thread SetWindowPos waits for that thread, which may itself be waiting for this lock).
+            if SLOTS.lock().iter().any(|(dock, slot)| needs_update(*dock, slot)) {
+                let _ = app.run_on_main_thread(|| {
+                    for (dock, slot) in SLOTS.lock().iter_mut() {
+                        if needs_update(*dock, slot) {
+                            update(*dock, slot);
+                        }
+                    }
+                });
             }
-            let Some(at) = screen_of(want, dock) else { continue };
-            let stacked = GetWindow(window, GW_HWNDPREV).ok().map(|w| w.0) == Some(hwnd_of(dock).0);
-            if !IsWindowVisible(window).as_bool() || !stacked || *PLACED.lock() != Some(at) {
-                place(window, dock, at);
-            }
-        }
+        });
     });
 }
 
-/// Show the acrylic under the bar (`rect` in CSS px inside a page `css_width` wide, corner `radius` in CSS px), or
-/// hide it (`None`: another theme, the bar slid away or a fullscreen app). Main thread (the window is created there).
-pub fn set(app: &AppHandle, rect: Option<[f64; 4]>, css_width: f64, radius: f64) {
+/// What `slot` should be now: hidden (`None`) or at this screen rect.
+fn target(dock: isize, slot: &Slot) -> Option<([i32; 4], i32)> {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    let want = slot.want?;
+    let shown = unsafe { IsWindowVisible(hwnd_of(dock)).as_bool() && !IsIconic(hwnd_of(dock)).as_bool() };
+    if shown { screen_of(want, dock) } else { None }
+}
+
+fn needs_update(dock: isize, slot: &Slot) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDPREV, GetWindow, IsWindowVisible};
+    let visible = unsafe { IsWindowVisible(hwnd_of(slot.window)).as_bool() };
+    match target(dock, slot) {
+        None => visible,
+        Some(at) => {
+            let stacked = unsafe { GetWindow(hwnd_of(slot.window), GW_HWNDPREV) }.ok().map(|w| w.0) == Some(hwnd_of(dock).0);
+            !visible || !stacked || slot.placed != Some(at)
+        }
+    }
+}
+
+/// Main thread.
+fn update(dock: isize, slot: &mut Slot) {
+    match target(dock, slot) {
+        Some(at) => place(slot, dock, at),
+        None => hide(slot),
+    }
+}
+
+/// Show the acrylic under `dock`'s bar (`rect` in CSS px inside a page `css_width` wide, corner `radius` in CSS px),
+/// or hide it (`None`: another theme, the bar slid away or a fullscreen app). Main thread (windows are created there).
+pub fn set(app: &AppHandle, dock: &WebviewWindow, rect: Option<[f64; 4]>, css_width: f64, radius: f64) {
+    let Ok(dock) = dock.hwnd().map(|h| h.0 as isize) else { return };
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let dock = handle.get_webview_window("dock").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize).unwrap_or(0);
-        DOCK.store(dock, Ordering::SeqCst);
-        match rect {
-            Some(r) if r[2] > 0.0 && r[3] > 0.0 && dock != 0 => {
-                let want = Want { rect: r, css_width, radius: radius.max(0.0) };
-                *WANT.lock() = Some(want);
-                if let (Some(hwnd), Some(at)) = (window(), screen_of(want, dock)) {
-                    place(hwnd, dock, at);
-                }
+        let app = handle;
+        let mut slots = SLOTS.lock();
+        let want = rect.filter(|r| r[2] > 0.0 && r[3] > 0.0).map(|r| Want { rect: r, css_width, radius: radius.max(0.0) });
+        let index = match slots.iter().position(|(d, _)| *d == dock) {
+            Some(i) => i,
+            None if want.is_some() => {
+                let Some(window) = create_window() else { return };
+                start_keeper(&app);
+                slots.push((dock, Slot { window: window.0 as isize, want: None, placed: None }));
+                slots.len() - 1
             }
-            _ => {
-                *WANT.lock() = None;
-                hide();
-            }
-        }
+            None => return,
+        };
+        let slot = &mut slots[index].1;
+        slot.want = want;
+        update(dock, slot);
     });
 }
