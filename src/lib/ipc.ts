@@ -14,6 +14,7 @@ import type {
   MicState,
   CallState,
   SyncfitSend,
+  TodoistData,
   SyncfitStatus,
   RecentItem,
   BrowserProfile,
@@ -223,6 +224,9 @@ export const ipc = {
   getPresenting: () => invoke<boolean>("get_presenting"),
   setPresenting: (on: boolean) => invoke<void>("set_presenting", { on }),
   todoistClose: (id: string) => invoke<ProviderResult>("todoist_close", { id }),
+  /** Tasks flyout chips: [key, label] (Now, the Daily Panel's tabs, saved filters). */
+  todoistViews: () => invoke<[string, string][]>("todoist_views"),
+  todoistView: (key: string) => invoke<TodoistData>("todoist_view", { key }),
   /** Todoist quick add: dates, #project, p1-p4 and @labels in the text are parsed by Todoist. */
   todoistQuickAdd: (text: string) => invoke<ProviderResult>("todoist_quick_add", { text }),
   /** Open (true) or close (false) a web panel beside `anchor` ([x, y, w, h] CSS px in this window). */

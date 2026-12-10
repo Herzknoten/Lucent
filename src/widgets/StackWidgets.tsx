@@ -9,7 +9,7 @@
 // Data comes from the Rust poller (`provider:update`); tokens never reach the webview.
 
 import { Bell, Check, ChevronDown, CircleCheck, ExternalLink, GitPullRequest, Globe, ListChecks, Rss } from "lucide-react";
-import { Fragment, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { openSettings, Popover, ProviderState, WidgetCard } from "../components/ui";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, usePreview, useProvider, useSettings } from "../lib/hooks";
@@ -160,11 +160,54 @@ function Tile(props: { span: WidgetProps["span"]; cardRef: React.RefObject<HTMLD
 
 const TODOIST_RED = "#E44332";
 
-export function TodoistWidget({ span }: WidgetProps) {
+// Filter chips (Richard, 2026-12-09: « change to diff filters just like the daily dashboard »). The tile and its count
+// stay on Now; a chip fetches its view when picked. The pick is remembered per tile. Read-only toward Todoist.
+let viewsCache: [string, string][] | null = null;
+
+export function TodoistWidget({ span, instance }: WidgetProps) {
   const view = useProvider<TodoistData>("todoist");
   const f = useFlyout();
   const [done, setDone] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
+  const [viewKey, setViewKey] = useLocalState<string>(`lucent.todoist.view.${instance.instanceId}`, "now");
+  const [views, setViews] = useState<[string, string][]>(viewsCache ?? [["now", "Now"]]);
+  const [picked, setPicked] = useState<{ key: string; data: TodoistData } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [reload, setReload] = useState(0);
+  const preview = usePreview();
+
+  useEffect(() => {
+    if (!f.open || preview || viewsCache) return;
+    ipc.todoistViews().then(
+      (v) => {
+        viewsCache = v;
+        setViews(v);
+      },
+      () => undefined,
+    );
+  }, [f.open, preview]);
+
+  useEffect(() => {
+    if (!f.open || preview || viewKey === "now") return;
+    let live = true;
+    setLoading(true);
+    ipc.todoistView(viewKey).then(
+      (data) => {
+        if (!live) return;
+        setPicked({ key: viewKey, data });
+        setLoading(false);
+        setError(null);
+      },
+      (e) => {
+        if (!live) return;
+        setLoading(false);
+        setError(errorMessage(e));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [f.open, viewKey, preview, reload]);
   const glyph = (
     <Glyph color={TODOIST_RED}>
       <ListChecks size={13} color="#fff" strokeWidth={2.4} />
@@ -177,6 +220,12 @@ export function TodoistWidget({ span }: WidgetProps) {
   const remaining = Math.max(0, view.data.total - (view.data.tasks.length - tasks.length));
   const overdue = tasks.filter((t) => t.overdue).length;
   const next = tasks[0];
+  // The flyout's list: Now (the tile's own data) or the picked chip's.
+  const onNow = viewKey === "now";
+  const listData = onNow ? view.data : picked?.key === viewKey ? picked.data : null;
+  const listTasks = listData ? listData.tasks.filter((t) => !done.has(t.id)) : [];
+  const listTotal = listData ? Math.max(0, listData.total - (listData.tasks.length - listTasks.length)) : 0;
+  const viewLabel = views.find(([k]) => k === viewKey)?.[1] ?? "Now";
   const complete = (task: TodoistTask) => {
     setDone((d) => new Set(d).add(task.id));
     setError(null);
@@ -191,6 +240,7 @@ export function TodoistWidget({ span }: WidgetProps) {
       .then((result) => {
         // Simulation keeps sample tasks: leave the ticked one hidden there; live data dropped it already.
         if (result?.status !== "simulated") settle();
+        if (!onNow) setReload((n) => n + 1);
       })
       .catch((e) => {
         settle();
@@ -224,17 +274,35 @@ export function TodoistWidget({ span }: WidgetProps) {
         </div>
       </Tile>
       <Popover anchor={f.ref} open={f.open} onClose={() => f.setOpen(false)} width={320} testId="todoist-flyout">
-        <FlyoutHeader title={`Tasks · ${remaining}`} action={{ label: "Todoist", onClick: () => void ipc.openTarget("https://app.todoist.com/app/today") }} />
-        {tasks.length === 0 ? (
+        <FlyoutHeader title={`${onNow ? "Tasks" : viewLabel} · ${listData ? listTotal : "…"}`} action={{ label: "Todoist", onClick: () => void ipc.openTarget("https://app.todoist.com/app/today") }} />
+        {views.length > 1 && (
+          <div className="mb-1.5 flex flex-wrap gap-1 px-1" role="tablist" data-testid="todoist-views">
+            {views.map(([key, label]) => (
+              <button
+                key={key}
+                role="tab"
+                aria-selected={key === viewKey}
+                className="lb-focus shrink-0 rounded-full border-none px-2.5 py-[3px] text-[11.5px]"
+                style={key === viewKey ? { background: "var(--lb-accent)", color: "#fff", fontWeight: 600 } : { background: "var(--lb-track)", color: "var(--lb-text)" }}
+                onClick={() => setViewKey(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {!listData ? (
+          <Empty>{loading ? "Loading…" : error ?? "Loading…"}</Empty>
+        ) : listTasks.length === 0 ? (
           <Empty>
             <CircleCheck size={18} className="mx-auto mb-1" style={{ color: "var(--lb-green)" }} />
-            Nothing due now.
+            {onNow ? "Nothing due now." : `Nothing in ${viewLabel}.`}
           </Empty>
         ) : (
           <List>
-            {tasks.map((task, i) => (
+            {listTasks.map((task, i) => (
               <Fragment key={task.id}>
-              {task.section && task.section !== tasks[i - 1]?.section && (
+              {task.section && task.section !== listTasks[i - 1]?.section && (
                 <li className="list-none px-2 pt-1.5 text-[10.5px] font-semibold uppercase tracking-wide lb-muted first:pt-0">{task.section}</li>
               )}
               <Row title={task.content}>

@@ -183,6 +183,13 @@ pub fn parse_todoist(v: &Value, today: &str) -> Value {
 /// A saved filter's name resolves to its live query (Sync API `filters`), cached 10 min; anything else is a query.
 static SAVED: parking_lot::Mutex<Option<(std::time::Instant, Vec<(String, String)>)>> = parking_lot::Mutex::new(None);
 
+trait Pipe: Sized {
+    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
+        f(self)
+    }
+}
+impl<T> Pipe for T {}
+
 async fn saved_filters(token: &str) -> R<Vec<(String, String)>> {
     if let Some((at, list)) = SAVED.lock().as_ref() {
         if at.elapsed() < std::time::Duration::from_secs(600) {
@@ -202,8 +209,13 @@ async fn saved_filters(token: &str) -> R<Vec<(String, String)>> {
         .into_iter()
         .flatten()
         .filter(|f| f.get("is_deleted").and_then(Value::as_bool) != Some(true))
-        .filter_map(|f| Some((s(f, "name")?, s(f, "query")?)))
-        .collect();
+        .filter_map(|f| Some((f.get("item_order").and_then(Value::as_i64).unwrap_or(i64::MAX), s(f, "name")?, s(f, "query")?)))
+        .collect::<Vec<_>>()
+        .pipe(|mut l| {
+            // His own order in Todoist's sidebar.
+            l.sort_by_key(|(order, _, _)| *order);
+            l.into_iter().map(|(_, name, query)| (name, query)).collect()
+        });
     *SAVED.lock() = Some((std::time::Instant::now(), list.clone()));
     Ok(list)
 }
@@ -235,8 +247,16 @@ pub async fn fetch_todoist(token: &str, filter: &str, today: &str) -> R<Value> {
             return Err(format!("no saved Todoist filter named \"{filter}\""));
         }
     }
+    let parts: Vec<(String, String)> = filter_sections(&query).into_iter().map(|q| (section_name(&q), q)).collect();
+    let sections = fetch_sections(token, &parts).await?;
+    Ok(parse_todoist_sections(&sections, today))
+}
+
+/// Each (heading, query) fetched on its own (the filter endpoint answers [] for a query with a comma), up to 5 pages
+/// of 200.
+async fn fetch_sections(token: &str, parts: &[(String, String)]) -> R<Vec<(String, Value)>> {
     let mut sections = Vec::new();
-    for part in filter_sections(&query) {
+    for (name, part) in parts {
         let mut all: Vec<Value> = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..5 {
@@ -251,9 +271,75 @@ pub async fn fetch_todoist(token: &str, filter: &str, today: &str) -> R<Value> {
                 break;
             }
         }
-        sections.push((section_name(&part), json!({ "results": all })));
+        sections.push((name.clone(), json!({ "results": all })));
     }
-    Ok(parse_todoist_sections(&sections, today))
+    Ok(sections)
+}
+
+// The flyout's filter chips (Richard, 2026-12-09: « change to diff filters just like the daily dashboard »): Now first,
+// then the Daily Panel's own tabs (Inbox, Today with Overdue / Today, Next by day; its Projects tab is left out, the
+// account has only Inbox), then his other saved filters in his order. Read-only: nothing is created or edited.
+
+/// Built-in views: key, label.
+pub const BUILTIN_VIEWS: [(&str, &str); 3] = [("inbox", "Inbox"), ("today", "Today"), ("next", "Next")];
+
+/// The chips: (key, label). Saved filters' keys are `saved:<name>`; "Now" is the tile's own filter.
+pub fn view_list(saved: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = vec![("now".to_string(), "Now".to_string())];
+    out.extend(BUILTIN_VIEWS.iter().map(|(k, l)| (k.to_string(), l.to_string())));
+    for (name, _) in saved {
+        if name.eq_ignore_ascii_case("now") || out.iter().any(|(_, l)| l.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        out.push((format!("saved:{name}"), name.clone()));
+    }
+    out
+}
+
+pub async fn todoist_views(token: &str) -> R<Vec<(String, String)>> {
+    Ok(view_list(&saved_filters(token).await.unwrap_or_default()))
+}
+
+/// « Tomorrow », « Thu, Dec 11 »: the Next view's day headings.
+pub fn day_heading(day: &str, today: &str) -> String {
+    use chrono::NaiveDate;
+    let (Ok(d), Ok(t)) = (NaiveDate::parse_from_str(day, "%Y-%m-%d"), NaiveDate::parse_from_str(today, "%Y-%m-%d")) else { return day.to_string() };
+    if d == t.succ_opt().unwrap_or(t) { "Tomorrow".into() } else { d.format("%a, %b %-d").to_string() }
+}
+
+/// Next: one heading per day, days in order, then priority, then time (like the Daily Panel's day groups).
+pub fn group_by_day(mut parsed: Value, today: &str) -> Value {
+    if let Some(tasks) = parsed.get_mut("tasks").and_then(Value::as_array_mut) {
+        tasks.sort_by(|a, b| {
+            let day = |t: &Value| t["due"].as_str().unwrap_or("~").chars().take(10).collect::<String>();
+            day(a).cmp(&day(b)).then(b["priority"].as_u64().cmp(&a["priority"].as_u64())).then(a["due"].as_str().cmp(&b["due"].as_str()))
+        });
+        for t in tasks.iter_mut() {
+            let day: String = t["due"].as_str().unwrap_or("").chars().take(10).collect();
+            t["section"] = Value::String(day_heading(&day, today));
+        }
+    }
+    parsed
+}
+
+/// One chip's tasks, in the tile's format.
+pub async fn fetch_todoist_view(token: &str, key: &str, tile_filter: &str, today: &str) -> R<Value> {
+    let parts = |list: &[(&str, &str)]| list.iter().map(|(n, q)| (n.to_string(), q.to_string())).collect::<Vec<_>>();
+    match key {
+        "now" => fetch_todoist(token, tile_filter, today).await,
+        "inbox" => Ok(parse_todoist_sections(&fetch_sections(token, &parts(&[("Inbox", "#Inbox")])).await?, today)),
+        "today" => Ok(parse_todoist_sections(&fetch_sections(token, &parts(&[("Overdue", "overdue"), ("Today", "today")])).await?, today)),
+        "next" => Ok(group_by_day(parse_todoist_sections(&fetch_sections(token, &parts(&[("Next", "due after: today")])).await?, today), today)),
+        k => match k.strip_prefix("saved:") {
+            Some(name) => {
+                let saved = saved_filters(token).await?;
+                let (_, query) = saved.iter().find(|(n, _)| n == name).ok_or_else(|| format!("no saved Todoist filter named \"{name}\""))?;
+                let parts: Vec<(String, String)> = filter_sections(query).into_iter().map(|q| (section_name(&q), q)).collect();
+                Ok(parse_todoist_sections(&fetch_sections(token, &parts).await?, today))
+            }
+            None => Err(format!("unknown Tasks view {k}")),
+        },
+    }
 }
 
 pub async fn todoist_close(token: &str, id: &str) -> R<()> {
@@ -556,6 +642,26 @@ mod tests {
         assert_eq!(out["overdue"], 1);
         let order: Vec<&str> = out["tasks"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
         assert_eq!(order, ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn tasks_chips_are_now_then_the_daily_panel_tabs_then_saved_filters() {
+        let saved = vec![("Now".to_string(), "q".to_string()), ("Ahead".to_string(), "7 days".to_string()), ("Cleanup".to_string(), "no date".to_string()), ("Today".to_string(), "x".to_string())];
+        let labels: Vec<String> = view_list(&saved).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(labels, ["Now", "Inbox", "Today", "Next", "Ahead", "Cleanup"]);
+        assert_eq!(view_list(&saved)[4].0, "saved:Ahead");
+    }
+
+    #[test]
+    fn next_groups_by_day_in_order() {
+        let v = json!({"results": [
+            {"id": "a", "content": "later", "due": {"date": "2026-12-13"}, "priority": 4},
+            {"id": "b", "content": "low", "due": {"date": "2026-12-10"}, "priority": 1},
+            {"id": "c", "content": "high", "due": {"date": "2026-12-10"}, "priority": 4},
+        ]});
+        let out = group_by_day(parse_todoist(&v, "2026-12-09"), "2026-12-09");
+        let rows: Vec<(String, String)> = out["tasks"].as_array().unwrap().iter().map(|t| (t["content"].as_str().unwrap().to_string(), t["section"].as_str().unwrap().to_string())).collect();
+        assert_eq!(rows, [("high".into(), "Tomorrow".into()), ("low".into(), "Tomorrow".into()), ("later".into(), "Sun, Dec 13".into())]);
     }
 
     #[test]

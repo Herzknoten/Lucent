@@ -964,6 +964,32 @@ pub async fn todoist_quick_add(app: AppHandle, text: String) -> Result<ProviderR
     Ok(api_poller::refresh(&app, "todoist").await)
 }
 
+/// Tasks flyout: the filter chips, (key, label). Read-only.
+#[tauri::command]
+pub async fn todoist_views(app: AppHandle) -> Result<Vec<(String, String)>, String> {
+    if app.state::<AppState>().settings.read().simulation {
+        return Ok(crate::providers::stack::view_list(&[("Ahead".into(), String::new()), ("Cleanup".into(), String::new())]));
+    }
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    crate::providers::stack::todoist_views(&token).await
+}
+
+/// Tasks flyout: one chip's tasks, fetched when it is picked (the tile itself stays on the Now filter).
+#[tauri::command]
+pub async fn todoist_view(app: AppHandle, key: String) -> Result<serde_json::Value, String> {
+    let (simulation, filter) = {
+        let state = app.state::<AppState>();
+        let s = state.settings.read();
+        (s.simulation, s.providers.todoist_filter.clone())
+    };
+    if simulation {
+        return Err("Filters need a Todoist token (simulation is on)".into());
+    }
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    crate::providers::stack::fetch_todoist_view(&token, &key, &filter, &today).await
+}
+
 /// Tasks widget: complete a Todoist task, then refresh the list.
 #[tauri::command]
 pub async fn todoist_close(app: AppHandle, id: String) -> Result<ProviderResult, String> {

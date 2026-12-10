@@ -276,6 +276,8 @@ pub fn run() {
             commands::set_secret,
             commands::get_secret_names,
             commands::todoist_close,
+            commands::todoist_views,
+            commands::todoist_view,
             commands::todoist_quick_add,
             commands::get_presenting,
             commands::claude_sessions,
