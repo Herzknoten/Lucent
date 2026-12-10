@@ -320,6 +320,8 @@ export interface AppEvents {
   "call:state": CallState;
   /** syncfit's widget.json changed (backend watches its folder). */
   "syncfit:status": SyncfitStatus;
+  /** Claude sessions as they change (this PC's watched, rec-dev's long-polled). */
+  "claude:sessions": ClaudeSessionsData;
   "displays:changed": number;
   /** A taskbar window appeared, closed, minimized / restored or was retitled (shell hook). */
   "apps:windows": null;

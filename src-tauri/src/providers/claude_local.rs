@@ -202,3 +202,144 @@ mod tests {
         assert_eq!(ids, ["l", "r"]);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Live updates (Richard, 2026-12-10: « pulsing dots have a very strong lag of up to 10 seconds »): the dots were polled
+// every 20 s. Now this PC's session folders are watched (a change wakes the reader at once, plus a 3 s rescan for
+// sessions whose process died and for « finished » turning idle), and rec-dev's endpoint is long-polled (it answers
+// within half a second of a change). Each change is pushed to the tile as `claude:sessions`.
+
+static LOCAL: parking_lot::Mutex<Vec<Value>> = parking_lot::Mutex::new(Vec::new());
+static REMOTE: parking_lot::Mutex<Option<Value>> = parking_lot::Mutex::new(None);
+static REMOTE_ERROR: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+static SHOWN: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+
+/// What the dots show (idle seconds tick and do not count).
+pub fn signature(sessions: &[Value], remote_error: Option<&str>) -> String {
+    let parts: Vec<String> = sessions.iter().map(|s| format!("{}|{}|{}", s["id"], s["state"], s["title"])).collect();
+    format!("{}#{}", parts.join(";"), remote_error.unwrap_or(""))
+}
+
+/// The merged list as the `claude_sessions` command answers it.
+pub fn snapshot() -> Value {
+    let remote = REMOTE.lock().clone();
+    let error = REMOTE_ERROR.lock().clone();
+    let sessions = merge(remote.as_ref(), LOCAL.lock().clone());
+    json!({ "sessions": sessions, "generatedAt": chrono::Utc::now().to_rfc3339(), "remoteError": error })
+}
+
+fn publish(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let snap = snapshot();
+    let sig = signature(snap["sessions"].as_array().map(Vec::as_slice).unwrap_or(&[]), snap["remoteError"].as_str());
+    let changed = {
+        let mut shown = SHOWN.lock();
+        let changed = shown.as_deref() != Some(sig.as_str());
+        *shown = Some(sig);
+        changed
+    };
+    if changed {
+        let _ = app.emit("claude:sessions", &snap);
+    }
+}
+
+/// Start both watchers (once, at startup).
+pub fn start(app: tauri::AppHandle) {
+    let local_app = app.clone();
+    let _ = std::thread::Builder::new().name("lucent-claude-local".into()).spawn(move || watch_local(local_app));
+    tauri::async_runtime::spawn(async move { poll_remote(app).await });
+}
+
+#[cfg(windows)]
+fn watch_local(app: tauri::AppHandle) {
+    use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
+    use windows::Win32::Storage::FileSystem::{
+        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification, FindFirstChangeNotificationW,
+        FindNextChangeNotification,
+    };
+    use windows::Win32::System::Threading::WaitForMultipleObjects;
+    use windows::core::PCWSTR;
+    loop {
+        // The account folders are listed again each minute (a new .claude-<name>).
+        let handles: Vec<HANDLE> = sessions_dirs()
+            .iter()
+            .filter(|d| d.is_dir())
+            .filter_map(|d| {
+                let wide: Vec<u16> = d.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+                unsafe { FindFirstChangeNotificationW(PCWSTR(wide.as_ptr()), false, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME) }.ok()
+            })
+            .collect();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            *LOCAL.lock() = sessions();
+            publish(&app);
+            if std::time::Instant::now() >= until {
+                break;
+            }
+            if handles.is_empty() {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                continue;
+            }
+            let woke = unsafe { WaitForMultipleObjects(&handles, false, 3000) };
+            if woke == WAIT_FAILED {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                break;
+            }
+            // A write lands as a burst: let it settle.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            for h in &handles {
+                unsafe {
+                    let _ = FindNextChangeNotification(*h);
+                }
+            }
+        }
+        for h in handles {
+            unsafe {
+                let _ = FindCloseChangeNotification(h);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn watch_local(app: tauri::AppHandle) {
+    loop {
+        *LOCAL.lock() = sessions();
+        publish(&app);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+}
+
+async fn poll_remote(app: tauri::AppHandle) {
+    use tauri::Manager;
+    let mut sig: Option<String> = None;
+    loop {
+        let url = app.state::<crate::AppState>().settings.read().providers.claude_sessions_url.clone();
+        if url.trim().is_empty() {
+            *REMOTE.lock() = None;
+            *REMOTE_ERROR.lock() = None;
+            publish(&app);
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            continue;
+        }
+        match super::stack::claude_sessions_since(&url, sig.as_deref()).await {
+            Ok(v) => {
+                let next = v.get("sig").and_then(Value::as_str).map(String::from);
+                *REMOTE.lock() = Some(v);
+                *REMOTE_ERROR.lock() = None;
+                publish(&app);
+                // An older claude-status has no long poll: it answers at once, so ask again in a while.
+                if next.is_none() {
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                }
+                sig = next;
+            }
+            Err(e) => {
+                *REMOTE_ERROR.lock() = Some(e);
+                publish(&app);
+                sig = None;
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+        }
+    }
+}

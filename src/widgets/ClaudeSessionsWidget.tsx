@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
-import { ipc } from "../lib/ipc";
+import { ipc, subscribe } from "../lib/ipc";
 import { usePolled, usePreview, useSettings } from "../lib/hooks";
 import { clearFinished, noteSessions } from "../lib/sessionsSignal";
 import type { ClaudeSession, ClaudeSessionsData, WidgetProps } from "../types/lucent";
@@ -53,8 +53,17 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
     [],
   );
   const configured = !!useSettings()?.providers?.claudeSessionsUrl?.trim();
-  // Polled with or without the URL: this PC's own sessions need none.
-  const [live] = usePolled(load, open ? 5_000 : 20_000, !preview);
+  // Pushed as they change (`claude:sessions`: this PC's session folders watched, rec-dev long-polled; Richard,
+  // 2026-12-10: « up to 10 seconds » of lag when this was polled every 20 s). The slow poll is only a safety net and
+  // keeps the « idle for » times fresh while the list is open.
+  const [live, setLive] = usePolled(load, open ? 5_000 : 60_000, !preview);
+  useEffect(() => {
+    if (preview) return;
+    return subscribe("claude:sessions", (d) => {
+      setError(null);
+      setLive(d);
+    });
+  }, [preview, setLive]);
   const data = preview ? SAMPLE : live;
   // The bar edge glows green when a session finishes; opening the list counts as seen.
   useEffect(() => {

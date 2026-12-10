@@ -382,13 +382,22 @@ pub async fn todoist_quick_add(token: &str, text: &str) -> R<()> {
     if resp.status().is_success() { Ok(()) } else { Err(format!("HTTP {}", resp.status().as_u16())) }
 }
 
-/// Claude sessions widget: the status endpoint's JSON as is (claude-status: `{"sessions": [...]}`). https only.
+/// Claude sessions widget: the status endpoint's JSON as is (claude-status: `{"sessions": [...], "sig"}`). https only.
 pub async fn claude_sessions(url: &str) -> R<Value> {
+    claude_sessions_since(url, None).await
+}
+
+/// With `since` (the last answer's `sig`), claude-status holds the request until a session changes (up to 25 s).
+pub async fn claude_sessions_since(url: &str, since: Option<&str>) -> R<Value> {
     let url = url.trim();
     if !url.starts_with("https://") {
         return Err("set an https:// status URL in Settings".into());
     }
-    let v = send_json(CLIENT.get(url).timeout(std::time::Duration::from_secs(6))).await?;
+    let mut req = CLIENT.get(url).timeout(std::time::Duration::from_secs(if since.is_some() { 40 } else { 6 }));
+    if let Some(sig) = since {
+        req = req.query(&[("since", sig)]);
+    }
+    let v = send_json(req).await?;
     if !v.get("sessions").is_some_and(Value::is_array) {
         return Err("the status URL did not answer with sessions".into());
     }

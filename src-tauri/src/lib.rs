@@ -505,6 +505,7 @@ pub fn run() {
             win32::screen_time::start(handle.clone());
             win32::calls::start(handle.clone());
             win32::syncfit::start(handle.clone());
+            providers::claude_local::start(handle.clone());
             history::load(&handle.state::<AppState>().db);
             win32::telemetry::start(handle.clone());
             // History is recorded whether or not a tile shows telemetry (at the slow, history-only rate).
