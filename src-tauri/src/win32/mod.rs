@@ -17,7 +17,6 @@ pub mod file_drag;
 pub mod genie;
 pub mod genie_funnel;
 pub mod guardian;
-pub mod ime_indicator;
 pub mod keep_awake;
 pub mod liner;
 pub mod media_smtc;

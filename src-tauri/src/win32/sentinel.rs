@@ -85,23 +85,56 @@ static CALLBACK: OnceCell<Callback> = OnceCell::new();
 ///   * a key that switches language or IME mode was released (Shift, Ctrl, Alt, Win, Space, the IME keys), seen
 ///     through raw input. Raw input is delivered to this window after the fact: it never sits between a key and the
 ///     app the way a keyboard hook does, and only the key code is looked at.
-/// Each event starts a short burst of one-shot reads (`KEYBOARD_FOLLOW_MS`), then nothing until the next event. The CJK
-/// mode is never asked of the app: it is Windows' own indicator, mirrored (ime_indicator.rs).
+/// Each event starts a short burst of one-shot reads (`follow_ms`), then nothing until the next event. A CJK keyboard's
+/// mode is the IME's own answer at each read (telemetry::ime_native_mode), never cached or guessed: after a lone Shift
+/// tap or Ctrl+Space it is read at +40 and +200 ms, and once 2 s after the last key (the app may switch by itself).
 static KEYBOARD_LABEL: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
 const KEYBOARD_TIMER: usize = 0x4B42;
 /// After an event, reads at these times (ms after it), then nothing until the next event. Several, because an app
 /// applies its saved input language only once it handles its own activation: a Qt app such as WeChat can take a
 /// while, and a single early read kept ENG (Richard, 2026-12-09, Alt+Tab into WeChat).
-const KEYBOARD_FOLLOW_MS: [u32; 4] = [120, 400, 1_000, 2_500];
 static KEYBOARD_STEP: AtomicU8 = AtomicU8::new(0);
+static KEYBOARD_BURST: AtomicU8 = AtomicU8::new(0);
+/// One read this long after the last key, whatever it was (the safety net).
+const KEYBOARD_IDLE_TIMER: usize = 0x4B43;
+const KEYBOARD_IDLE_MS: u32 = 2_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+enum Burst {
+    /// A lone Shift tap / Ctrl+Space: the IME has switched by the first read.
+    Tap = 0,
+    /// Win+Space, HSHELL_LANGUAGE, a pick in the tile's list.
+    Language = 1,
+    /// Another window in front: its saved language and mode apply only once it handles its own activation.
+    Foreground = 2,
+}
+
+/// The burst's reads, in ms after the event.
+fn follow_ms(burst: Burst) -> &'static [u32] {
+    match burst {
+        Burst::Tap => &[40, 200],
+        Burst::Language => &[40, 200, 600],
+        Burst::Foreground => &[40, 200, 600, 2_500],
+    }
+}
+
+fn current_burst() -> Burst {
+    match KEYBOARD_BURST.load(Ordering::SeqCst) {
+        0 => Burst::Tap,
+        1 => Burst::Language,
+        _ => Burst::Foreground,
+    }
+}
 
 /// A new burst of reads after an event.
-fn keyboard_event(hwnd: HWND) {
+fn keyboard_event(hwnd: HWND, burst: Burst) {
     if !keyboard_watched() {
         return;
     }
     KEYBOARD_STEP.store(0, Ordering::SeqCst);
-    schedule_keyboard_read(hwnd, KEYBOARD_FOLLOW_MS[0]);
+    KEYBOARD_BURST.store(burst as u8, Ordering::SeqCst);
+    schedule_keyboard_read(hwnd, follow_ms(burst)[0]);
 }
 /// winuser.h: HSHELL_LANGUAGE.
 const HSHELL_LANGUAGE: usize = 8;
@@ -131,15 +164,6 @@ fn publish_keyboard(label: String) {
     }
 }
 
-/// Mirror Windows' input indicator: each change of its mode is pushed to the tile at once (no timer).
-fn start_indicator() {
-    super::ime_indicator::start(|| {
-        let hwnd = HWND_SENTINEL.load(Ordering::SeqCst);
-        if hwnd != 0 {
-            let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut core::ffi::c_void)), WM_APP_KEYBOARD_NUDGE, WPARAM(2), LPARAM(0)) };
-        }
-    });
-}
 
 /// One read soon (coalesces a burst of events into one).
 fn schedule_keyboard_read(hwnd: HWND, ms: u32) {
@@ -176,6 +200,55 @@ fn raw_keyboard(hwnd: HWND, on: bool) {
         eprintln!("[lucent] raw keyboard input {}: {err}", if on { "on" } else { "off" });
     }
 }
+
+/// A lone Shift tap or Ctrl+Space: the keys that flip a Chinese IME between 中 and 英 (Microsoft Pinyin's defaults).
+/// Seen from raw input; it only says when to read the IME (two quick reads), the label is always the IME's own
+/// answer. Pure, unit tested.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ModeTap {
+    /// Shift went down at (ms) and nothing else was pressed since.
+    shift: Option<(u64, bool)>,
+    ctrl: bool,
+}
+
+/// A Shift tap longer than this is a hold, not a toggle.
+const TAP_MAX_MS: u64 = 500;
+
+impl ModeTap {
+    /// One raw key event; true when it toggles the IME mode.
+    pub fn key(&mut self, vk: u16, down: bool, now_ms: u64) -> bool {
+        let shift = matches!(vk, 0x10 | 0xA0 | 0xA1);
+        let ctrl = matches!(vk, 0x11 | 0xA2 | 0xA3);
+        if shift {
+            if down {
+                if self.shift.is_none() {
+                    self.shift = Some((now_ms, !self.ctrl));
+                }
+                return false;
+            }
+            let tap = self.shift.take().is_some_and(|(at, lone)| lone && now_ms.saturating_sub(at) <= TAP_MAX_MS);
+            return tap;
+        }
+        if ctrl {
+            self.ctrl = down;
+            if down {
+                if let Some((at, _)) = self.shift {
+                    self.shift = Some((at, false));
+                }
+            }
+            return false;
+        }
+        if down {
+            if let Some((at, _)) = self.shift {
+                self.shift = Some((at, false));
+            }
+            return vk == 0x20 && self.ctrl && self.shift.is_none();
+        }
+        false
+    }
+}
+
+static MODE_TAP: parking_lot::Mutex<ModeTap> = parking_lot::Mutex::new(ModeTap { shift: None, ctrl: false });
 
 /// The key of a WM_INPUT and whether it went down.
 fn raw_key(lparam: LPARAM) -> Option<(u16, bool)> {
@@ -341,26 +414,25 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_INPUT => {
-            // A language switch by key (Win+Space, Alt+Shift): re-read the HKL. The IME mode needs no key watching:
-            // Windows' own indicator is mirrored (ime_indicator.rs).
-            if let Some((vk, false)) = raw_key(lparam) {
-                if switches_input(vk) {
-                    keyboard_event(hwnd);
+            if let Some((vk, down)) = raw_key(lparam) {
+                let now_ms = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+                if MODE_TAP.lock().key(vk, down, now_ms) {
+                    keyboard_event(hwnd, Burst::Tap);
+                } else if !down && switches_input(vk) && !matches!(vk, 0x10 | 0xA0 | 0xA1 | 0x11 | 0xA2 | 0xA3) {
+                    // Win+Space, Alt+Shift, Caps Lock, the IME keys. A plain Shift / Ctrl release is a modifier.
+                    keyboard_event(hwnd, Burst::Language);
+                }
+                if !down && keyboard_watched() {
+                    unsafe {
+                        SetTimer(Some(hwnd), KEYBOARD_IDLE_TIMER, KEYBOARD_IDLE_MS, None);
+                    }
                 }
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_APP_KEYBOARD_NUDGE => {
-            // wParam 2: Windows' input indicator changed: show it now. 1: a pick in the tile's list; 0: a foreground
-            // change (the indicator follows the new window too).
-            if wparam.0 == 2 {
-                publish_keyboard(super::telemetry::keyboard_layout());
-            } else {
-                if wparam.0 == 0 {
-                    super::ime_indicator::refresh();
-                }
-                keyboard_event(hwnd);
-            }
+            // wParam 1: a pick in the tile's list; 0: a foreground change.
+            keyboard_event(hwnd, if wparam.0 == 0 { Burst::Foreground } else { Burst::Language });
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == KEYBOARD_TIMER => {
@@ -368,13 +440,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let _ = unsafe { KillTimer(Some(hwnd), KEYBOARD_TIMER) };
             let label = super::telemetry::keyboard_layout();
             let step = KEYBOARD_STEP.fetch_add(1, Ordering::SeqCst) as usize + 1;
-            if let Some(next) = KEYBOARD_FOLLOW_MS.get(step) {
-                schedule_keyboard_read(hwnd, next - KEYBOARD_FOLLOW_MS[step - 1]);
-            } else if step == KEYBOARD_FOLLOW_MS.len() {
+            let follow = follow_ms(current_burst());
+            if let Some(next) = follow.get(step) {
+                schedule_keyboard_read(hwnd, next - follow[step - 1]);
+            } else if step == follow.len() {
                 // The burst's last read, in the diagnostics log: what Lucent saw, to compare with the app's own.
                 crate::diagnostics::action("keyboard", &super::telemetry::keyboard_probe(&label));
             }
             publish_keyboard(label);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == KEYBOARD_IDLE_TIMER => {
+            let _ = unsafe { KillTimer(Some(hwnd), KEYBOARD_IDLE_TIMER) };
+            publish_keyboard(super::telemetry::keyboard_layout());
             LRESULT(0)
         }
         WM_APP_KEYBOARD_WATCH => {
@@ -382,12 +460,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 // Fresh at once: the label may have changed while nobody watched.
                 *KEYBOARD_LABEL.lock() = String::new();
                 raw_keyboard(hwnd, true);
-                start_indicator();
                 KEYBOARD_STEP.store(0, Ordering::SeqCst);
+                KEYBOARD_BURST.store(Burst::Language as u8, Ordering::SeqCst);
                 schedule_keyboard_read(hwnd, 1);
             } else {
                 raw_keyboard(hwnd, false);
                 let _ = unsafe { KillTimer(Some(hwnd), KEYBOARD_TIMER) };
+                let _ = unsafe { KillTimer(Some(hwnd), KEYBOARD_IDLE_TIMER) };
             }
             LRESULT(0)
         }
@@ -425,13 +504,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let created = TASKBAR_CREATED_MSG.load(Ordering::SeqCst);
             if created != 0 && msg == created {
                 dispatch(SentinelEvent::TaskbarRecreated);
-                super::ime_indicator::refresh();
                 return LRESULT(0);
             }
             let shell = SHELLHOOK_MSG.load(Ordering::SeqCst);
             if shell != 0 && msg == shell {
                 if wparam.0 == HSHELL_LANGUAGE {
-                    keyboard_event(hwnd);
+                    keyboard_event(hwnd, Burst::Language);
                 } else if wparam.0 == HSHELL_FLASH {
                     dispatch(SentinelEvent::Flash(lparam.0));
                 } else if shell_changes_windows(wparam.0) {
@@ -540,7 +618,6 @@ pub fn start(callback: Callback) {
             }
             if keyboard_watched() {
                 raw_keyboard(hwnd, true);
-                start_indicator();
                 schedule_keyboard_read(hwnd, 1);
             }
             if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_PRESENT_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'P')) {
@@ -589,6 +666,40 @@ pub fn start(callback: Callback) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lone_shift_tap_or_ctrl_space_flips_the_mode() {
+        use super::ModeTap;
+        let mut t = ModeTap::default();
+        assert!(!t.key(0x10, true, 0));
+        assert!(t.key(0x10, false, 120), "lone tap");
+        // Shift+A: a capital, not a toggle.
+        assert!(!t.key(0x10, true, 1000));
+        assert!(!t.key(0x41, true, 1050));
+        assert!(!t.key(0x41, false, 1080));
+        assert!(!t.key(0x10, false, 1100));
+        // Held too long.
+        assert!(!t.key(0x10, true, 2000));
+        assert!(!t.key(0x10, false, 2700));
+        // Auto-repeat while held keeps the first press time.
+        assert!(!t.key(0x10, true, 3000));
+        assert!(!t.key(0x10, true, 3300));
+        assert!(t.key(0x10, false, 3400));
+        // Ctrl+Space.
+        assert!(!t.key(0x11, true, 4000));
+        assert!(t.key(0x20, true, 4050));
+        assert!(!t.key(0x20, false, 4100));
+        assert!(!t.key(0x11, false, 4150));
+        // Ctrl+Shift (a language switch shortcut) is not a Shift tap.
+        assert!(!t.key(0x11, true, 5000));
+        assert!(!t.key(0x10, true, 5010));
+        assert!(!t.key(0x10, false, 5100));
+        assert!(!t.key(0x11, false, 5120));
+        // Shift down, then Ctrl, then Shift up: not a tap.
+        assert!(!t.key(0x10, true, 6000));
+        assert!(!t.key(0x11, true, 6010));
+        assert!(!t.key(0x10, false, 6050));
+    }
+
     #[test]
     fn only_switching_keys_trigger_a_keyboard_read() {
         for vk in [0x10u16, 0xA0, 0xA3, 0x5B, 0x20, 0x15, 0xF3] {
