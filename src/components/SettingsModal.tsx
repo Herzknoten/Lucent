@@ -122,6 +122,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: Tr
   { tab: "general", label: "settings.launchAtLogin" },
   { tab: "general", label: "settings.ecoMode", hint: "settings.ecoModeHint" },
   { tab: "general", label: "settings.winKeyMenu", hint: "settings.winKeyMenuHint" },
+  { tab: "general", label: "Win+1 … Win+0 open the bar's apps" },
   { tab: "general", label: "settings.winKeySearch", hint: "settings.winKeySearchHint" },
   { tab: "general", label: "settings.searchHotkey", hint: "settings.searchHotkeyHint" },
   { tab: "widgets", label: "settings.addWidgets", hint: "settings.addWidgetsDesc" },
@@ -613,6 +614,9 @@ function GeneralTab({ s }: { s: Settings }) {
         </Row>
         <Row label={t("settings.winKeySearch")} hint={t("settings.winKeySearchHint")}>
           <Toggle label={t("settings.winKeySearch")} checked={s.winKeySearch === true} onChange={(v) => update((x) => ({ ...x, winKeySearch: v, winKeyMenu: v ? false : x.winKeyMenu }))} />
+        </Row>
+        <Row label="Win+1 … Win+0 open the bar's apps" hint="Like the Windows taskbar, whether or not the Windows key opens the Lucent menu">
+          <Toggle label="Win+number opens the bar's apps" checked={s.winKeyDigits !== false} onChange={(v) => update((x) => ({ ...x, winKeyDigits: v }))} />
         </Row>
         <SearchHotkeyRow on={s.searchHotkey === true} />
       </Section>

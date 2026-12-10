@@ -77,7 +77,9 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
     crate::win32::genie::set_style(&settings.window_animation_style, &settings.window_animation_speed);
     crate::win32::genie::set_title_bar_hook(settings.macos_window_animation);
     if !settings.win_key_search && !settings.win_key_menu {
-        crate::win32::win_key::set_enabled(&app, None); // never wait on the dock to give Start back
+        crate::win32::win_key::set_lone_wanted(&app, false); // never wait on the dock to give Start back
+    } else if previous.win_key_digits != settings.win_key_digits {
+        crate::win32::win_key::apply(&app);
     }
     crate::win32::os::set_eco_setting(settings.eco_mode);
     if previous.theme != settings.theme || previous.clear_mode != settings.clear_mode || previous.capture_visible != settings.capture_visible
@@ -801,8 +803,7 @@ pub fn set_win_key_search(app: AppHandle, window: WebviewWindow, enabled: bool) 
     if window.label() != "dock" {
         return Err("only the main dock owns the Windows key".into());
     }
-    let hwnd = if enabled { Some(window.hwnd().map_err(|e| e.to_string())?) } else { None };
-    crate::win32::win_key::set_enabled(&app, hwnd);
+    crate::win32::win_key::set_lone_wanted(&app, enabled);
     Ok(())
 }
 

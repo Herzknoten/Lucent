@@ -10,10 +10,14 @@ import { clearFinished, noteSessions } from "../lib/sessionsSignal";
 import type { ClaudeSession, ClaudeSessionsData, WidgetProps } from "../types/lucent";
 
 const MAX_DOTS = 6;
-// Every working dot pulses in step (Richard, 2026-12-09: « flick on the same rhythm ... rn it's a bit messy »): each
-// dot's pulse is phase-locked to the wall clock (index.css: 1.8 s each way, so a 3.6 s cycle), not to when it mounted.
-const PULSE_MS = 3600;
-const inStep = () => ({ animationDelay: `-${Date.now() % PULSE_MS}ms` });
+// Every working dot pulses in step (Richard, 2026-12-09: « flick on the same rhythm ... rn it's a bit messy »). A CSS
+// animation starts when its dot mounts or turns « working », so dots drifted apart (59's per-render delay did not
+// fix that). After each render every running dot pulse gets the same start time on the document timeline.
+function pulseInStep() {
+  for (const el of document.querySelectorAll<HTMLElement>(".lb-session-dot")) {
+    for (const a of el.getAnimations()) if (a.startTime !== 0) a.startTime = 0;
+  }
+}
 const STATE_LABEL: Record<ClaudeSession["state"], string> = { waiting: "Waiting on you", working: "Working", done: "Finished", idle: "Idle" };
 
 const SAMPLE: ClaudeSessionsData = {
@@ -60,6 +64,7 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
     if (open) clearFinished();
   }, [open]);
   const all = data?.sessions ?? [];
+  useEffect(pulseInStep);
   const active = all.filter((s) => s.state !== "idle");
   const waiting = active.filter((s) => s.state === "waiting").length;
   const unconfigured = !preview && !data && (!configured || error?.includes("unconfigured"));
@@ -76,7 +81,7 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
           {active.length === 0 ? (
             <span className="lb-session-dot" data-state={data ? "none" : "off"} />
           ) : (
-            active.slice(0, MAX_DOTS).map((s) => <span key={s.id} className="lb-session-dot" data-state={s.state} style={inStep()} />)
+            active.slice(0, MAX_DOTS).map((s) => <span key={s.id} className="lb-session-dot" data-state={s.state} />)
           )}
           {active.length > MAX_DOTS && <span className="text-[11px] font-semibold lb-muted">+{active.length - MAX_DOTS}</span>}
         </div>
@@ -104,7 +109,7 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
                 title={s.url ? "Open on claude.ai" : undefined}
                 style={{ opacity: s.state === "idle" ? 0.6 : 1 }}
               >
-                <span className="lb-session-dot shrink-0" data-state={s.state} style={inStep()} />
+                <span className="lb-session-dot shrink-0" data-state={s.state} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12.5px] font-semibold">{s.title}</span>
                   <span className="block truncate text-[11px] lb-muted">

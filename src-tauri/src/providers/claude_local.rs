@@ -8,6 +8,8 @@ use std::path::PathBuf;
 
 /// A finished session keeps its green dot this long, like claude-status.
 const DONE_FRESH_MS: i64 = 30 * 60 * 1000;
+/// Idle sessions untouched this long are left out, like claude-status (Richard, 2026-12-09: old sessions cluttered it).
+const RECENT_MS: i64 = 24 * 3600 * 1000;
 
 /// Claude's placeholder names before a session has a real title (`bridge-cse-…`, `general-4f`).
 fn placeholder(name: &str) -> bool {
@@ -38,6 +40,7 @@ pub fn entry(meta: &Value, now_ms: i64, alive: impl Fn(u32, Option<i64>) -> bool
         Some("busy") => "working",
         Some("waiting") => "waiting",
         _ if idle_ms <= DONE_FRESH_MS => "done",
+        _ if idle_ms > RECENT_MS => return None,
         _ => "idle",
     };
     let cwd = meta.get("cwd").and_then(Value::as_str).unwrap_or("");
@@ -179,6 +182,8 @@ mod tests {
         assert_eq!(s["title"], "general session");
         let old = json!({"pid": 7, "sessionId": "y", "status": "idle", "statusUpdatedAt": now - 2 * 3600_000});
         assert_eq!(entry(&old, now, |_, _| true).unwrap()["state"], "idle");
+        let stale = json!({"pid": 7, "sessionId": "z", "status": "idle", "statusUpdatedAt": now - 25 * 3600_000});
+        assert!(entry(&stale, now, |_, _| true).is_none());
     }
 
     #[test]

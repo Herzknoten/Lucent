@@ -164,7 +164,13 @@ pub fn parse_todoist_sections(sections: &[(String, Value)], today: &str) -> Valu
                 t["deadline"].as_str().map(String::from).unwrap_or_else(|| "~".into()),
             )
         };
-        ia.cmp(ib).then_with(|| key(a).cmp(&key(b)))
+        // « Started, due later »: by deadline (the real due date) after priority.
+        let by_deadline = |t: &Value| t["section"].as_str() == Some("Started, due later");
+        let k = |t: &Value| {
+            let (p, due, deadline) = key(t);
+            if by_deadline(t) { (p, deadline, due) } else { (p, due, deadline) }
+        };
+        ia.cmp(ib).then_with(|| k(a).cmp(&k(b)))
     });
     let tasks: Vec<Value> = tasks.into_iter().map(|(_, t)| t).collect();
     let overdue = tasks.iter().filter(|t| t["overdue"].as_bool() == Some(true)).count();
@@ -228,6 +234,11 @@ pub fn looks_like_name(filter: &str) -> bool {
 /// Pages of 200 followed through `next_cursor` (at most 5 per section), so counts cover the whole filter. The
 /// filter endpoint answers an empty list for a query with a comma, so each section is its own request.
 const OLD_DEFAULT: &str = "today | overdue";
+/// Richard's saved « Now » filter (his start page; the Daily Panel's Now), used when the saved one cannot be read
+/// (Richard, 2026-12-09: Lucent's Now was less « forgiving »: the old fallback « today | overdue » dropped every
+/// undated task). Due date = the day to start, deadline = the real due date; undated tasks count unless @later.
+pub const NOW_QUERY: &str =
+    "(overdue | today) & no deadline | deadline before: tomorrow, (overdue | today) & deadline after: today, no date & !@later";
 
 pub async fn fetch_todoist(token: &str, filter: &str, today: &str) -> R<Value> {
     // The old default (and an empty field) prefer a saved filter named "Now" when the account has one.
@@ -236,14 +247,14 @@ pub async fn fetch_todoist(token: &str, filter: &str, today: &str) -> R<Value> {
         f => f,
     };
     let mut query = filter.to_string();
-    if filter == "Now" {
-        query = OLD_DEFAULT.into();
+    if filter.eq_ignore_ascii_case("Now") {
+        query = NOW_QUERY.into();
     }
     if looks_like_name(filter) {
         let saved = saved_filters(token).await.unwrap_or_default();
         if let Some((_, q)) = saved.iter().find(|(name, _)| name.eq_ignore_ascii_case(filter)) {
             query = q.clone();
-        } else if filter != "Now" && !matches!(filter.to_ascii_lowercase().as_str(), "today" | "overdue" | "tomorrow") {
+        } else if !filter.eq_ignore_ascii_case("Now") && !matches!(filter.to_ascii_lowercase().as_str(), "today" | "overdue" | "tomorrow") {
             return Err(format!("no saved Todoist filter named \"{filter}\""));
         }
     }
@@ -666,8 +677,7 @@ mod tests {
 
     #[test]
     fn todoist_now_filter_keeps_its_sections_in_order() {
-        let now = "(overdue | today) & no deadline | deadline before: tomorrow, (overdue | today) & deadline after: today, no date & !@later";
-        let parts = filter_sections(now);
+        let parts = filter_sections(NOW_QUERY);
         assert_eq!(parts.len(), 3);
         assert_eq!(parts.iter().map(|p| section_name(p)).collect::<Vec<_>>(), ["Due now", "Started, due later", "Undated"]);
         assert_eq!(filter_sections("(a, b) | c"), ["(a, b) | c"]);
@@ -677,6 +687,7 @@ mod tests {
         ]});
         let started = json!({ "results": [
             { "id": "3", "content": "essay", "priority": 2, "due": { "date": "2026-12-08" }, "deadline": { "date": "2026-12-12" } },
+            { "id": "5", "content": "memo", "priority": 2, "due": { "date": "2026-12-09" }, "deadline": { "date": "2026-12-10" } },
             { "id": "2", "content": "p1 again", "priority": 4 }
         ]});
         let undated = json!({ "results": [{ "id": "4", "content": "someday", "priority": 4 }] });
@@ -685,11 +696,12 @@ mod tests {
             "2026-12-09",
         );
         let order: Vec<&str> = out["tasks"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
-        assert_eq!(order, ["2", "1", "3", "4"]);
-        assert_eq!(out["total"], 4);
-        assert_eq!(out["tasks"][2]["section"], "Started, due later");
-        assert_eq!(out["tasks"][2]["deadline"], "2026-12-12");
-        assert_eq!(out["tasks"][2]["overdue"], false);
+        // Started, due later: same priority, the nearer deadline first even though it started later.
+        assert_eq!(order, ["2", "1", "5", "3", "4"]);
+        assert_eq!(out["total"], 5);
+        assert_eq!(out["tasks"][3]["section"], "Started, due later");
+        assert_eq!(out["tasks"][3]["deadline"], "2026-12-12");
+        assert_eq!(out["tasks"][3]["overdue"], false);
         assert_eq!(out["overdue"], 0);
         assert!(looks_like_name("Now") && !looks_like_name("today | overdue"));
     }

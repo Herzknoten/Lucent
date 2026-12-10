@@ -167,6 +167,8 @@ export interface Settings {
   winKeySearch: boolean;
   /** A lone Windows key press opens Lucent's Start menu instead of Windows' (wins over `winKeySearch`). */
   winKeyMenu: boolean;
+  /** Win+1 … Win+0 open the bar's apps (default on), independent of winKeyMenu. */
+  winKeyDigits?: boolean;
   /** Alt+Space opens Lucent search (off by default: Windows' window menu and PowerToys Run use it). */
   searchHotkey: boolean;
   /** "float": windows go under the dock; "reserve": maximized windows stop above it (never with auto-hide). */

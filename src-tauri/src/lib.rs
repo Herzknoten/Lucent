@@ -472,6 +472,14 @@ pub fn run() {
             window_manager::start_hit_testing();
             // Files dragged onto the bar: drop targets on the docks' webview windows once they exist.
             win32::bar_drop::arm_after_startup(handle.clone());
+            // Win+digit runs without the dock asking (its lone-Win menu may be off): once the dock exists.
+            {
+                let app = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    win32::win_key::apply(&app);
+                });
+            }
             window_manager::start_fullscreen_watch(handle.clone());
             graphics::start(handle.clone());
             graphics::configure(&handle, settings.uses_glass_capture(), settings.capture_visible, settings.glass_all_monitors);
