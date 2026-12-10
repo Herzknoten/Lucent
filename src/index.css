@@ -2282,13 +2282,14 @@ html[data-eco="true"] .lb-stack-pulse {
 @media (prefers-reduced-motion: reduce) { .lb-session-dot[data-state="working"] { animation: none; } }
 
 /* Drop verbs (2026-12-09): a row of pills over the bar's middle while files are dragged over it. */
-.lb-drop-verbs { z-index: 40; }
+.lb-drop-verbs { z-index: 40; border-radius: inherit; }
+.lb-drop-scrim { border-radius: inherit; background: rgb(0 0 0 / 0.32); -webkit-backdrop-filter: blur(8px) saturate(0.9); backdrop-filter: blur(8px) saturate(0.9); animation: lb-fade-in 140ms ease-out; }
 .lb-drop-row { padding: 3px; border-radius: 999px; background: var(--lb-menu); box-shadow: 0 0 0 1px var(--lb-border), 0 6px 18px rgba(0,0,0,.28); }
 .lb-drop-verb { color: var(--lb-text); background: var(--lb-track); transition: background 120ms, transform 120ms; }
 .lb-drop-verb[data-hover] { background: var(--lb-accent); color: #fff; transform: scale(1.06); }
 .lb-drop-note { color: var(--lb-text); background: var(--lb-menu); box-shadow: 0 0 0 1px var(--lb-border); }
 .lb-drop-note[data-error] { color: var(--lb-red); }
-@media (prefers-reduced-motion: reduce) { .lb-drop-verb { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .lb-drop-verb { transition: none; } .lb-drop-scrim { animation: none; } }
 
 /* Meeting mode: the call view stays usable while private (mute button, elapsed time; the title is swapped for the app). */
 :root[data-presenting] [data-sensitive]:has(.lb-now-body[data-kind="call"]) { pointer-events: auto; }

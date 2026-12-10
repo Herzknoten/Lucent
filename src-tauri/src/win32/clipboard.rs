@@ -540,10 +540,19 @@ fn dib_from_rgba(img: &image::RgbaImage) -> Vec<u8> {
     out
 }
 
+/// The window that owns what Lucent puts on the clipboard: the history listener when the Clipboard tile runs, else
+/// the sentinel (always up). Copy path failed with « clipboard listener not running » on a bar without the Clipboard
+/// tile (Richard, 2026-12-09).
+fn owner_window() -> HWND {
+    let listener = LISTENER.load(Ordering::SeqCst);
+    let hwnd = if listener != 0 { listener } else { super::sentinel::window() };
+    HWND(hwnd as *mut core::ffi::c_void)
+}
+
 fn write_clipboard(content: &Content) -> Result<(), String> {
-    let owner = HWND(LISTENER.load(Ordering::SeqCst) as *mut core::ffi::c_void);
+    let owner = owner_window();
     if owner.is_invalid() {
-        return Err("clipboard listener not running".into());
+        return Err("Lucent's clipboard window is not up yet; try again in a moment".into());
     }
     let guard = open_clipboard(owner)?;
     unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
@@ -586,7 +595,7 @@ pub fn copy_text(text: &str) -> Result<(), String> {
 /// File shelf « Copier »: the files as CF_HDROP, so Explorer or any app pastes them (Ctrl+V).
 pub fn copy_files(paths: &[String]) -> Result<(), String> {
     const CF_HDROP: u32 = 15;
-    let owner = HWND(LISTENER.load(Ordering::SeqCst) as *mut core::ffi::c_void);
+    let owner = owner_window();
     let guard = open_clipboard(owner)?;
     unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
     set_data(CF_HDROP, &hdrop_bytes(paths))?;
@@ -601,7 +610,7 @@ pub fn copied_files() -> Result<Vec<String>, String> {
     if unsafe { IsClipboardFormatAvailable(CF_HDROP) }.is_err() {
         return Ok(Vec::new());
     }
-    let owner = HWND(LISTENER.load(Ordering::SeqCst) as *mut core::ffi::c_void);
+    let owner = owner_window();
     let _guard = open_clipboard(owner)?;
     let handle = unsafe { GetClipboardData(CF_HDROP) }.map_err(|e| e.to_string())?;
     let hdrop = windows::Win32::UI::Shell::HDROP(handle.0 as _);

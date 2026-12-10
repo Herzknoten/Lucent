@@ -116,8 +116,10 @@ export function DropVerbs() {
   if (!dragging && !note) return null;
   return (
     <div className="lb-drop-verbs pointer-events-none absolute inset-0 flex items-center justify-center" data-testid="drop-verbs">
+      {/* Dim and blur the bar behind the buttons while a drag is over it, like the flyouts (Richard, 2026-12-09). */}
+      {dragging && <div aria-hidden className="lb-drop-scrim absolute inset-0" />}
       {dragging ? (
-        <div className="lb-drop-row flex items-center gap-1.5">
+        <div className="lb-drop-row relative flex items-center gap-1.5">
           {verbs.map((v) => (
             <div key={v.id} data-verb={v.id} className="lb-drop-verb pointer-events-auto flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold" data-hover={hover === v.id ? "" : undefined}>
               {v.icon}

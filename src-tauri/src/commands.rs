@@ -1073,7 +1073,6 @@ const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
     ("layout_migration_volume", "volume", "1x1", &["clock"]),
     ("layout_migration_hidden_tray", "hidden-tray", "auto", &["clock"]),
     // Tiles Richard asked for (2026-12-09): on his bar once, by default (removing one afterwards sticks).
-    ("layout_migration_now", "now", "2x1", &["hidden-tray", "status", "clock"]),
     ("layout_migration_todoist", "todoist", "2x1", &["hidden-tray", "status", "clock"]),
     ("layout_migration_claude_sessions", "claude-sessions", "1x1", &["hidden-tray", "status", "clock"]),
     ("layout_migration_syncfit", "syncfit", "1x1", &["hidden-tray", "status", "clock"]),
@@ -1081,7 +1080,9 @@ const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
 
 /// Widgets removed once from existing layouts (re-adding them from the picker sticks).
 /// Wi-Fi / Bluetooth / Focus now live in the Windows-button system menu.
-const LAYOUT_REMOVALS: &[(&str, &str)] = &[("layout_remove_quick_toggles", "quick-toggles")];
+/// One-time removals: once each, so a tile Richard adds back later stays. The Now slot (2.1.5-48 default) showed the
+/// first task as a long line next to the Tasks tile; he wants only Tasks (2026-12-09).
+const LAYOUT_REMOVALS: &[(&str, &str)] = &[("layout_remove_quick_toggles", "quick-toggles"), ("layout_remove_now_slot", "now")];
 
 /// Tiles that make sense once per bar: a second copy is dropped on load, the first kept (Richard, 2026-12-09: « two
 /// tasks widget showing, just show one »).

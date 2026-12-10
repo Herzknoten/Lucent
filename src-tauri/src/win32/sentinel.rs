@@ -331,6 +331,11 @@ static LAST_EXTERNAL_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
 /// The sentinel window (0 = not running yet), for messages from other threads.
 static HWND_SENTINEL: AtomicIsize = AtomicIsize::new(0);
+
+/// The sentinel's window (0 before it is up): a window of Lucent's own that is always there.
+pub fn window() -> isize {
+    HWND_SENTINEL.load(Ordering::SeqCst)
+}
 /// `searchHotkey` as last set, applied by the sentinel once it runs.
 static SEARCH_WANTED: AtomicBool = AtomicBool::new(false);
 /// 0 off, 1 registered, 2 another program holds Alt+Space (PowerToys Run, a launcher).
