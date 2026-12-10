@@ -50,8 +50,10 @@ pub const VK_RWIN: u32 = 0x5C;
 pub struct WinKey {
     pub down: u32,
     pub chord: bool,
-    /// Win+digit already used this press: its release is neither a toggle nor Windows'.
-    pub digits: bool,
+    /// This press was used: Win+digit (the dock's Nth app), or another program's shortcut (an injected key while Win
+    /// is held back: PowerToys Keyboard Manager remapping Win+E, Richard 2026-12-09). Its release is neither a toggle
+    /// nor Windows'.
+    pub used: bool,
 }
 
 const VK_0: u32 = 0x30;
@@ -66,13 +68,13 @@ impl WinKey {
         let is_win = vk == VK_LWIN || vk == VK_RWIN;
         if is_win && pressed && self.down == 0 {
             // A new press: `chord` resets here only, never on auto-repeat.
-            return (WinKey { down: vk, chord: !take_over, digits: false }, if take_over { Verdict::Swallow } else { Verdict::Pass });
+            return (WinKey { down: vk, chord: !take_over, used: false }, if take_over { Verdict::Swallow } else { Verdict::Pass });
         }
         if is_win && self.down == vk {
             return match (pressed, self.chord) {
                 (true, false) => (self, Verdict::Swallow), // auto-repeat, still held back
                 (true, true) => (self, Verdict::Pass),
-                (false, false) if self.digits => (WinKey::default(), Verdict::Swallow),
+                (false, false) if self.used => (WinKey::default(), Verdict::Swallow),
                 (false, false) => (WinKey::default(), Verdict::Toggle),
                 (false, true) => (WinKey::default(), Verdict::Pass),
             };
@@ -81,7 +83,7 @@ impl WinKey {
         // hook remembers which digit presses it swallowed (`OWNED_DIGITS`) and treats each key's events alike.
         if pressed && self.down != 0 && !self.chord {
             if let Some(n) = digit(vk) {
-                return (WinKey { digits: true, ..self }, Verdict::Digit(n));
+                return (WinKey { used: true, ..self }, Verdict::Digit(n));
             }
         }
         // Any other key (or the other Win key) pressed while Win is held back: a shortcut.
@@ -92,9 +94,16 @@ impl WinKey {
     }
 
     /// One hook event: injected ones (our replayed Win press and VK_MASK tap, other apps' SendInput) pass untouched.
-    pub fn event(self, vk: u32, pressed: bool, flags: u32, take_over: bool) -> (WinKey, Verdict) {
+    /// One exception: another program's injected key while Win is held back means that program acted on Win plus a
+    /// key this hook never saw (a remapper whose hook ran first swallowed it: PowerToys turns Win+E into "run
+    /// program" and injects its own keys around it), so the Win release must not open the menu.
+    pub fn event(self, vk: u32, pressed: bool, flags: u32, extra_info: usize, take_over: bool) -> (WinKey, Verdict) {
         use windows::Win32::UI::WindowsAndMessaging::LLKHF_INJECTED;
         if flags & LLKHF_INJECTED.0 != 0 {
+            let foreign = extra_info != OWN_INPUT && vk != VK_LWIN && vk != VK_RWIN;
+            if foreign && self.down != 0 && !self.chord {
+                return (WinKey { used: true, ..self }, Verdict::Pass);
+            }
             return (self, Verdict::Pass);
         }
         self.key(vk, pressed, take_over)
@@ -144,6 +153,8 @@ static TARGET_THREAD: AtomicU32 = AtomicU32::new(0);
 static WIN_DOWN: AtomicU32 = AtomicU32::new(0);
 static WIN_CHORD: AtomicBool = AtomicBool::new(false);
 static WIN_DIGITS: AtomicBool = AtomicBool::new(false);
+/// The foreground window when the held-back Win press went down.
+static FG_AT_WIN_DOWN: AtomicIsize = AtomicIsize::new(0);
 static DOCK: AtomicIsize = AtomicIsize::new(0);
 static APP: OnceCell<AppHandle> = OnceCell::new();
 /// Dock process: lone Win presses handed to the dock page (`winkey:press` carries the number), and the last it answered.
@@ -285,14 +296,17 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             }
         }
-        let state = WinKey { down: WIN_DOWN.load(Ordering::SeqCst), chord: WIN_CHORD.load(Ordering::SeqCst), digits: WIN_DIGITS.load(Ordering::SeqCst) };
+        let state = WinKey { down: WIN_DOWN.load(Ordering::SeqCst), chord: WIN_CHORD.load(Ordering::SeqCst), used: WIN_DIGITS.load(Ordering::SeqCst) };
         // Only a fresh Win press asks whether the hook may take over (the checks open a process handle).
         let fresh = info.flags.0 & LLKHF_INJECTED.0 == 0 && is_win && pressed && state.down == 0;
         let take_over = fresh && can_take_over();
-        let (next, verdict) = state.event(info.vkCode, pressed, info.flags.0, take_over);
+        if take_over {
+            FG_AT_WIN_DOWN.store(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize, Ordering::SeqCst);
+        }
+        let (next, verdict) = state.event(info.vkCode, pressed, info.flags.0, info.dwExtraInfo, take_over);
         WIN_DOWN.store(next.down, Ordering::SeqCst);
         WIN_CHORD.store(next.chord, Ordering::SeqCst);
-        WIN_DIGITS.store(next.digits, Ordering::SeqCst);
+        WIN_DIGITS.store(next.used, Ordering::SeqCst);
         #[cfg(debug_assertions)]
         if is_win || verdict != Verdict::Pass {
             use std::io::Write;
@@ -308,6 +322,12 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
             // event comes back through this hook flagged LLKHF_INJECTED and passes.
             Verdict::ReplayWin => send(&[(state.down as u16, 0, false, true)]),
             Verdict::Toggle => {
+                // Another window took the foreground while Win was held (a program launched by a shortcut this hook
+                // never saw, e.g. PowerToys' Win+E): not a lone press. Swallowed, Windows never had the press.
+                let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+                if fg != FG_AT_WIN_DOWN.load(Ordering::SeqCst) {
+                    return LRESULT(1);
+                }
                 // Never block here: a posted message to the dock process, which does the work on a short thread.
                 let tid = TARGET_THREAD.load(Ordering::SeqCst);
                 let _ = unsafe { PostThreadMessageW(tid, WM_OPEN_SEARCH, WPARAM(0), LPARAM(0)) };
@@ -594,7 +614,7 @@ mod tests {
         use windows::Win32::UI::WindowsAndMessaging::LLKHF_INJECTED;
         // Our own replayed Win press (and the VK_MASK tap) cannot turn a held-back press into a chord.
         let feed = |s: &mut WinKey, vk: u32, down: bool, flags: u32| -> Verdict {
-            let (next, v) = s.event(vk, down, flags, true);
+            let (next, v) = s.event(vk, down, flags, if vk == E { 0 } else { OWN_INPUT }, true);
             *s = next;
             v
         };
@@ -602,12 +622,33 @@ mod tests {
         assert_eq!(feed(&mut s, VK_LWIN, true, 0), Swallow);
         assert_eq!(feed(&mut s, VK_MASK as u32, true, LLKHF_INJECTED.0), Pass);
         assert_eq!(feed(&mut s, VK_LWIN, true, LLKHF_INJECTED.0), Pass);
-        assert_eq!(s, WinKey { down: VK_LWIN, chord: false, digits: false });
+        assert_eq!(s, WinKey { down: VK_LWIN, chord: false, used: false });
         assert_eq!(feed(&mut s, VK_LWIN, false, 0), Toggle);
         // Win+E with the replayed Win press coming back through the hook.
         assert_eq!(feed(&mut s, VK_LWIN, true, 0), Swallow);
         assert_eq!(feed(&mut s, E, true, 0), ReplayWin);
         assert_eq!(feed(&mut s, VK_LWIN, true, LLKHF_INJECTED.0), Pass);
         assert_eq!(feed(&mut s, VK_LWIN, false, 0), Pass);
+    }
+
+    #[test]
+    fn another_programs_shortcut_on_a_held_win_never_opens_the_menu() {
+        use windows::Win32::UI::WindowsAndMessaging::LLKHF_INJECTED;
+        // PowerToys remaps Win+E: its hook swallows E before ours, then injects its own keys (not ours).
+        let mut s = WinKey::default();
+        let (n, v) = s.event(VK_LWIN, true, 0, 0, true);
+        assert_eq!(v, Swallow);
+        s = n;
+        let (n, v) = s.event(0xFF, true, LLKHF_INJECTED.0, 0x1234, true);
+        assert_eq!(v, Pass);
+        s = n;
+        assert!(s.used);
+        let (n, v) = s.event(VK_LWIN, false, 0, 0, true);
+        assert_eq!(v, Swallow, "the release is not a lone press");
+        assert_eq!(n, WinKey::default());
+        // Our own injected tap does not count.
+        let (n, _) = WinKey::default().event(VK_LWIN, true, 0, 0, true);
+        let (n, _) = n.event(VK_MASK as u32, true, LLKHF_INJECTED.0, OWN_INPUT, true);
+        assert_eq!(n.event(VK_LWIN, false, 0, 0, true).1, Toggle);
     }
 }
