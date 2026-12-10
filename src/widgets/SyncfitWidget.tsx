@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, useNow, usePreview } from "../lib/hooks";
-import { sendFailed, sendPhase, syncfitRunning, useSyncfit } from "../lib/syncfit";
+import { plainReason, sendFailed, sendPhase, sendSummary, syncfitRunning, useSyncfit } from "../lib/syncfit";
 import type { SyncfitSend, SyncfitStatus, WidgetProps } from "../types/lucent";
 
 const SAMPLE: SyncfitStatus = {
@@ -78,9 +78,9 @@ export function SyncfitWidget({ span }: WidgetProps) {
       (r) => {
         setMine(r);
         const left = (r.files ?? r.items.length) - r.queued;
-        setNote({ text: `${r.queued} queued${left > 0 ? `, ${left} refused` : ""}`, error: left > 0 });
+        setNote({ text: sendSummary(r, null), error: left > 0 || r.queued === 0 });
       },
-      (e) => setNote({ text: errorMessage(e), error: true }),
+      (e) => setNote({ text: `Could not send (${plainReason(errorMessage(e))})`, error: true }),
     );
   };
 
@@ -107,22 +107,26 @@ export function SyncfitWidget({ span }: WidgetProps) {
   const color =
     state === "failed" ? "var(--lb-red)" : state === "sending" || dropping ? "var(--lb-accent)" : state === "idle" ? "var(--lb-text)" : "var(--lb-muted, #888)";
   const waiting = queue?.items ?? 0;
-  const status = !s?.found
-    ? "not installed"
-    : !s.supported
-      ? "newer syncfit than this Lucent reads"
-      : !running
-        ? "not running"
-        : failed
-          ? phase === "unfinished" ? "last send did not finish" : "last send failed"
-          : phase === "sending"
-            ? "sending"
-          : queue == null
-            ? "queue unknown"
-            : waiting
-              ? `${waiting} waiting, ${bytes(queue.bytes)}${queue.sending ? ", sending" : ""}`
-              : "all delivered";
   const last = s?.lastSend ?? null;
+  const status = !s?.found
+    ? "syncfit is not installed"
+    : !s.supported
+      ? "syncfit is newer than this Lucent"
+      : s.stopping
+        ? "syncfit is restarting"
+        : !running
+          ? "syncfit is not running"
+          : phase === "unfinished"
+            ? "Send did not finish"
+            : phase === "sending" || queue?.sending
+              ? "Sending…"
+              : failed && last
+                ? sendSummary(last, s.lastReceiptAt)
+                : waiting
+                  ? `${waiting} file${waiting === 1 ? "" : "s"} waiting to go`
+                  : last && phase === "done"
+                    ? sendSummary(last, s.lastReceiptAt)
+                    : "All delivered";
   const shown = mine && (!last || (mine.at ?? "") >= (last.at ?? "")) ? mine : last;
   const refused = shown?.items.filter((i) => i.state !== "queued") ?? [];
 
@@ -138,7 +142,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
               </span>
             )}
           </span>
-          {span !== "1x1" && <span className="min-w-0 truncate text-[12px] font-semibold">{failed ? "Send failed" : queue == null ? (running ? "syncfit" : "Off") : waiting ? `${waiting} waiting` : "Delivered"}</span>}
+          {span !== "1x1" && <span className="min-w-0 truncate text-[12px] font-semibold">{failed ? "Not sent" : !running ? "Off" : phase === "sending" || queue?.sending ? "Sending…" : waiting ? `${waiting} waiting` : "Delivered"}</span>}
         </div>
       </WidgetCard>
       <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={320} testId="syncfit-flyout">
@@ -149,14 +153,19 @@ export function SyncfitWidget({ span }: WidgetProps) {
         {s?.found && (
           <div className="flex flex-col gap-0.5 px-1 text-[12px]">
             <div className="lb-muted">
-              {running ? `Heartbeat ${ago(s.heartbeatAt, nowMs)}` : `Daemon not running (heartbeat ${ago(s.heartbeatAt, nowMs)})`}
-              {s.peerConnected === false ? ", rec-dev not connected" : ""}
+              {s.stopping ? "syncfit is restarting" : running ? "syncfit is running" : `syncfit is not running (last seen ${ago(s.heartbeatAt, nowMs)})`}
+              {s.peerConnected === false ? ", rec-dev is not connected" : ""}
             </div>
             <div className="lb-muted">
-              Queue: {queue == null ? "unknown" : `${queue.items} item${queue.items === 1 ? "" : "s"}, ${bytes(queue.bytes)}${queue.oldestAt ? `, oldest ${ago(queue.oldestAt, nowMs)}` : ""}`}
+              Waiting to go: {queue == null ? "unknown" : queue.items === 0 ? "nothing" : `${queue.items} file${queue.items === 1 ? "" : "s"}, ${bytes(queue.bytes)}${queue.oldestAt ? `, oldest ${ago(queue.oldestAt, nowMs)}` : ""}`}
             </div>
-            <div className="lb-muted">Last delivery receipt: {ago(s.lastReceiptAt, nowMs)}</div>
-            {s.lastError && <div style={{ color: "var(--lb-red)" }}>Problem: {s.lastError.message}</div>}
+            <div className="lb-muted">Last arrived on rec-dev: {ago(s.lastReceiptAt, nowMs)}</div>
+            {s.lastError && (
+              <div style={{ color: "var(--lb-red)" }} title={s.lastError.message}>
+                Last problem: {/restart|stall|ceiling/i.test(s.lastError.message) ? "syncfit had to restart" : plainReason(s.lastError.message)}
+                {s.lastError.at ? `, ${ago(s.lastError.at, nowMs)}` : ""}
+              </div>
+            )}
             {shown && (
               <div className="mt-1">
                 <div className="font-semibold">
@@ -165,12 +174,12 @@ export function SyncfitWidget({ span }: WidgetProps) {
                     ? `sending ${shown.files ?? ""} file${shown.files === 1 ? "" : "s"}`
                     : sendPhase(shown, nowMs) === "unfinished"
                       ? "did not finish"
-                      : `${shown.queued} queued${shown.files != null ? ` of ${shown.files}` : ""}`}
+                      : sendSummary(shown, s.lastReceiptAt)}
                 </div>
-                {shown.error && <div style={{ color: "var(--lb-red)" }}>{shown.error}</div>}
+                {shown.error && <div style={{ color: "var(--lb-red)" }} title={shown.error}>{plainReason(shown.error)}</div>}
                 {refused.slice(0, 6).map((i) => (
                   <div key={i.path} className="truncate" title={i.path} style={{ color: "var(--lb-red)" }}>
-                    {baseName(i.path)}: {i.reason ?? i.state}
+                    <span title={i.reason ?? i.state}>{baseName(i.path)}: {plainReason(i.reason ?? i.state)}</span>
                   </div>
                 ))}
                 {refused.length + (shown.itemsOmitted ?? 0) > 6 && <div className="lb-muted">and {refused.length - Math.min(6, refused.length) + (shown.itemsOmitted ?? 0)} more</div>}

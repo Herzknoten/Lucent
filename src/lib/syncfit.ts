@@ -59,3 +59,26 @@ export function sendFailed(s: SyncfitStatus | null, nowMs: number): boolean {
   if (phase !== "done" || !last) return false;
   return !!last.error || last.queued === 0 || (last.files != null && last.queued < last.files) || last.items.some((i) => i.state !== "queued");
 }
+
+// Plain words (Richard, 2026-12-10: « queued », « request stall restart » meant nothing to him). syncfit's reason and
+// error fields are internal tokens; the tile maps them and keeps the raw token for the tooltip only.
+export function plainReason(token: string | null | undefined): string {
+  const t = (token ?? "").toLowerCase();
+  if (t.includes("busy")) return "another send was running, try again";
+  if (t.includes("timeout")) return "timed out, check rec-dev before sending again";
+  if (t.includes("no-selection") || t.includes("no selection")) return "nothing was selected";
+  return "could not send";
+}
+
+/** « Sent to rec-dev: 3 files », « Delivered: 3 files », « Not sent: 1 of 3 (another send was running, try again) ». */
+export function sendSummary(last: SyncfitSend, lastReceiptAt: string | null): string {
+  const files = last.files ?? last.items.length;
+  const sent = last.queued;
+  const notSent = Math.max(0, files - sent);
+  const firstReason = last.items.find((i) => i.state !== "queued")?.reason ?? last.error;
+  const plural = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
+  if (sent === 0) return `Not sent${files ? `: ${plural(files)}` : ""} (${plainReason(firstReason)})`;
+  if (notSent > 0) return `Not sent: ${notSent} of ${files} (${plainReason(firstReason)})`;
+  const delivered = !!lastReceiptAt && !!last.finishedAt && Date.parse(lastReceiptAt) >= Date.parse(last.finishedAt);
+  return `${delivered ? "Delivered" : "Sent to rec-dev"}: ${plural(sent)}`;
+}
