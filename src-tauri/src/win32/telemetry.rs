@@ -480,7 +480,7 @@ fn label_now(defer_while_typing: bool, ask_ime: bool) -> (String, bool) {
         let known = IME_MODE.lock().iter().find(|(w, _)| *w == key).map(|(_, mode)| *mode);
         if let (Some(mode), false) = (known, ask_ime) {
             mode
-        } else if defer_while_typing && ms_since_input() < 400 {
+        } else if defer_while_typing && ms_since_input() < 1_500 {
             deferred = true;
             known.flatten()
         } else {
@@ -499,6 +499,27 @@ fn label_now(defer_while_typing: bool, ask_ime: bool) -> (String, bool) {
         None
     };
     (layout_label(langid, native).unwrap_or_else(|| iso_code(hkl)), deferred)
+}
+
+/// A Shift tap or Ctrl+Space in a Chinese / Japanese / Korean IME: flip the window's known mode at once and return the
+/// new label (None: not a CJK keyboard, nothing to flip). An unknown mode counts as native (the IME's default), so the
+/// first tap shows 英; the quiet check after typing stops corrects a wrong guess (the toggle key can be turned off).
+pub fn flip_ime_mode() -> Option<String> {
+    let fg = typing_window();
+    let hkl = foreground_hkl()?;
+    let langid = (hkl.0 as usize & 0xFFFF) as u16;
+    if !cjk(langid) || fg.is_invalid() {
+        return None;
+    }
+    let key = fg.0 as isize;
+    let mut cache = IME_MODE.lock();
+    let now = cache.iter().find(|(w, _)| *w == key).and_then(|(_, mode)| *mode).unwrap_or(true);
+    cache.retain(|(w, _)| *w != key);
+    cache.push((key, Some(!now)));
+    if cache.len() > 32 {
+        cache.remove(0);
+    }
+    layout_label(langid, Some(!now))
 }
 
 fn ms_since_input() -> u32 {
