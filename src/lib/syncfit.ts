@@ -3,7 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 import { ipc, subscribe } from "./ipc";
-import type { SyncfitStatus } from "../types/lucent";
+import type { SyncfitSend, SyncfitStatus } from "../types/lucent";
 
 let state: SyncfitStatus | null = null;
 let started = false;
@@ -42,9 +42,20 @@ export function syncfitRunning(s: SyncfitStatus | null, nowMs: number): boolean 
   return Number.isFinite(at) && nowMs - at <= s.staleAfterS * 1000;
 }
 
-/** The last send left something behind: refused items, an error, or nothing queued. */
-export function sendFailed(s: SyncfitStatus | null): boolean {
+/** A send's phase from syncfit's last-send.json: running, killed (exit still null after its deadline), or done. */
+export function sendPhase(last: SyncfitSend | null | undefined, nowMs: number): "none" | "sending" | "unfinished" | "done" {
+  if (!last) return "none";
+  if (last.exit != null || last.finishedAt) return "done";
+  const deadline = last.deadlineAt ? Date.parse(last.deadlineAt) : NaN;
+  return Number.isFinite(deadline) && nowMs > deadline ? "unfinished" : "sending";
+}
+
+/** The last send left something behind: refused / cancelled / uncertain / skipped items, an error, nothing queued, or
+ *  it never finished. A send still running is not a failure. */
+export function sendFailed(s: SyncfitStatus | null, nowMs: number): boolean {
   const last = s?.lastSend;
-  if (!last) return false;
+  const phase = sendPhase(last, nowMs);
+  if (phase === "unfinished") return true;
+  if (phase !== "done" || !last) return false;
   return !!last.error || last.queued === 0 || (last.files != null && last.queued < last.files) || last.items.some((i) => i.state !== "queued");
 }

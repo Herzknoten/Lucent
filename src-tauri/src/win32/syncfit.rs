@@ -2,8 +2,10 @@
 //!
 //! syncfit's daemon writes `%LOCALAPPDATA%\syncthing-fit\widget.json` (atomic rename, every heartbeat and on change):
 //! `{v:1, heartbeatAt, staleAfterS, stopping, peerConnected, queue:{items, bytes, oldestAt, sending}|null,
-//! lastReceiptAt, lastError:{at, message}|null, lastSend:{seq, at, source, files, exit, queued, items, error}|null,
-//! sendCommand:[argv…, "--"]|null}`. Unknown fields are ignored, an unknown `v` is shown as unsupported.
+//! lastReceiptAt, lastError:{at, message}|null, sendCommand:[argv…, "--"]|null}`. Each send (copy-into) writes its own
+//! `last-send.json` beside it (one writer per file, syncfit r38): `{v:1, seq, id, source, at, deadlineAt, finishedAt,
+//! files, exit, queued, items, itemsOmitted, error}`, once at the start (exit null) and again at the end. Unknown
+//! fields are ignored, an unknown `v` is shown as unsupported.
 //!
 //! Reading: a watcher thread sleeps on a directory change notification (no poll) and emits `syncfit:status` when
 //! the answer changed. Sending: `sendCommand` plus the paths, run directly (never through a shell), stdout piped; it
@@ -49,7 +51,13 @@ pub struct Item {
 #[serde(rename_all = "camelCase")]
 pub struct Send {
     pub seq: Option<u64>,
+    /// Ties a send's start and end records together.
+    pub id: Option<String>,
     pub at: Option<String>,
+    /// While exit is null: past this, the send was killed (« did not finish »).
+    pub deadline_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub items_omitted: u64,
     pub source: Option<String>,
     pub files: Option<u64>,
     pub exit: Option<i64>,
@@ -108,7 +116,11 @@ pub fn send_of(v: &Value) -> Option<Send> {
     }
     Some(Send {
         seq: u(v, "seq"),
+        id: s(v, "id"),
         at: s(v, "at"),
+        deadline_at: s(v, "deadlineAt"),
+        finished_at: s(v, "finishedAt"),
+        items_omitted: u(v, "itemsOmitted").unwrap_or(0),
         source: s(v, "source"),
         files: u(v, "files"),
         exit: v.get("exit").and_then(Value::as_i64),
@@ -143,7 +155,7 @@ pub fn check_command(cmd: &[String], local_app_data: &Path, exists: impl Fn(&Pat
 }
 
 /// The status from widget.json's text (None: no file). `exists` checks argv[0] on disk.
-pub fn parse_status(text: Option<&str>, local_app_data: &Path, exists: impl Fn(&Path) -> bool) -> Status {
+pub fn parse_status(text: Option<&str>, last_send: Option<&str>, local_app_data: &Path, exists: impl Fn(&Path) -> bool) -> Status {
     let Some(text) = text else { return Status { stale_after_s: DEFAULT_STALE_S, ..Default::default() } };
     let Ok(v) = serde_json::from_str::<Value>(text) else {
         return Status { found: true, stale_after_s: DEFAULT_STALE_S, send_problem: Some("widget-json-unreadable".into()), ..Default::default() };
@@ -173,7 +185,7 @@ pub fn parse_status(text: Option<&str>, local_app_data: &Path, exists: impl Fn(&
         queue,
         last_receipt_at: s(&v, "lastReceiptAt"),
         last_error,
-        last_send: v.get("lastSend").and_then(send_of),
+        last_send: last_send.and_then(|t| serde_json::from_str::<Value>(t).ok()).filter(|l| l.get("v").and_then(Value::as_u64) == Some(1)).and_then(|l| send_of(&l)),
         can_send: check.is_ok(),
         send_problem: check.err(),
     }
@@ -211,9 +223,10 @@ fn widget_path() -> Option<PathBuf> {
 
 /// A fresh read of widget.json.
 pub fn read() -> Status {
-    let Some(local) = local_app_data() else { return parse_status(None, Path::new(""), |_| false) };
+    let Some(local) = local_app_data() else { return parse_status(None, None, Path::new(""), |_| false) };
     let text = widget_path().and_then(|p| std::fs::read_to_string(p).ok());
-    parse_status(text.as_deref(), &local, |p| p.is_file())
+    let last = std::fs::read_to_string(local.join(HOME).join("last-send.json")).ok();
+    parse_status(text.as_deref(), last.as_deref(), &local, |p| p.is_file())
 }
 
 static LAST: parking_lot::Mutex<Option<Status>> = parking_lot::Mutex::new(None);
@@ -390,23 +403,23 @@ mod tests {
         let text = format!(
             r#"{{"v":1,"heartbeatAt":"2026-12-09T21:00:00Z","staleAfterS":510,"stopping":false,"peerConnected":true,"queue":null,
             "lastReceiptAt":null,"lastError":{{"at":"x","message":"queue-listing-timeout"}},"future":42,
-            "lastSend":{{"seq":7,"at":"t","source":"explorer","files":2,"exit":3,"queued":1,"items":[{{"path":"C:\\a.txt","state":"queued","reason":null}},{{"path":"C:\\b","state":"refused","reason":"send-folder-over-limit"}}],"error":null}},
             "sendCommand":{}}}"#,
             serde_json::to_string(&cmd(&exe("r37"))).unwrap()
         );
-        let s = parse_status(Some(&text), local, |_| true);
+        let last = r#"{"v":1,"seq":7,"id":"s1","source":"explorer","at":"t","deadlineAt":"d","finishedAt":"f","files":2,"exit":3,"queued":1,"items":[{"path":"C:\\a.txt","state":"queued","reason":null},{"path":"C:\\b","state":"refused","reason":"send-folder-over-limit"}],"itemsOmitted":0,"error":null}"#;
+        let s = parse_status(Some(&text), Some(last), local, |_| true);
         assert!(s.found && s.supported && s.can_send && s.peer_connected == Some(true));
         assert_eq!(s.queue, None);
         assert_eq!(s.stale_after_s, 510.0);
         let last = s.last_send.unwrap();
-        assert_eq!((last.seq, last.queued, last.items.len()), (Some(7), 1, 2));
+        assert_eq!((last.seq, last.queued, last.items.len(), last.id.as_deref()), (Some(7), 1, 2, Some("s1")));
         assert_eq!(last.items[1].reason.as_deref(), Some("send-folder-over-limit"));
 
-        let off = parse_status(Some(r#"{"v":1,"sendCommand":null,"lastError":{"at":"x","message":"transfer-folders-unresolved"}}"#), local, |_| true);
+        let off = parse_status(Some(r#"{"v":1,"sendCommand":null,"lastError":{"at":"x","message":"transfer-folders-unresolved"}}"#), None, local, |_| true);
         assert!(!off.can_send);
         assert_eq!(off.send_problem.as_deref(), Some("transfer-folders-unresolved"));
-        assert!(!parse_status(Some(r#"{"v":2}"#), local, |_| true).supported);
-        assert!(!parse_status(None, local, |_| true).found);
+        assert!(!parse_status(Some(r#"{"v":2}"#), None, local, |_| true).supported);
+        assert!(!parse_status(None, None, local, |_| true).found);
     }
 
     #[test]

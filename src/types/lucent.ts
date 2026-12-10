@@ -671,12 +671,19 @@ export interface SyncfitItem {
 }
 export interface SyncfitSend {
   seq: number | null;
+  /** One send's start and end records share it (syncfit last-send.json). */
+  id: string | null;
   at: string | null;
-  /** "explorer" | "lucent" | "drop-window" */
+  deadlineAt: string | null;
+  finishedAt: string | null;
+  itemsOmitted: number;
+  /** "explorer" | "lucent" | "drop-window" | "cli" */
   source: string | null;
   files: number | null;
+  /** null while the send runs (or if it was killed: see deadlineAt). */
   exit: number | null;
   queued: number;
+  /** state: queued | refused | cancelled | uncertain | skipped */
   items: SyncfitItem[];
   error: string | null;
 }

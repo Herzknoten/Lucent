@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, useNow, usePreview } from "../lib/hooks";
-import { sendFailed, syncfitRunning, useSyncfit } from "../lib/syncfit";
+import { sendFailed, sendPhase, syncfitRunning, useSyncfit } from "../lib/syncfit";
 import type { SyncfitSend, SyncfitStatus, WidgetProps } from "../types/lucent";
 
 const SAMPLE: SyncfitStatus = {
@@ -22,7 +22,7 @@ const SAMPLE: SyncfitStatus = {
   queue: { items: 2, bytes: 3_400_000, oldestAt: null, sending: true },
   lastReceiptAt: null,
   lastError: null,
-  lastSend: { seq: 4, at: new Date().toISOString(), source: "explorer", files: 2, exit: 0, queued: 2, items: [], error: null },
+  lastSend: { seq: 4, id: "s4", at: new Date().toISOString(), deadlineAt: null, finishedAt: new Date().toISOString(), itemsOmitted: 0, source: "explorer", files: 2, exit: 0, queued: 2, items: [], error: null },
   canSend: true,
   sendProblem: null,
 };
@@ -48,7 +48,7 @@ function baseName(p: string): string {
   return p.split(/[\\/]/).pop() || p;
 }
 
-const SOURCE: Record<string, string> = { explorer: "Explorer", lucent: "Lucent", "drop-window": "drop window" };
+const SOURCE: Record<string, string> = { explorer: "Explorer", lucent: "Lucent", "drop-window": "drop window", cli: "the command line" };
 
 export function SyncfitWidget({ span }: WidgetProps) {
   const preview = usePreview();
@@ -64,7 +64,8 @@ export function SyncfitWidget({ span }: WidgetProps) {
   const [seenSeq, setSeenSeq] = useLocalState<number>("lucent.syncfit.seenSeq", 0);
 
   const running = syncfitRunning(s, nowMs);
-  const failed = sendFailed(s) && (s?.lastSend?.seq ?? 1) > seenSeq;
+  const phase = sendPhase(s?.lastSend, nowMs);
+  const failed = sendFailed(s, nowMs) && (s?.lastSend?.seq ?? 1) > seenSeq;
   const queue = s?.queue ?? null;
 
   useEffect(() => {
@@ -102,7 +103,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
     return () => void off.then((f) => f());
   }, [preview]);
 
-  const state = !s?.found ? "absent" : !running ? "off" : failed ? "failed" : queue?.sending ? "sending" : "idle";
+  const state = !s?.found ? "absent" : !running ? "off" : failed ? "failed" : queue?.sending || phase === "sending" ? "sending" : "idle";
   const color =
     state === "failed" ? "var(--lb-red)" : state === "sending" || dropping ? "var(--lb-accent)" : state === "idle" ? "var(--lb-text)" : "var(--lb-muted, #888)";
   const waiting = queue?.items ?? 0;
@@ -113,7 +114,9 @@ export function SyncfitWidget({ span }: WidgetProps) {
       : !running
         ? "not running"
         : failed
-          ? "last send failed"
+          ? phase === "unfinished" ? "last send did not finish" : "last send failed"
+          : phase === "sending"
+            ? "sending"
           : queue == null
             ? "queue unknown"
             : waiting
@@ -157,8 +160,12 @@ export function SyncfitWidget({ span }: WidgetProps) {
             {shown && (
               <div className="mt-1">
                 <div className="font-semibold">
-                  Last send{shown.source ? ` from ${SOURCE[shown.source] ?? shown.source}` : ""}, {ago(shown.at, nowMs)}: {shown.queued} queued
-                  {shown.files != null ? ` of ${shown.files}` : ""}
+                  Last send{shown.source ? ` from ${SOURCE[shown.source] ?? shown.source}` : ""}, {ago(shown.at, nowMs)}:{" "}
+                  {sendPhase(shown, nowMs) === "sending"
+                    ? `sending ${shown.files ?? ""} file${shown.files === 1 ? "" : "s"}`
+                    : sendPhase(shown, nowMs) === "unfinished"
+                      ? "did not finish"
+                      : `${shown.queued} queued${shown.files != null ? ` of ${shown.files}` : ""}`}
                 </div>
                 {shown.error && <div style={{ color: "var(--lb-red)" }}>{shown.error}</div>}
                 {refused.slice(0, 6).map((i) => (
@@ -166,7 +173,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
                     {baseName(i.path)}: {i.reason ?? i.state}
                   </div>
                 ))}
-                {refused.length > 6 && <div className="lb-muted">and {refused.length - 6} more</div>}
+                {refused.length + (shown.itemsOmitted ?? 0) > 6 && <div className="lb-muted">and {refused.length - Math.min(6, refused.length) + (shown.itemsOmitted ?? 0)} more</div>}
               </div>
             )}
           </div>
