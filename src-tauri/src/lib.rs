@@ -466,6 +466,8 @@ pub fn run() {
             win32::genie::set_title_bar_hook(settings.macos_window_animation);
             win32::os::set_eco_setting(settings.eco_mode);
             window_manager::start_hit_testing();
+            // Files dragged onto the bar: drop targets on the docks' webview windows once they exist.
+            win32::bar_drop::arm_after_startup(handle.clone());
             window_manager::start_fullscreen_watch(handle.clone());
             graphics::start(handle.clone());
             graphics::configure(&handle, settings.uses_glass_capture(), settings.capture_visible, settings.glass_all_monitors);

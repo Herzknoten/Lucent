@@ -1684,6 +1684,12 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                                 crate::win32::exit_log(&format!("displays changed: {} monitor(s), relayout", now.len()));
                                 relayout_and_broadcast(&app);
                                 let _ = app.emit("displays:changed", now.len());
+                                // New docks for new screens: their webviews need the bar's drop target too.
+                                let later = app.clone();
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(Duration::from_secs(4));
+                                    crate::win32::bar_drop::rearm(&later);
+                                });
                                 // Windows moves top-level windows itself once the new arrangement settles, which can land
                                 // after this relayout: place the docks again when it has (a no-op if they are in place).
                                 settle_at = Some(Instant::now());

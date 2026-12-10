@@ -12,6 +12,7 @@ pub mod audio;
 pub mod battery;
 pub mod dpapi;
 pub mod drop_verbs;
+pub mod bar_drop;
 pub mod file_drag;
 pub mod genie;
 pub mod genie_funnel;
