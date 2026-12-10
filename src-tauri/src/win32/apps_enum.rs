@@ -204,10 +204,22 @@ pub fn claude_window(exe_file: &str, title: &str) -> bool {
     }
 }
 
-pub fn is_claude_window(hwnd: HWND) -> bool {
-    let Some(path) = process_image_path(window_pid(hwnd)) else { return false };
+/// Which Claude session a window shows: None, not a Claude window; Some(None), any (the Claude app's main window
+/// titled "Claude", a browser tab, a terminal); Some(Some(title)), a session popped out of the Claude app into its own
+/// window, which is titled with the session's name (seen on Richard's laptop, 2026-12-09).
+pub fn claude_session_of(exe_file: &str, title: &str) -> Option<Option<String>> {
+    if !claude_window(exe_file, title) {
+        return None;
+    }
+    let exe = exe_file.to_ascii_lowercase();
+    let t = title.trim();
+    Some((exe.trim_end_matches(".exe") == "claude" && !t.is_empty() && t != "Claude").then(|| t.to_string()))
+}
+
+pub fn claude_window_session(hwnd: HWND) -> Option<Option<String>> {
+    let path = process_image_path(window_pid(hwnd))?;
     let file = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
-    claude_window(&file, &window_title(hwnd))
+    claude_session_of(&file, &window_title(hwnd))
 }
 
 pub fn window_title(hwnd: HWND) -> String {
@@ -1467,6 +1479,10 @@ mod tests {
         assert!(claude_window("WindowsTerminal.exe", "✳ Keyboard tile fix"));
         assert!(!claude_window("vivaldi.exe", "Inbox - Outlook"));
         assert!(!claude_window("Weixin.exe", "Claude"));
+        assert_eq!(claude_session_of("claude.exe", "Claude"), Some(None));
+        assert_eq!(claude_session_of("claude.exe", "Lucent fork with widgets and design"), Some(Some("Lucent fork with widgets and design".into())));
+        assert_eq!(claude_session_of("vivaldi.exe", "Claude - Vivaldi"), Some(None));
+        assert_eq!(claude_session_of("Weixin.exe", "Claude"), None);
     }
 
     use super::*;

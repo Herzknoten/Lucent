@@ -299,8 +299,9 @@ export interface AppEvents {
   "glass:frame": number;
   "glass:panel": number;
   "apps:foreground": number;
-  /** A Claude window (app, browser tab, terminal running Claude Code) came to the front. */
-  "claude:focused": null;
+  /** Every foreground switch: a Claude window (app, browser tab, terminal running Claude Code) is in front, and the
+   *  session it shows when it is a popped-out session window (else null: any session). */
+  "claude:foreground": { claude: boolean; session: string | null };
   /** HSHELL_FLASH: this window asks for attention. */
   "apps:flash": number;
   /** Presenting mode on / off (Ctrl+Alt+Shift+P, the bar menu). */

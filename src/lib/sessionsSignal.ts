@@ -5,13 +5,25 @@ import { useSyncExternalStore } from "react";
 import type { ClaudeSession } from "../types/lucent";
 import { subscribe } from "./ipc";
 
-/** How long the edge stays green after a finish at most. It clears sooner (Richard, 2026-12-09) when a Claude window
- *  comes to the front, when that session starts working again (he answered, from anywhere), or when the sessions
- *  popover opens. */
+/** How long the edge stays green after a finish at most. It clears sooner (Richard, 2026-12-09) when a window showing
+ *  that session comes to the front (its popped-out window, matched by title; the Claude app's main window, a browser
+ *  tab or a terminal count for any session), after 5 s when such a window was already in front, when that session
+ *  starts working again (he answered, from anywhere), or when the sessions popover opens. */
 export const FINISH_GLOW_MS = 2 * 60_000;
 
 let finished: { id: string; title: string; at: number } | null = null;
 let listening = false;
+/** What is in front: a Claude window and the session it shows (null: any). */
+let front: { claude: boolean; session: string | null } = { claude: false, session: null };
+let seenTimer: ReturnType<typeof setTimeout> | null = null;
+/** Already looking at Claude when the session finishes: seen after this long. */
+const SEEN_IN_FRONT_MS = 5_000;
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+/** The window in front shows this session: a popped-out window titled with it, or any other Claude window. */
+function showing(title: string): boolean {
+  return front.claude && (front.session === null || same(front.session, title));
+}
 const listeners = new Set<() => void>();
 const lastState = new Map<string, ClaudeSession["state"]>();
 
@@ -32,6 +44,14 @@ export function noteSessions(sessions: ClaudeSession[], nowMs = Date.now()) {
   if (newest) {
     finished = { id: newest.id, title: newest.title, at: nowMs };
     emit();
+    if (seenTimer) clearTimeout(seenTimer);
+    if (showing(newest.title)) {
+      const title = newest.title;
+      seenTimer = setTimeout(() => {
+        seenTimer = null;
+        if (finished?.title === title && showing(title)) clearFinished();
+      }, SEEN_IN_FRONT_MS);
+    }
   } else if (resumed) {
     clearFinished();
   }
@@ -48,7 +68,10 @@ export function clearFinished() {
 export function useSessionFinished(): { title: string; at: number } | null {
   if (!listening && typeof window !== "undefined") {
     listening = true;
-    subscribe("claude:focused", () => clearFinished());
+    subscribe("claude:foreground", (f) => {
+      front = f;
+      if (finished && showing(finished.title)) clearFinished();
+    });
   }
   return useSyncExternalStore(
     (l) => {
