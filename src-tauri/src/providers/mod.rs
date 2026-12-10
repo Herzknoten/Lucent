@@ -4,3 +4,4 @@ pub mod ical_parser;
 pub mod prayer_times;
 pub mod sun;
 pub mod stack;
+pub mod claude_local;

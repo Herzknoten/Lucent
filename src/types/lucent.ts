@@ -924,11 +924,15 @@ export interface ClaudeSession {
   since: string | null;
   idleS: number;
   url: string | null;
+  /** On this PC (read by Lucent itself), not from the status URL. */
+  local?: boolean;
 }
 
 export interface ClaudeSessionsData {
   sessions: ClaudeSession[];
   generatedAt: string;
+  /** The status URL failed while this PC's sessions were still read. */
+  remoteError?: string | null;
 }
 
 export interface TodoistData {

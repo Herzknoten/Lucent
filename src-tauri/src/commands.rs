@@ -878,14 +878,21 @@ pub fn account_login(app: AppHandle, provider: String) -> Result<(), String> {
     accounts::start_login(&app, &provider)
 }
 
-/// Claude sessions widget: the configured status endpoint, polled by the tile.
+/// Claude sessions widget: this PC's own Claude Code sessions plus the configured status endpoint's (rec-dev),
+/// polled by the tile. Either source alone is enough; the endpoint's error is passed on only when it is the only one.
 #[tauri::command]
 pub async fn claude_sessions(app: AppHandle) -> Result<serde_json::Value, String> {
     let url = app.state::<AppState>().settings.read().providers.claude_sessions_url.clone();
-    if url.trim().is_empty() {
-        return Err("unconfigured".into());
+    let local = tauri::async_runtime::spawn_blocking(crate::providers::claude_local::sessions).await.unwrap_or_default();
+    let remote = if url.trim().is_empty() { Err("unconfigured".to_string()) } else { crate::providers::stack::claude_sessions(&url).await };
+    if let Err(e) = &remote
+        && local.is_empty()
+    {
+        return Err(e.clone());
     }
-    crate::providers::stack::claude_sessions(&url).await
+    let remote_error = remote.as_ref().err().filter(|e| e.as_str() != "unconfigured").cloned();
+    let sessions = crate::providers::claude_local::merge(remote.as_ref().ok(), local);
+    Ok(serde_json::json!({ "sessions": sessions, "generatedAt": chrono::Utc::now().to_rfc3339(), "remoteError": remote_error }))
 }
 
 /// Drop verbs: copy the dropped paths as text.

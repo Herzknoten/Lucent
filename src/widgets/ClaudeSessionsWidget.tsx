@@ -10,6 +10,10 @@ import { clearFinished, noteSessions } from "../lib/sessionsSignal";
 import type { ClaudeSession, ClaudeSessionsData, WidgetProps } from "../types/lucent";
 
 const MAX_DOTS = 6;
+// Every working dot pulses in step (Richard, 2026-12-09: « flick on the same rhythm ... rn it's a bit messy »): each
+// dot's pulse is phase-locked to the wall clock (index.css: 1.8 s each way, so a 3.6 s cycle), not to when it mounted.
+const PULSE_MS = 3600;
+const inStep = () => ({ animationDelay: `-${Date.now() % PULSE_MS}ms` });
 const STATE_LABEL: Record<ClaudeSession["state"], string> = { waiting: "Waiting on you", working: "Working", done: "Finished", idle: "Idle" };
 
 const SAMPLE: ClaudeSessionsData = {
@@ -45,7 +49,8 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
     [],
   );
   const configured = !!useSettings()?.providers?.claudeSessionsUrl?.trim();
-  const [live] = usePolled(load, open ? 5_000 : 20_000, !preview && configured);
+  // Polled with or without the URL: this PC's own sessions need none.
+  const [live] = usePolled(load, open ? 5_000 : 20_000, !preview);
   const data = preview ? SAMPLE : live;
   // The bar edge glows green when a session finishes; opening the list counts as seen.
   useEffect(() => {
@@ -57,7 +62,7 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
   const all = data?.sessions ?? [];
   const active = all.filter((s) => s.state !== "idle");
   const waiting = active.filter((s) => s.state === "waiting").length;
-  const unconfigured = !preview && (!configured || error?.includes("unconfigured"));
+  const unconfigured = !preview && !data && (!configured || error?.includes("unconfigured"));
   const title = unconfigured
     ? "Claude sessions: set the status URL in Settings, Integrations"
     : error && !data
@@ -71,7 +76,7 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
           {active.length === 0 ? (
             <span className="lb-session-dot" data-state={data ? "none" : "off"} />
           ) : (
-            active.slice(0, MAX_DOTS).map((s) => <span key={s.id} className="lb-session-dot" data-state={s.state} />)
+            active.slice(0, MAX_DOTS).map((s) => <span key={s.id} className="lb-session-dot" data-state={s.state} style={inStep()} />)
           )}
           {active.length > MAX_DOTS && <span className="text-[11px] font-semibold lb-muted">+{active.length - MAX_DOTS}</span>}
         </div>
@@ -81,6 +86,7 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
           <span className="font-semibold">Claude sessions</span>
           <span className="text-[11px] lb-muted">{all.length} live</span>
         </div>
+        {data?.remoteError && <div className="px-1 pb-1 text-[11px]" style={{ color: "var(--lb-red)" }}>rec-dev unreachable: {data.remoteError}</div>}
         {unconfigured ? (
           <div className="px-2 py-3 text-[12px] lb-muted">Set the Claude sessions URL in Settings, Integrations.</div>
         ) : !data ? (
@@ -98,11 +104,11 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
                 title={s.url ? "Open on claude.ai" : undefined}
                 style={{ opacity: s.state === "idle" ? 0.6 : 1 }}
               >
-                <span className="lb-session-dot shrink-0" data-state={s.state} />
+                <span className="lb-session-dot shrink-0" data-state={s.state} style={inStep()} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12.5px] font-semibold">{s.title}</span>
                   <span className="block truncate text-[11px] lb-muted">
-                    {STATE_LABEL[s.state]} · {s.project} · {ago(s.idleS)}
+                    {STATE_LABEL[s.state]} · {s.project}{s.local ? " · this PC" : ""} · {ago(s.idleS)}
                   </span>
                 </span>
               </button>
