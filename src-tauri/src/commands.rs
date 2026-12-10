@@ -475,6 +475,23 @@ fn check_target(path: &str) -> Result<(), String> {
 }
 
 /// Quick folders, https links and a small allow-list of Windows URI schemes.
+/// A URL scheme some installed app handles (HKEY_CLASSES_ROOT\<scheme> with « URL Protocol »).
+fn protocol_registered(scheme: &str) -> bool {
+    use windows::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW};
+    use windows::core::PCWSTR;
+    let name = crate::win32::wide(scheme);
+    let value = crate::win32::wide("URL Protocol");
+    let mut key = HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(HKEY_CLASSES_ROOT, PCWSTR(name.as_ptr()), None, KEY_READ, &mut key).is_err() {
+            return false;
+        }
+        let ok = RegQueryValueExW(key, PCWSTR(value.as_ptr()), None, None, None, None).is_ok();
+        let _ = RegCloseKey(key);
+        ok
+    }
+}
+
 #[tauri::command]
 pub fn open_target(target: String) -> Result<(), String> {
     let shell = |arg: &str| apps_enum::shell_open("explorer.exe", Some(arg));
@@ -486,6 +503,15 @@ pub fn open_target(target: String) -> Result<(), String> {
         "documents" => shell("shell:Personal"),
         "desktop" => shell("shell:Desktop"),
         "calendar-app" => apps_enum::shell_open("outlookcal:", None),
+        // The Tasks flyout's « Todoist » (Richard, 2026-12-09: open the app, not the website). Only when the desktop
+        // app registered its todoist:// scheme: an unknown scheme makes Windows offer the Store instead.
+        "todoist-app" => {
+            if protocol_registered("todoist") {
+                apps_enum::shell_open("todoist://today", None)
+            } else {
+                apps_enum::shell_open("https://app.todoist.com/app/today", None)
+            }
+        }
         t if t.starts_with("https://") || t.starts_with("http://") => apps_enum::shell_open(t, None),
         t if t.starts_with("ms-settings:") => apps_enum::shell_open(t, None),
         // Windows' own network controls (Wi-Fi list, password entry, its captive-portal prompt). With the

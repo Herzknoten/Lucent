@@ -274,7 +274,7 @@ export function TodoistWidget({ span, instance }: WidgetProps) {
         </div>
       </Tile>
       <Popover anchor={f.ref} open={f.open} onClose={() => f.setOpen(false)} width={320} testId="todoist-flyout">
-        <FlyoutHeader title={`${onNow ? "Tasks" : viewLabel} · ${listData ? listTotal : "…"}`} action={{ label: "Todoist", onClick: () => void ipc.openTarget("https://app.todoist.com/app/today") }} />
+        <FlyoutHeader title={`${onNow ? "Tasks" : viewLabel} · ${listData ? listTotal : "…"}`} action={{ label: "Todoist", onClick: () => void ipc.openTarget("todoist-app") }} />
         {views.length > 1 && (
           <div className="mb-1.5 flex flex-wrap gap-1 px-1" role="tablist" data-testid="todoist-views">
             {views.map(([key, label]) => (
