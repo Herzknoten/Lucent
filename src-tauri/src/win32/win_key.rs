@@ -150,6 +150,14 @@ const WM_DIGIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x35;
 /// Helper -> dock process: the Windows key went physically down (`wParam` 1) or up (0), with Win+digit on: the
 /// bar shows its 1 … 9, 0 badges while it is held (Richard, 2026-12-10).
 const WM_WIN_HELD: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x36;
+/// Helper: `KBDLLHOOKSTRUCT.time` of the physical Win press (ms, wraps).
+static WIN_DOWN_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Held this long, Win was held to look (the bar's number badges show after 450 ms), not tapped: its release opens
+/// neither Start nor the Lucent menu (Richard, 2026-12-10).
+pub const LONG_HOLD_MS: u32 = 450;
+pub fn long_hold(down_at: u32, now: u32) -> bool {
+    now.wrapping_sub(down_at) >= LONG_HOLD_MS
+}
 /// Helper: the Windows key is physically down (auto-repeat sends more presses: only the edges are posted).
 static WIN_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Delays between a foreground change and the re-registrations: WebView2 installs its hook as it takes focus,
@@ -356,6 +364,14 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let pressed = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let is_win = info.vkCode == VK_LWIN || info.vkCode == VK_RWIN;
+        // A Win release after a long hold (see `LONG_HOLD_MS`), read before the edge below resets the state.
+        let held_long = is_win && !pressed && info.flags.0 & LLKHF_INJECTED.0 == 0 && WIN_HELD.load(Ordering::SeqCst) && long_hold(WIN_DOWN_AT.load(Ordering::SeqCst), info.time);
+        if is_win && pressed && info.flags.0 & LLKHF_INJECTED.0 == 0 && !WIN_HELD.load(Ordering::SeqCst) {
+            WIN_DOWN_AT.store(info.time, Ordering::SeqCst);
+        }
+        if is_win && info.flags.0 & LLKHF_INJECTED.0 == 0 && HELPER_MODE.load(Ordering::SeqCst) & MODE_DIGITS == 0 {
+            WIN_HELD.store(pressed, Ordering::SeqCst);
+        }
         if is_win && info.flags.0 & LLKHF_INJECTED.0 == 0 && HELPER_MODE.load(Ordering::SeqCst) & MODE_DIGITS != 0 && WIN_HELD.swap(pressed, Ordering::SeqCst) != pressed {
             let tid = TARGET_THREAD.load(Ordering::SeqCst);
             let _ = unsafe { PostThreadMessageW(tid, WM_WIN_HELD, WPARAM(pressed as usize), LPARAM(0)) };
@@ -393,6 +409,8 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
                 }
                 // Injected from inside the hook, before the release goes on: Windows sees Win, mask, Win up.
                 Verdict::MaskRelease => send(&[(VK_MASK, 0, false, false), (VK_MASK, 0, true, false)]),
+                // Win held to look at the badges: masked the same way, Start stays closed. A quick tap still opens it.
+                Verdict::Pass if held_long => send(&[(VK_MASK, 0, false, false), (VK_MASK, 0, true, false)]),
                 _ => {}
             }
             return unsafe { CallNextHookEx(None, code, wp, lp) };
@@ -422,6 +440,8 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
             // Injected from inside the hook, so Windows has the Win press before this key; the injected
             // event comes back through this hook flagged LLKHF_INJECTED and passes.
             Verdict::ReplayWin => send(&[(state.down as u16, 0, false, true)]),
+            // Held long: a look, not a tap. Windows never had the press, so swallowing it opens nothing.
+            Verdict::Toggle if held_long => return LRESULT(1),
             Verdict::Toggle => {
                 // Another window took the foreground while Win was held (a program launched by a shortcut this hook
                 // never saw, e.g. PowerToys' Win+E): not a lone press. Swallowed, Windows never had the press.
@@ -777,5 +797,14 @@ mod tests {
         let (n, _) = WinKey::default().event(VK_LWIN, true, 0, 0, true);
         let (n, _) = n.event(VK_MASK as u32, true, LLKHF_INJECTED.0, OWN_INPUT, true);
         assert_eq!(n.event(VK_LWIN, false, 0, 0, true).1, Toggle);
+    }
+
+    #[test]
+    fn a_long_win_hold_is_a_look_not_a_tap() {
+        assert!(!super::long_hold(1_000, 1_449));
+        assert!(super::long_hold(1_000, 1_450));
+        // The tick count wraps.
+        assert!(super::long_hold(u32::MAX - 100, 400));
+        assert!(!super::long_hold(u32::MAX - 100, 200));
     }
 }
