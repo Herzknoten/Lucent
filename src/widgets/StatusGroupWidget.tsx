@@ -1,6 +1,6 @@
 // « Status »: the network, volume and battery icons as ONE button at the right of the bar, as on the
 // Windows 11 taskbar. Clicking it opens a control center in the same spirit as Windows' Quick
-// Settings: Wi-Fi / Bluetooth / Hotspot / Focus / Keep awake tiles (a tile's chevron opens Lucent's
+// Settings: Wi-Fi / Bluetooth / Hotspot / Focus / Keep awake / Power mode tiles (a tile's chevron opens Lucent's
 // network or device list, captive-portal sign-in included), volume and brightness sliders, the battery
 // level, and a way into Windows' own Quick Settings and Settings.
 
@@ -14,6 +14,7 @@ import { patchSettings, useGraphRange, useLocalState, useMetricSeries, usePrevie
 import type { BrightnessDisplay, KeepAwakeState, WidgetProps } from "../types/lucent";
 import { BatteryPanel, NetworkPanel, batteryColor, batteryState, useRadios } from "./SystemWidgets";
 import { formatBytesPerSecond } from "../lib/format";
+import { POWER_MODE_SHORT, PowerIcon, PowerView, currentMode, usePowerMode } from "./PowerView";
 import { setAudio, useAudio, volumeLevel, VolumeGlyph, VolumeSlider } from "./VolumeWidget";
 
 // Two separate bar options. 2.1.5-15 had one toggle for both: whoever turned it on keeps both on.
@@ -76,7 +77,9 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const audio = useAudio();
   const ref = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery" | "network">("main");
+  const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery" | "network" | "power">("main");
+  // The sixth tile: Windows' power mode (Dell's thermal mode follows it when synced); its page has Dell's settings.
+  const power = usePowerMode(open && !preview);
   const history = useTelemetry();
   // Optional: battery % and a small charge curve on the bar itself (off by default, as on Windows).
   // The bar curve follows the range picked in the battery panel.
@@ -185,6 +188,8 @@ export function StatusGroupWidget({ span }: WidgetProps) {
               { label: "Show charge curve on the bar", on: showCurve, toggle: () => setShowCurve((v) => !v) },
             ]}
           />
+        ) : page === "power" ? (
+          <PowerView open={open && page === "power"} onBack={() => setPage("main")} />
         ) : page === "bluetooth" ? (
           <BluetoothView radioOn={state("bluetooth")} openPage={openPage} radio={radio("bluetooth")} onBack={() => setPage("main")} />
         ) : (
@@ -200,6 +205,15 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                 label="Keep awake"
                 on={awake ? awake.active : null}
                 onToggle={() => !preview && void ipc.keepAwakeSet(awake?.active ? 0 : null, awake?.display ?? true).then(setAwake).catch(() => undefined)}
+              />
+              <Tile
+                testId="cc-power"
+                icon={PowerIcon}
+                label="Power mode"
+                sub={power.mode ? POWER_MODE_SHORT[currentMode(power.mode)] : undefined}
+                on={power.mode ? currentMode(power.mode) === "performance" : null}
+                onToggle={() => !preview && power.cycle()}
+                onMore={() => setPage("power")}
               />
             </div>
             {audio.available && (

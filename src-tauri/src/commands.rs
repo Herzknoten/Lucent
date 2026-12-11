@@ -669,6 +669,23 @@ pub async fn set_power_mode(mode: String) -> Result<crate::win32::power_mode::Po
     blocking(move || crate::win32::power_mode::set(&mode)).await
 }
 
+/// Dell Optimizer's power settings: one elevated `do-cli /get` (UAC prompt) per call, never polled.
+#[tauri::command]
+pub async fn dell_settings() -> Result<crate::win32::dell::DellSettings, String> {
+    blocking(crate::win32::dell::read).await
+}
+
+/// Change one Dell Optimizer setting (one UAC prompt), then read them back is left to the page.
+#[tauri::command]
+pub async fn set_dell_setting(name: String, value: String) -> Result<(), String> {
+    blocking(move || crate::win32::dell::set(&name, &value)).await
+}
+
+#[tauri::command]
+pub fn dell_installed() -> bool {
+    crate::win32::dell::installed()
+}
+
 #[tauri::command]
 pub fn keep_awake_state() -> crate::win32::keep_awake::KeepAwake {
     crate::win32::keep_awake::current()
