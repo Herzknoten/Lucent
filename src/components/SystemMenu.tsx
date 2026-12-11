@@ -161,10 +161,11 @@ function OptionRow(props: { icon: LucideIcon; label: string; title: string; chec
 }
 
 /** Footer icon button (Lucent settings, native options, power). */
-function FooterButton({ icon: Icon, label, onClick, testId, expanded }: { icon: LucideIcon; label: string; onClick: () => void; testId: string; expanded?: boolean }) {
+function FooterButton({ icon: Icon, label, onClick, testId, expanded, dot }: { icon: LucideIcon; label: string; onClick: () => void; testId: string; expanded?: boolean; dot?: boolean }) {
   return (
-    <button data-testid={testId} title={label} aria-label={label} aria-expanded={expanded} className="lb-icon-btn lb-focus h-9 w-9" style={{ borderRadius: INNER }} onClick={onClick}>
+    <button data-testid={testId} title={label} aria-label={label} aria-expanded={expanded} className="lb-icon-btn lb-focus relative h-9 w-9" style={{ borderRadius: INNER }} onClick={onClick}>
       <Icon size={17} strokeWidth={STROKE} />
+      {dot && <span aria-hidden className="absolute end-1.5 top-1.5 h-2 w-2 rounded-full" style={{ background: "var(--lb-amber)" }} />}
     </button>
   );
 }
@@ -641,6 +642,14 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
     void ipc.openTarget(uri).catch(() => undefined);
   };
 
+  // A Windows update waits for a restart: Start's « Update and restart / Update and shut down », and a dot on power.
+  const [updatePending, setUpdatePending] = useState(false);
+  useEffect(() => {
+    void ipc.updatePending().then(setUpdatePending).catch(() => undefined);
+  }, []);
+  const powerLabel = (kind: PowerKind) =>
+    updatePending && kind === "restart" ? t("sysmenu.updateRestart") : updatePending && kind === "shutdown" ? t("sysmenu.updateShutdown") : t(`sysmenu.${kind}`);
+
   const power = (kind: PowerKind) => {
     onClose();
     ipc.powerAction(kind).catch((err) => {
@@ -821,7 +830,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
         <span className="flex-1" />
         <FooterButton testId="sysmenu-lucent-settings" icon={SlidersHorizontal} label={t("sysmenu.lucentSettings")} onClick={() => { onClose(); openSettings("general"); }} />
         <FooterButton testId="sysmenu-winx" icon={LayoutGrid} label={t("sysmenu.winx")} onClick={() => setView("winx")} />
-        <FooterButton testId="sysmenu-power" icon={Power} label={t("sysmenu.power")} expanded={powerMenu} onClick={() => { setPowerMenu((o) => !o); setConfirm(null); }} />
+        <FooterButton testId="sysmenu-power" icon={Power} label={updatePending ? `${t("sysmenu.power")} · ${t("sysmenu.updatePending")}` : t("sysmenu.power")} dot={updatePending} expanded={powerMenu} onClick={() => { setPowerMenu((o) => !o); setConfirm(null); }} />
       </div>
 
       {/* Power flyout above the power button, as on Start. */}
@@ -840,7 +849,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
                   style={{ borderRadius: 8, background: "var(--lb-red)", color: "#fff" }}
                   onClick={() => power(confirm)}
                 >
-                  {t(`sysmenu.${confirm}`)}
+                  {powerLabel(confirm)}
                 </button>
               </div>
             </div>
@@ -855,7 +864,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
                 onClick={() => (kind === "restart" || kind === "shutdown" ? setConfirm(kind) : power(kind))}
               >
                 <Icon size={16} strokeWidth={STROKE} />
-                <span className="text-[12.5px]">{kind === "sleep" ? t("sysmenu.sleepFull") : t(`sysmenu.${kind}`)}</span>
+                <span className="text-[12.5px]">{kind === "sleep" ? t("sysmenu.sleepFull") : powerLabel(kind)}</span>
               </button>
             ))
           )}

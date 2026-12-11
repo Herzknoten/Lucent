@@ -157,6 +157,7 @@ export const ipc = {
   keepAwakeState: () => invoke<KeepAwakeState>("keep_awake_state"),
   batteryDetails: () => invoke<BatteryDetails>("battery_details"),
   powerMode: () => invoke<PowerModeState>("power_mode"),
+  updatePending: () => invoke<boolean>("update_pending"),
   setPowerMode: (mode: PowerModeName) => invoke<PowerModeState>("set_power_mode", { mode }),
   /** Each read or change asks Windows for administrator permission once (Dell's CLI needs it). */
   dellSettings: () => invoke<{ installed: boolean; values: Record<string, string> }>("dell_settings"),

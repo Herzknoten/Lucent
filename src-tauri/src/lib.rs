@@ -254,6 +254,7 @@ pub fn run() {
             commands::keep_awake_state,
             commands::battery_details,
             commands::power_mode,
+            commands::update_pending,
             commands::set_power_mode,
             commands::dell_settings,
             commands::set_dell_setting,

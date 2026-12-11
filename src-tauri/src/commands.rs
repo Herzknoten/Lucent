@@ -657,6 +657,12 @@ pub async fn battery_details() -> Result<crate::win32::battery::BatteryDetails, 
     blocking(|| Ok(crate::win32::battery::details())).await
 }
 
+/// A Windows update waits for a restart.
+#[tauri::command]
+pub async fn update_pending() -> Result<bool, String> {
+    blocking(|| Ok(crate::win32::power::update_pending())).await
+}
+
 /// Windows' power mode for mains and battery, and whether Dell Optimizer is installed (Battery panel).
 #[tauri::command]
 pub async fn power_mode() -> Result<crate::win32::power_mode::PowerMode, String> {

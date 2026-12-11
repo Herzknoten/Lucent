@@ -4,7 +4,7 @@
 // network or device list, captive-portal sign-in included), volume and brightness sliders, the battery
 // level, and a way into Windows' own Quick Settings and Settings.
 
-import { BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
+import { RefreshCw, BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BluetoothView, WifiView } from "../components/SystemMenu";
 import { Popover, Sparkline, useBarCompact, WidgetCard } from "../components/ui";
@@ -97,6 +97,15 @@ export function StatusGroupWidget({ span }: WidgetProps) {
     return () => window.removeEventListener("storage", onStorage);
   }, [setShowPercent, setShowCurve]);
   const compact = useBarCompact();
+  // Windows Update waits for a restart: the native tray's update icon (checked every 15 min, registry flags only).
+  const [updatePending, setUpdatePending] = useState(false);
+  useEffect(() => {
+    if (preview) return;
+    const check = () => void ipc.updatePending().then(setUpdatePending).catch(() => undefined);
+    check();
+    const id = window.setInterval(check, 15 * 60_000);
+    return () => window.clearInterval(id);
+  }, [preview]);
   const [awake, setAwake] = useState<KeepAwakeState | null>(null);
   const [brightness, setBrightness] = useState<BrightnessDisplay | null>(null);
 
@@ -150,6 +159,22 @@ export function StatusGroupWidget({ span }: WidgetProps) {
         }}
       >
         <div data-testid="status-group" className="flex h-full items-center gap-2 px-0.5">
+          {updatePending && (
+            <span
+              role="button"
+              title={t("sysmenu.updatePending")}
+              aria-label={t("sysmenu.updatePending")}
+              data-testid="status-update"
+              className="flex items-center"
+              style={{ color: "var(--lb-amber)" }}
+              onClick={(e) => {
+                e.stopPropagation();
+                void ipc.openTarget("ms-settings:windowsupdate").catch(() => undefined);
+              }}
+            >
+              <RefreshCw size={14} strokeWidth={2.2} />
+            </span>
+          )}
           <NetIcon size={15} strokeWidth={2.1} />
           {audio.available && <VolumeGlyph level={level} size={15} />}
           {percent !== null && showCurve && !compact && (
