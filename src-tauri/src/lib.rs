@@ -344,6 +344,15 @@ pub fn run() {
             commands::drop_taildrop,
             commands::syncfit_status,
             commands::syncfit_send,
+            commands::syncthing_overview,
+            commands::syncthing_set_paused,
+            commands::syncthing_rescan,
+            commands::syncthing_set_auto_pause,
+            commands::syncthing_add_folder,
+            commands::syncthing_remove_folder,
+            commands::syncthing_edit_folder,
+            commands::syncthing_start,
+            commands::pick_folder,
             commands::top_processes,
             commands::recent_files,
             commands::open_recent,
@@ -537,6 +546,7 @@ pub fn run() {
             win32::screen_time::start(handle.clone());
             win32::calls::start(handle.clone());
             win32::syncfit::start(handle.clone());
+            win32::syncthing::start(handle.clone());
             providers::claude_local::start(handle.clone());
             history::load(&handle.state::<AppState>().db);
             win32::telemetry::start(handle.clone());

@@ -231,6 +231,9 @@ pub struct Settings {
     pub macos_window_animation: bool,
     /// Live DWM thumbnails in the hover previews (off: the still PNG only). A kill switch for bisecting dwm.exe
     /// crashes in udwm.dll on Richard's laptop (2026-12-10); on by default.
+    /// An amber ring around the window a session jump brings up, until he types, clicks or scrolls in it
+    /// (win32/highlight.rs). Richard, 2026-12-10.
+    pub highlight_after_jump: bool,
     pub live_thumbnails: bool,
     /// The « Windows 11 dark » theme's DWM acrylic behind the bar (off: the theme's flat surface). Same bisect switch.
     pub acrylic_backdrop: bool,
@@ -355,6 +358,7 @@ impl Default for Settings {
             glass_all_monitors: false,
             macos_window_animation: true,
             live_thumbnails: true,
+            highlight_after_jump: true,
             acrylic_backdrop: true,
             window_animation_style: "genie".into(),
             window_animation_speed: "normal".into(),

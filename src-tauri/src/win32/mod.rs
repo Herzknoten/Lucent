@@ -31,6 +31,8 @@ pub mod recent;
 pub mod screen_time;
 pub mod sentinel;
 pub mod syncfit;
+pub mod syncthing;
+pub mod highlight;
 pub mod tasks;
 pub mod taskbar;
 pub mod tray_icons;

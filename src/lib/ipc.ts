@@ -17,6 +17,7 @@ import type {
   SyncfitSend,
   TodoistData,
   SyncfitStatus,
+  SyncthingOverview,
   RecentItem,
   BrowserProfile,
   SunTimes,
@@ -194,6 +195,17 @@ export const ipc = {
   dropSendFolder: (paths: string[]) => invoke<number>("drop_send_folder", { paths }),
   dropTaildrop: (paths: string[], device: string) => invoke<number>("drop_taildrop", { paths, device }),
   syncfitStatus: () => invoke<SyncfitStatus>("syncfit_status"),
+  syncthingOverview: () => invoke<SyncthingOverview>("syncthing_overview"),
+  syncthingSetPaused: (id: string, paused: boolean) => invoke<void>("syncthing_set_paused", { id, paused }),
+  syncthingRescan: (id: string) => invoke<void>("syncthing_rescan", { id }),
+  syncthingSetAutoPause: (id: string, on: boolean) => invoke<void>("syncthing_set_auto_pause", { id, on }),
+  syncthingAddFolder: (label: string, path: string, kind: string, devices: string[]) => invoke<string>("syncthing_add_folder", { label, path, kind, devices }),
+  /** Stops syncing the folder; its files on disk stay. */
+  syncthingRemoveFolder: (id: string) => invoke<void>("syncthing_remove_folder", { id }),
+  syncthingEditFolder: (id: string, edit: { label?: string; kind?: string; devices?: string[] }) =>
+    invoke<void>("syncthing_edit_folder", { id, label: edit.label ?? null, kind: edit.kind ?? null, devices: edit.devices ?? null }),
+  syncthingStart: () => invoke<void>("syncthing_start"),
+  pickFolder: () => invoke<string | null>("pick_folder"),
   /** `null`: the files copied in Explorer (clipboard). */
   syncfitSend: (paths: string[] | null) => invoke<SyncfitSend>("syncfit_send", { paths }),
   topProcesses: () => invoke<TopProcesses>("top_processes"),
@@ -345,6 +357,7 @@ export interface AppEvents {
   "call:state": CallState;
   /** syncfit's widget.json changed (backend watches its folder). */
   "syncfit:status": SyncfitStatus;
+  "syncthing:changed": null;
   /** Claude sessions as they change (this PC's watched, rec-dev's long-polled). */
   "claude:sessions": ClaudeSessionsData;
   "displays:changed": number;

@@ -2070,8 +2070,8 @@ mod tests {
         // 0 .. 48 px instead of the fixed 10: the window grows by the offset, its bottom stays on the screen edge.
         let flush = dock_geometry(FHD, 1920, 1.0, 48.0, 0.0, DockEdge::Bottom);
         let raised = dock_geometry(FHD, 1920, 1.0, 48.0, 48.0, DockEdge::Bottom);
-        // Both at the 75 % cap; the bottom stays on the screen edge.
-        assert_eq!((flush.height, raised.height), (810, 810));
+        // Flush: 760 + 48 stays under the 75 % cap (810); raised: capped. The bottom stays on the screen edge.
+        assert_eq!((flush.height, raised.height), (808, 810));
         assert_eq!(raised.y + raised.height as i32, 1080);
         let hidpi = dock_geometry(FHD, 1920, 1.5, 48.0, 30.0, DockEdge::Top);
         // 1080 px at 150 % is 720 logical: the cap would leave less than 470, so the old 470 stays (548 logical).
@@ -2187,11 +2187,12 @@ mod tests {
         let top = dock_geometry(FHD, 1920, 1.0, 58.0, EDGE_MARGIN, DockEdge::Top);
         let bottom = dock_geometry(FHD, 1920, 1.0, 58.0, EDGE_MARGIN, DockEdge::Bottom);
         assert_eq!(top.y, 0);
-        assert_eq!(bottom.y, 1080 - 538);
+        assert_eq!(bottom.y, 1080 - 810, "the window is capped at 75 % of the monitor");
         // Secondary monitor to the left, 150% scaling.
         let second = MonitorRect { x: -2560, y: 200, width: 2560, height: 1440 };
         let g = dock_geometry(second, 2560, 1.5, 58.0, EDGE_MARGIN, DockEdge::Top);
-        assert_eq!((g.y, g.height), (200, 807));
+        // 1440 px at 150 % is 960 logical: 75 % is 720 logical, 1080 px.
+        assert_eq!((g.y, g.height), (200, 1080));
         assert!(g.x >= -2560 && g.x + g.width as i32 <= 0);
     }
 

@@ -229,7 +229,12 @@ pub fn same_session(a: &str, b: &str) -> bool {
 /// (popped out of the Claude app, or a terminal titled with it) first, then the app's claude://code link to it,
 /// else the Claude app's main window. Returns
 /// "window" when the session itself is in front, "link" when the app was asked to open it, "app" when only the Claude app could be brought up.
-pub fn focus_claude_session(title: &str, desktop: Option<&str>, needs_input: bool) -> Result<&'static str, String> {
+pub fn focus_claude_session(title: &str, desktop: Option<&str>, needs_input: bool, ring: bool) -> Result<&'static str, String> {
+    let lit = |h: HWND| {
+        if ring {
+            super::highlight::show(h);
+        }
+    };
     let browser = |exe: &str| matches!(exe.to_ascii_lowercase().trim_end_matches(".exe"), "chrome" | "msedge" | "vivaldi" | "firefox" | "brave" | "arc" | "opera");
     let is_app = |exe: &str| exe.to_ascii_lowercase().trim_end_matches(".exe") == "claude";
     let mut app = None;
@@ -241,10 +246,12 @@ pub fn focus_claude_session(title: &str, desktop: Option<&str>, needs_input: boo
         match claude_window_session(w.hwnd) {
             Some(Some(t)) if same_session(&t, title) => {
                 restore_and_focus(w.hwnd);
+                lit(w.hwnd);
                 return Ok("window");
             }
             Some(_) if same_session(&w.title, title) => {
                 restore_and_focus(w.hwnd);
+                lit(w.hwnd);
                 return Ok("window");
             }
             Some(None) if app.is_none() && is_app(&exe) => app = Some(w.hwnd),
@@ -255,11 +262,15 @@ pub fn focus_claude_session(title: &str, desktop: Option<&str>, needs_input: boo
     if let Some(id) = desktop.filter(|d| crate::providers::claude_local::desktop_id(d)) {
         let link = if needs_input { format!("claude://code/needs-input?session={id}") } else { format!("claude://code/{id}") };
         if shell_open(&link, None).is_ok() {
+            if ring {
+                super::highlight::show_when_claude_comes_up();
+            }
             return Ok("link");
         }
     }
     if let Some(h) = app {
         restore_and_focus(h);
+        lit(h);
         return Ok("app");
     }
     Err("The Claude app is not open".into())

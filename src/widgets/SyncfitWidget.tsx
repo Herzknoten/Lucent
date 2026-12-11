@@ -6,9 +6,10 @@
 // Drop files on the tile to send them; the flyout also sends the files copied in Explorer (paste).
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ClipboardPaste, FolderSync } from "lucide-react";
+import { ClipboardPaste, FolderCog, FolderSync } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
+import { SyncFoldersView } from "./SyncFolders";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, useNow, usePreview } from "../lib/hooks";
 import { CONFIRM_LATE_MS, clockOf, plainReason, sendFailed, sendPhase, sendSummary, syncfitRunning, useSyncfit } from "../lib/syncfit";
@@ -59,6 +60,8 @@ export function SyncfitWidget({ span }: WidgetProps) {
   const nowMs = useNow(30_000);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
+  // The flyout's second page: Syncthing's folders (SyncFolders.tsx).
+  const [folders, setFolders] = useState(false);
   const [dropping, setDropping] = useState(false);
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
   const [mine, setMine] = useState<SyncfitSend | null>(null);
@@ -159,7 +162,20 @@ export function SyncfitWidget({ span }: WidgetProps) {
           )}
         </div>
       </WidgetCard>
-      <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={320} testId="syncfit-flyout">
+      <Popover
+        anchor={cardRef}
+        open={open}
+        onClose={() => {
+          setOpen(false);
+          setFolders(false);
+        }}
+        width={folders ? 360 : 320}
+        testId="syncfit-flyout"
+      >
+        {folders ? (
+          <SyncFoldersView open={open} onBack={() => setFolders(false)} />
+        ) : (
+        <>
         <div className="mb-1 flex items-baseline justify-between px-1">
           <span className="font-semibold">syncfit</span>
           <span className="text-[11px] lb-muted">{status}</span>
@@ -221,6 +237,17 @@ export function SyncfitWidget({ span }: WidgetProps) {
           <div className="mt-1 px-2 text-[12px]" style={{ color: note.error ? "var(--lb-red)" : undefined }}>
             {note.text}
           </div>
+        )}
+        <button
+          className="lb-row lb-focus mt-1 flex w-full items-center gap-2 rounded-lg border-none bg-transparent px-2 py-1.5 text-start text-[12.5px] font-semibold"
+          onClick={() => setFolders(true)}
+          data-testid="sync-folders-open"
+        >
+          <FolderCog size={15} />
+          Sync folders
+          <span className="ms-auto text-[11px] font-normal lb-muted">pause, add, organize</span>
+        </button>
+        </>
         )}
       </Popover>
     </>

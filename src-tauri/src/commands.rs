@@ -542,8 +542,9 @@ pub fn open_target(target: String) -> Result<(), String> {
 
 /// Win+Alt+C (and a session row): bring up the window showing that Claude session.
 #[tauri::command]
-pub async fn focus_claude_session(title: String, desktop: Option<String>, needs_input: bool) -> Result<String, String> {
-    blocking(move || apps_enum::focus_claude_session(&title, desktop.as_deref(), needs_input).map(String::from)).await
+pub async fn focus_claude_session(state: tauri::State<'_, AppState>, title: String, desktop: Option<String>, needs_input: bool) -> Result<String, String> {
+    let ring = state.settings.read().highlight_after_jump;
+    blocking(move || apps_enum::focus_claude_session(&title, desktop.as_deref(), needs_input, ring).map(String::from)).await
 }
 
 /// Integrated launcher: fuzzy/prefix search over Start Menu, Desktop and App Paths.
@@ -986,6 +987,54 @@ pub async fn drop_taildrop(app: AppHandle, paths: Vec<String>, device: Option<St
         None => configured.into_iter().next().unwrap_or_default(),
     };
     blocking(move || crate::win32::drop_verbs::taildrop(&paths, &device)).await
+}
+
+// Syncthing folders (win32/syncthing.rs): the local REST API, syncfit's folders refused in the backend.
+use crate::win32::syncthing;
+
+#[tauri::command]
+pub async fn syncthing_overview(app: AppHandle) -> Result<syncthing::Overview, String> {
+    syncthing::overview(&app).await
+}
+
+#[tauri::command]
+pub async fn syncthing_set_paused(app: AppHandle, id: String, paused: bool) -> Result<(), String> {
+    syncthing::set_paused(&app, &id, paused).await
+}
+
+#[tauri::command]
+pub async fn syncthing_rescan(id: String) -> Result<(), String> {
+    syncthing::rescan(&id).await
+}
+
+#[tauri::command]
+pub async fn syncthing_set_auto_pause(app: AppHandle, id: String, on: bool) -> Result<(), String> {
+    syncthing::set_auto_pause(&app, &id, on).await
+}
+
+#[tauri::command]
+pub async fn syncthing_add_folder(app: AppHandle, label: String, path: String, kind: String, devices: Vec<String>) -> Result<String, String> {
+    syncthing::add_folder(&app, &label, &path, &kind, &devices).await
+}
+
+#[tauri::command]
+pub async fn syncthing_remove_folder(app: AppHandle, id: String) -> Result<(), String> {
+    syncthing::remove_folder(&app, &id).await
+}
+
+#[tauri::command]
+pub async fn syncthing_edit_folder(id: String, label: Option<String>, kind: Option<String>, devices: Option<Vec<String>>) -> Result<(), String> {
+    syncthing::edit_folder(&id, label, kind, devices).await
+}
+
+#[tauri::command]
+pub async fn syncthing_start() -> Result<(), String> {
+    blocking(syncthing::start_syncthing).await
+}
+
+#[tauri::command]
+pub async fn pick_folder() -> Result<Option<String>, String> {
+    blocking(crate::win32::file_drag::pick_folder).await
 }
 
 /// syncfit: the last read of its widget.json.

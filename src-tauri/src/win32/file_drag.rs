@@ -78,6 +78,32 @@ pub fn pick_program() -> Result<Option<String>, String> {
     .map_err(|_| "the file dialog crashed".to_string())?
 }
 
+/// Windows' folder picker (its own STA thread). `None` when cancelled.
+pub fn pick_folder() -> Result<Option<String>, String> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+    use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    std::thread::spawn(|| unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = (|| {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+            let options = dialog.GetOptions().map_err(|e| e.to_string())?;
+            dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).map_err(|e| e.to_string())?;
+            if dialog.Show(None).is_err() {
+                return Ok(None); // cancelled
+            }
+            let item = dialog.GetResult().map_err(|e| e.to_string())?;
+            let raw = item.GetDisplayName(SIGDN_FILESYSPATH).map_err(|e| e.to_string())?;
+            let path = raw.to_string().map_err(|e| e.to_string());
+            CoTaskMemFree(Some(raw.0 as _));
+            path.map(Some)
+        })();
+        CoUninitialize();
+        result
+    })
+    .join()
+    .map_err(|_| "the folder dialog crashed".to_string())?
+}
+
 fn run(paths: &[String]) -> Result<(), String> {
     unsafe {
         OleInitialize(None).map_err(|e| e.to_string())?;

@@ -134,6 +134,8 @@ export interface Settings {
   macosWindowAnimation: boolean;
   /** Live DWM thumbnails in hover previews, and the Windows 11 dark acrylic: bisect switches (2026-12-10). */
   liveThumbnails: boolean;
+  /** Amber ring around the window a session jump brings up (win32/highlight.rs). */
+  highlightAfterJump: boolean;
   acrylicBackdrop: boolean;
   windowAnimationStyle: WindowAnimationStyle;
   windowAnimationSpeed: WindowAnimationSpeed;
@@ -1030,4 +1032,37 @@ export interface StackFeedData {
 
 export interface StackFeedsData {
   feeds: Array<{ id: string; name: string; data: StackFeedData | null; error: string | null }>;
+}
+
+/** Syncthing (win32/syncthing.rs): one folder as the Sync folders panel shows it. */
+export interface SyncthingFolder {
+  id: string;
+  label: string;
+  path: string;
+  type: "sendonly" | "sendreceive" | "receiveonly" | string;
+  paused: boolean;
+  /** syncfit's own folder: shown read-only, never changed. */
+  locked: boolean;
+  state: string;
+  completion: number | null;
+  needItems: number;
+  errors: number;
+  lastScan: string | null;
+  lastFile: string | null;
+  lastFileAt: string | null;
+  devices: string[];
+  autoPause: boolean;
+  /** Paused by Lucent while an Office document is open (its name). */
+  held: { file: string; overridden: boolean } | null;
+}
+
+export interface SyncthingDevice {
+  id: string;
+  name: string;
+  connected: boolean;
+}
+
+export interface SyncthingOverview {
+  folders: SyncthingFolder[];
+  devices: SyncthingDevice[];
 }
