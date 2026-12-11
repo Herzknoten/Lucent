@@ -2292,6 +2292,11 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-timeline-card[data-clickable] { cursor: pointer; }
 .lb-timeline-card[data-edge="top"] { bottom: calc(100% + 22px); }
 .lb-timeline-card[data-edge="bottom"] { top: calc(100% + 22px); }
+.lb-timeline-card-time { font-size: 10.5px; font-weight: 600; color: var(--lb-muted); font-variant-numeric: tabular-nums; }
+/* Scrub band (BarEdge): the strip plus 26 px toward the card and 8 px toward the icons, only while the card is open. */
+.lb-timeline-band { position: absolute; inset-inline: 10px; z-index: 4; cursor: col-resize; }
+.lb-edge[data-edge="top"] .lb-timeline-band { top: -26px; height: calc(var(--lb-strip, 5px) + 34px); }
+.lb-edge[data-edge="bottom"] .lb-timeline-band { bottom: -26px; height: calc(var(--lb-strip, 5px) + 34px); }
 .lb-timeline-card-title { font-size: 12px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
 .lb-timeline-card-detail { font-size: 11px; color: var(--lb-muted); overflow: hidden; text-overflow: ellipsis; }
 /* Edge glow (BarEdge): a bright 2 px line on the screen-side edge with a soft falloff into the bar, fading out at

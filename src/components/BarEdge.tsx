@@ -8,7 +8,8 @@
 // The glow sits on the bar's screen-side edge, the timeline on the inner one. Both switch off from the bar's menu
 // (« Bar extras ») or Settings › Bar features, and blank their text while presenting.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useHitRegion } from "../lib/hitRegions";
 import { useNow, useProvider, useSettings } from "../lib/hooks";
 import { ipc } from "../lib/ipc";
 import { readTimers } from "../lib/nowSlot";
@@ -140,18 +141,68 @@ export function describe(at: number, today: Slot[], nowMs: number, dayEnd: numbe
   return { title, detail: `${start === nowMs ? "From now" : `From ${timeOf(start)}`} · ${span(end - start)} open` };
 }
 
+/** Pure: the slot's x (0..1 of the track) pulled onto the nearest event edge or free-stretch edge within `snapPx`. */
+export function snapTo(frac: number, widthPx: number, edges: number[], from: number, to: number, snapPx = 6): number {
+  let best = frac;
+  let bestPx = snapPx;
+  for (const t of edges) {
+    const f = (t - from) / (to - from);
+    const d = Math.abs(f - frac) * widthPx;
+    if (d <= bestPx) {
+      best = f;
+      bestPx = d;
+    }
+  }
+  return Math.min(1, Math.max(0, best));
+}
+
+/** Pure: the next (dir 1) or previous (dir -1) event start from `at`, if any. */
+export function stepEvent(at: number, starts: number[], dir: 1 | -1): number | null {
+  const sorted = [...new Set(starts)].sort((a, b) => a - b);
+  const hit = dir > 0 ? sorted.find((t) => t > at + MIN / 2) : [...sorted].reverse().find((t) => t < at - MIN / 2);
+  return hit ?? null;
+}
+
 function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [number, number][]; from: number; to: number; nowMs: number; presenting: boolean }) {
   const { edge, today, gaps, from, to, nowMs, presenting } = props;
   // Click to open, never hover (Richard, 2026-12-10: the mouse crosses the timeline on the way to every app, so a
-  // hover card fired on each pass). A pass-through changes nothing; a click pins the card at that time, a second
-  // click, Esc or a click elsewhere closes it, and a click on the card opens the event.
-  const [pin, setPin] = useState<{ x: number; width: number; left: number } | null>(null);
+  // hover card fired on each pass). Then scrub (Richard, 2026-12-10: « when i click on the timelien then hover and to
+  // diff time it would follow … if i click on the wrong tim ei cannot do anything abt it »): the first click opens the
+  // card in follow mode, the card follows the pointer along the track or a band around it (snapping to event and free
+  // edges); a second click pins it there, another click follows again. ← / → step between events. Esc, a click
+  // elsewhere or leaving the band and the card closes it; a pinned card also closes after 8 s. On the card the pointer
+  // stops following, so it can be clicked (opens the event).
+  const [scrub, setScrub] = useState<{ frac: number; follow: boolean } | null>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const bandRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const leaveTimer = useRef(0);
+  useHitRegion(bandRef, scrub !== null && !presenting);
+  useHitRegion(cardRef, scrub !== null && !presenting);
+  const edges = [nowMs, ...today.flatMap((x) => [x.start, x.end]), ...gaps.flat()];
+  const fracAt = (clientX: number) => {
+    const r = trackRef.current?.getBoundingClientRect();
+    if (!r || r.width <= 0) return 0;
+    return snapTo((clientX - r.left) / r.width, r.width, edges, from, to);
+  };
+  const close = () => {
+    window.clearTimeout(leaveTimer.current);
+    setScrub(null);
+  };
+  const at = scrub ? from + scrub.frac * (to - from) : 0;
   useEffect(() => {
-    if (!pin) return;
-    const close = () => setPin(null);
-    const key = (e: KeyboardEvent) => e.key === "Escape" && close();
-    const down = (e: PointerEvent) => !(e.target as Element | null)?.closest?.(".lb-timeline, .lb-timeline-card") && close();
-    const timer = window.setTimeout(close, 8000);
+    if (!scrub) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        const t = stepEvent(at, today.map((x) => x.start), e.key === "ArrowRight" ? 1 : -1);
+        if (t !== null) setScrub({ frac: Math.min(1, Math.max(0, (t + MIN - from) / (to - from))), follow: false });
+        e.preventDefault();
+      }
+    };
+    const down = (e: PointerEvent) => !(e.target as Element | null)?.closest?.(".lb-timeline, .lb-timeline-card, .lb-timeline-band") && close();
+    // A safety net: a pointer that left the window region may never report it.
+    const timer = window.setTimeout(close, scrub.follow ? 10_000 : 8000);
     window.addEventListener("keydown", key);
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("blur", close);
@@ -161,7 +212,25 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("blur", close);
     };
-  }, [pin]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrub, at]);
+  // Leaving the band for anything but the card (or the card for anything but the band) closes a following card.
+  const leave = (e: React.PointerEvent) => {
+    const to = e.relatedTarget as Element | null;
+    if (to?.closest?.(".lb-timeline-card, .lb-timeline-band, .lb-timeline")) return;
+    window.clearTimeout(leaveTimer.current);
+    leaveTimer.current = window.setTimeout(() => setScrub((s) => (s && s.follow ? null : s)), 250);
+  };
+  const stay = () => window.clearTimeout(leaveTimer.current);
+  const click = (e: React.MouseEvent) => {
+    if (presenting) return;
+    const frac = fracAt(e.clientX);
+    setScrub((s) => ({ frac, follow: s ? !s.follow : true }));
+  };
+  const follow = (e: React.PointerEvent) => {
+    stay();
+    if (scrub?.follow) setScrub({ frac: fracAt(e.clientX), follow: true });
+  };
   const pct = (ms: number) => Math.min(100, Math.max(0, ((ms - from) / (to - from)) * 100));
   // Hour notches every three hours (noon a little stronger).
   const ticks: number[] = [];
@@ -171,17 +240,11 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
   const next = today.find((x) => x.start > nowMs);
   const soon = next && next.start - nowMs <= HOUR ? next : null;
 
-  const at = pin ? from + ((pin.x - pin.left) / pin.width) * (to - from) : 0;
-  const info = pin && !presenting ? describe(at, today, nowMs, to) : null;
-  const toggle = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (presenting) return;
-    const r = e.currentTarget.getBoundingClientRect();
-    setPin((p) => (p ? null : { x: e.clientX, width: r.width, left: r.left }));
-  };
+  const info = scrub && !presenting ? describe(at, today, nowMs, to) : null;
   const open = () => {
     if (!info?.event || presenting) return;
     void ipc.openTarget(info.event.url ?? "calendar-app").catch(() => undefined);
-    setPin(null);
+    close();
   };
 
   return (
@@ -189,10 +252,11 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
       <div
         className="lb-timeline pointer-events-auto"
         data-testid="bar-timeline"
-        data-pinned={pin ? "" : undefined}
-        onClick={toggle}
+        data-pinned={scrub ? "" : undefined}
+        data-follow={scrub?.follow ? "" : undefined}
+        onClick={click}
       >
-        <div className="lb-timeline-track">
+        <div className="lb-timeline-track" ref={trackRef}>
           <div className="lb-timeline-past" style={{ width: `${pct(nowMs)}%` }} />
           {gaps.map(([a, b]) => (
             <div key={a} className="lb-timeline-gap" style={{ left: `${pct(a)}%`, width: `${pct(b) - pct(a)}%` }} />
@@ -218,17 +282,34 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
             </div>
           ))}
           <div className="lb-timeline-now" style={{ left: `${pct(nowMs)}%` }} />
-          {pin && <div className="lb-timeline-cursor" style={{ left: `${((pin.x - pin.left) / pin.width) * 100}%` }} />}
+          {scrub && <div className="lb-timeline-cursor" style={{ left: `${scrub.frac * 100}%` }} />}
         </div>
       </div>
-      {info && pin && (
+      {scrub && !presenting && (
+        // The scrub band: the track plus room around it, so following does not need the pointer on a 5 px line.
         <div
-          className="lb-timeline-card"
+          ref={bandRef}
+          className="lb-timeline-band pointer-events-auto"
+          data-testid="bar-timeline-band"
+          onPointerMove={follow}
+          onPointerEnter={stay}
+          onPointerLeave={leave}
+          onClick={click}
+        />
+      )}
+      {info && scrub && (
+        <div
+          ref={cardRef}
+          className="lb-timeline-card pointer-events-auto"
           data-edge={edge}
           data-clickable={info.event ? "" : undefined}
+          data-testid="bar-timeline-card"
           onClick={open}
-          style={{ left: Math.min(Math.max(pin.x - pin.left, 130), pin.width - 130) }}
+          onPointerEnter={stay}
+          onPointerLeave={leave}
+          style={{ left: `clamp(130px, calc(10px + ${scrub.frac} * (100% - 20px)), calc(100% - 130px))` }}
         >
+          <div className="lb-timeline-card-time">{timeOf(at)}{scrub.follow ? "" : " · pinned"}</div>
           <div className="lb-timeline-card-title">{info.title}</div>
           <div className="lb-timeline-card-detail">{info.detail}</div>
         </div>
