@@ -352,6 +352,7 @@ pub fn run() {
             commands::syncthing_remove_folder,
             commands::syncthing_edit_folder,
             commands::syncthing_start,
+            commands::syncthing_edits,
             commands::pick_folder,
             commands::top_processes,
             commands::recent_files,

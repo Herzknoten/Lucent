@@ -7,10 +7,7 @@
 //! stored, logged or handed to the page. syncfit's own folders (`fit-*`, `rec-dev-*`) are never changed: the backend
 //! refuses, whatever the page asks.
 //!
-//! Auto-pause (opt-in per folder): a watcher thread sleeps on a change notification over each such folder's tree.
-//! While an Office owner lock file (`~$name.pptx`, …) exists there, the folder is paused; once the last one is gone
-//! for 5 s, Lucent resumes it and asks for a rescan. Lucent only ever resumes a pause it made itself, and a manual
-//! Resume while the deck is still open wins until the lock goes.
+//! « Sync my edits » (opt-in per folder, build 86; it replaced 83's auto-pause): see the section of that name below.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -40,7 +37,7 @@ static CLIENT: Lazy<Client> = Lazy::new(|| client(Duration::from_secs(10)));
 static LONG: Lazy<Client> = Lazy::new(|| client(Duration::from_secs(80)));
 static API: Lazy<Mutex<Option<Api>>> = Lazy::new(|| Mutex::new(None));
 /// Folders under auto-pause with their paths, for the watcher; KICK makes it reopen its notifications.
-static WATCH: Lazy<Mutex<Vec<(String, PathBuf)>>> = Lazy::new(|| Mutex::new(Vec::new()));
+static WATCH: Lazy<Mutex<Vec<(String, PathBuf, String)>>> = Lazy::new(|| Mutex::new(Vec::new()));
 static KICK: AtomicBool = AtomicBool::new(true);
 static EVENTS_STARTED: AtomicBool = AtomicBool::new(false);
 /// Syncthing changed its configuration: the watcher re-reads folder paths before reopening.
@@ -158,6 +155,7 @@ fn enc(id: &str) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Held {
+    /// Builds 83 to 85 only (auto-pause, since replaced by « Sync my edits »): read once to resume what they paused.
     /// The lock file's document name (without « ~$ »).
     pub file: String,
     /// Resumed by hand while the document was still open: Lucent leaves it alone until the lock goes.
@@ -183,8 +181,12 @@ pub struct Folder {
     pub last_file: Option<String>,
     pub last_file_at: Option<String>,
     pub devices: Vec<String>,
+    /// « Sync my edits » is on (stored under the auto-pause key of builds 83 to 85, so his opt-ins carry over).
     pub auto_pause: bool,
-    pub held: Option<Held>,
+    /// The document Lucent follows here right now, if any.
+    pub edit: Option<Edit>,
+    /// Syncthing's first file error here (« path: message »), with errors > 0.
+    pub error_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -212,7 +214,7 @@ fn real_time(v: Option<&Value>) -> Option<String> {
 }
 
 /// Pure: one folder's row from its config, db/status (none while paused) and stats/folder entries.
-pub fn folder_row(cfg: &Value, status: Option<&Value>, stats: Option<&Value>, my_id: &str, auto: bool, held: Option<&Held>) -> Folder {
+pub fn folder_row(cfg: &Value, status: Option<&Value>, stats: Option<&Value>, my_id: &str, auto: bool) -> Folder {
     let id = s(cfg, "id");
     let paused = cfg.get("paused").and_then(Value::as_bool).unwrap_or(false);
     let num = |k: &str| status.and_then(|v| v.get(k)).and_then(Value::as_u64).unwrap_or(0);
@@ -240,7 +242,8 @@ pub fn folder_row(cfg: &Value, status: Option<&Value>, stats: Option<&Value>, my
         last_file_at: real_time(stats.and_then(|v| v.pointer("/lastFile/at"))),
         devices,
         auto_pause: auto && !owned_by_syncfit(&id),
-        held: held.cloned(),
+        edit: None,
+        error_text: None,
         id,
     }
 }
@@ -257,15 +260,6 @@ fn save_helds(db: &Db, map: &BTreeMap<String, Held>) -> R<()> {
     db.kv_set(HELD_KEY, &serde_json::to_string(map).unwrap_or_default()).map_err(|e| e.to_string())
 }
 
-/// One folder's ownership record, read and written fresh (never a stale snapshot of the whole map).
-fn set_held(db: &Db, id: &str, held: Option<Held>) -> R<()> {
-    let mut map = helds(db);
-    match held {
-        Some(h) => map.insert(id.to_string(), h),
-        None => map.remove(id),
-    };
-    save_helds(db, &map)
-}
 
 pub async fn overview(app: &AppHandle) -> R<Overview> {
     start_events(app.clone());
@@ -275,7 +269,8 @@ pub async fn overview(app: &AppHandle) -> R<Overview> {
     let connections = call(Method::GET, "/rest/system/connections", None).await.unwrap_or(Value::Null);
     let stats = call(Method::GET, "/rest/stats/folder", None).await.unwrap_or(Value::Null);
     let db = &app.state::<crate::AppState>().db;
-    let (auto, held) = (autos(db), helds(db));
+    let auto = autos(db);
+    let edits = edits();
     let mut folders = Vec::new();
     for f in cfg.as_array().into_iter().flatten() {
         let id = s(f, "id");
@@ -284,7 +279,14 @@ pub async fn overview(app: &AppHandle) -> R<Overview> {
         }
         let paused = f.get("paused").and_then(Value::as_bool).unwrap_or(false);
         let status = if paused { None } else { call(Method::GET, &format!("/rest/db/status?folder={}", enc(&id)), None).await.ok() };
-        folders.push(folder_row(f, status.as_ref(), stats.get(&id), &my_id, auto.contains(&id), held.get(&id)));
+        let mut row = folder_row(f, status.as_ref(), stats.get(&id), &my_id, auto.contains(&id));
+        row.edit = edits.iter().find(|e| e.id == id).cloned();
+        if row.errors > 0 {
+            if let Ok(v) = call(Method::GET, &format!("/rest/folder/errors?folder={}", enc(&id)), None).await {
+                row.error_text = first_error(&v);
+            }
+        }
+        folders.push(row);
     }
     let devices = devices
         .as_array()
@@ -304,6 +306,16 @@ pub async fn overview(app: &AppHandle) -> R<Overview> {
         .collect();
     refresh_watch(app, &folders);
     Ok(Overview { folders, devices })
+}
+
+/// Pure: « path: message » of the first entry of /rest/folder/errors.
+pub fn first_error(v: &Value) -> Option<String> {
+    let e = v.get("errors")?.as_array()?.first()?;
+    let (path, msg) = (s(e, "path"), s(e, "error"));
+    if msg.is_empty() {
+        return None;
+    }
+    Some(if path.is_empty() { msg } else { format!("{path}: {msg}") })
 }
 
 /// Pure: a folder id Lucent may put in a request path: one segment of plain characters (no separators or dot
@@ -336,12 +348,11 @@ pub async fn set_paused(app: &AppHandle, id: &str, paused: bool) -> R<()> {
     editable(id)?;
     let _turn = TRANSITION.lock().await;
     set_paused_raw(id, paused).await?;
+    // Whatever he does by hand is his: a leftover auto-pause record from builds 83 to 85 is dropped.
     let db = &app.state::<crate::AppState>().db;
-    let held = helds(db).remove(id);
-    if paused {
-        set_held(db, id, None)?; // his own pause from now on: Lucent never resumes it
-    } else if let Some(h) = held {
-        set_held(db, id, Some(Held { overridden: true, ..h }))?;
+    let mut held = helds(db);
+    if held.remove(id).is_some() {
+        save_helds(db, &held)?;
     }
     Ok(())
 }
@@ -356,15 +367,6 @@ pub async fn set_auto_pause(app: &AppHandle, id: &str, on: bool) -> R<()> {
     let db = &app.state::<crate::AppState>().db;
     {
         let _turn = TRANSITION.lock().await;
-        if !on {
-            // Release Lucent's own pause first; on failure both records stay, so nothing is stranded (F4).
-            if let Some(h) = helds(db).remove(id) {
-                if !h.overridden {
-                    set_paused_raw(id, false).await?;
-                }
-                set_held(db, id, None)?;
-            }
-        }
         let mut list = autos(db);
         list.retain(|x| x != id);
         if on {
@@ -459,7 +461,6 @@ pub async fn remove_folder(app: &AppHandle, id: &str) -> R<()> {
     let _turn = TRANSITION.lock().await;
     call(Method::DELETE, &format!("/rest/config/folders/{}", enc(id)), None).await?;
     let db = &app.state::<crate::AppState>().db;
-    let _ = set_held(db, id, None);
     let mut list = autos(db);
     list.retain(|x| x != id);
     let _ = db.kv_set(AUTO_KEY, &serde_json::to_string(&list).unwrap_or_default());
@@ -547,8 +548,17 @@ fn start_events(app: AppHandle) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Auto-pause while an Office document is open in the folder
+// Sync my edits: rescan a document the moment its edit lands on disk
 // ---------------------------------------------------------------------------------------------
+//
+// Richard, 2026-12-10: « its not that i need it held whil ei edit, previously, it does not update while i was working
+// on the deck in syncthing ». Decks open from OneDrive by their SharePoint URL (AutoSave): edits go to SharePoint and
+// OneDrive writes them into the local file later (now and then, or on close), in place, which Syncthing's watcher
+// can miss until its hourly scan. His pause/resume in the GUI was a forced rescan. So, per opted-in folder, Lucent
+// follows each open Office document (PowerPoint, Excel, Word through COM, mapped to the local path; a « ~$ » lock
+// file as the fallback for plain folders) and, once the local file has changed and stayed put for 5 s, asks
+// Syncthing to rescan just that file. After the document closes it looks again at 1, 2 and 5 minutes, then stops.
+// Nothing is paused.
 
 /// Pure: an Office owner lock file (« ~$Deck.pptx »), as the document name it stands for.
 pub fn office_lock(name: &str) -> Option<&str> {
@@ -560,89 +570,233 @@ pub fn office_lock(name: &str) -> Option<&str> {
 /// What a look through a folder's tree found.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Scan {
-    Lock(String),
-    /// Every directory read, no lock file.
-    Clear,
+    /// Documents with a lock file beside them, relative to the root with « / » separators.
+    Locks(Vec<String>),
     /// A directory could not be read, or the tree is too big: not proof that the document was closed (F6).
     Incomplete,
 }
 
 /// Office lock files in the folder's tree (Syncthing's own .stfolder / .stversions skipped, at most 50 000 entries).
-pub fn find_lock(root: &Path) -> Scan {
-    let mut stack = vec![root.to_path_buf()];
+pub fn find_locks(root: &Path) -> Scan {
+    let mut stack = vec![(root.to_path_buf(), String::new())];
     let mut seen = 0usize;
-    let mut complete = true;
-    while let Some(dir) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else {
-            complete = false;
-            continue;
-        };
+    let mut found = Vec::new();
+    while let Some((dir, rel)) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&dir) else { return Scan::Incomplete };
         for e in read {
-            let Ok(e) = e else {
-                complete = false;
-                continue;
-            };
+            let Ok(e) = e else { return Scan::Incomplete };
             seen += 1;
             if seen > 50_000 {
                 return Scan::Incomplete;
             }
             let name = e.file_name().to_string_lossy().into_owned();
-            let Ok(kind) = e.file_type() else {
-                complete = false;
-                continue;
-            };
+            let Ok(kind) = e.file_type() else { return Scan::Incomplete };
+            let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
             if kind.is_dir() {
                 if name != ".stfolder" && name != ".stversions" {
-                    stack.push(e.path());
+                    stack.push((e.path(), child));
                 }
             } else if let Some(doc) = office_lock(&name) {
-                return Scan::Lock(doc.to_string());
+                found.push(if rel.is_empty() { doc.to_string() } else { format!("{rel}/{doc}") });
             }
         }
     }
-    if complete { Scan::Clear } else { Scan::Incomplete }
+    found.sort();
+    Scan::Locks(found)
+}
+
+/// A file's size and modification time (ms): what « the edit landed » is read from. Metadata only: never opens or
+/// downloads a OneDrive placeholder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sig {
+    pub mtime: u128,
+    pub size: u64,
+}
+
+fn sig_of(path: &Path) -> Option<Sig> {
+    let m = std::fs::metadata(path).ok()?;
+    let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    Some(Sig { mtime, size: m.len() })
+}
+
+/// After a close: look again this long after it, then stop.
+pub const RETRIES: [Duration; 3] = [Duration::from_secs(60), Duration::from_secs(120), Duration::from_secs(300)];
+
+/// One open (or just closed) document Lucent follows.
+#[derive(Debug, Clone)]
+pub struct Track {
+    pub id: String,
+    pub label: String,
+    /// Relative to the folder root, « / » separators (Syncthing's « sub »).
+    pub rel: String,
+    pub path: PathBuf,
+    pub open: bool,
+    /// What the file was when first seen, or at the last rescan Lucent asked for.
+    pub base: Option<Sig>,
+    /// A newer state and when it was first seen; once it holds for SETTLE, Lucent rescans.
+    pub seen: Option<(Sig, Instant)>,
+    pub closed_at: Option<Instant>,
+    /// Timed looks after the close already done.
+    pub retries: usize,
+    /// An edit landed and was rescanned after the close: nothing more to wait for.
+    pub landed: bool,
+}
+
+impl Track {
+    pub fn new(id: &str, label: &str, rel: &str, path: PathBuf, base: Option<Sig>) -> Self {
+        Track { id: id.into(), label: label.into(), rel: rel.into(), path, open: true, base, seen: None, closed_at: None, retries: 0, landed: false }
+    }
+    pub fn file(&self) -> &str {
+        self.rel.rsplit('/').next().unwrap_or(&self.rel)
+    }
+    /// Open again, or closed (the clock for the timed looks starts).
+    pub fn set_open(&mut self, open: bool, now: Instant) {
+        if open && !self.open {
+            (self.closed_at, self.retries, self.landed) = (None, 0, false);
+        } else if !open && self.open {
+            self.closed_at = Some(now);
+        }
+        self.open = open;
+    }
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Act {
+pub enum Step {
     Nothing,
-    Pause(String),
-    Note(String),
-    /// Resumed by hand while the document is open.
-    Override,
-    /// The hold ended without Lucent resuming (he resumed or took it over).
-    Forget,
-    Resume,
+    /// The edit landed: rescan the file (with a toast).
+    Scan,
+    /// A timed look after the close: rescan quietly.
+    Retry,
+    /// Done with this document.
+    Drop,
 }
 
-/// Pure: what the watcher does for one folder.
-pub fn decide(lock: Option<&str>, paused: bool, held: Option<&Held>, clear_for: Duration) -> Act {
-    match (lock, held) {
-        (Some(file), None) => {
-            if paused { Act::Nothing } else { Act::Pause(file.to_string()) } // a pause he made stays his
-        }
-        (Some(file), Some(h)) => {
-            if h.overridden {
-                Act::Nothing
-            } else if !paused {
-                Act::Override
-            } else if h.file != file {
-                Act::Note(file.to_string())
-            } else {
-                Act::Nothing
+/// Pure: one document's turn, given its file's state now.
+pub fn step(t: &mut Track, sig: Option<Sig>, now: Instant) -> Step {
+    if let Some(sig) = sig {
+        if t.base.is_none() && t.seen.is_none() && t.open && t.closed_at.is_none() {
+            t.base = Some(sig); // first sight: nothing new yet
+        } else if Some(sig) != t.base {
+            match t.seen {
+                Some((s, at)) if s == sig => {
+                    if now.duration_since(at) >= SETTLE {
+                        (t.base, t.seen) = (Some(sig), None);
+                        if t.closed_at.is_some() {
+                            t.landed = true;
+                        }
+                        return Step::Scan;
+                    }
+                }
+                _ => t.seen = Some((sig, now)), // still being written: wait until it holds still
             }
+            return Step::Nothing;
+        } else {
+            t.seen = None;
         }
-        (None, Some(h)) => {
-            if h.overridden || !paused {
-                Act::Forget
-            } else if clear_for >= SETTLE {
-                Act::Resume
-            } else {
-                Act::Nothing
-            }
-        }
-        (None, None) => Act::Nothing,
     }
+    if let Some(closed) = t.closed_at {
+        if t.landed || t.retries >= RETRIES.len() {
+            return Step::Drop;
+        }
+        if now.duration_since(closed) >= RETRIES[t.retries] {
+            t.retries += 1;
+            return Step::Retry;
+        }
+    }
+    Step::Nothing
+}
+
+/// One followed document as the bar and the panel show it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Edit {
+    pub id: String,
+    pub label: String,
+    pub file: String,
+    /// « editing » (open, nothing new on disk), « saving » (OneDrive is writing it), « syncing » (rescanned, going
+    /// out), « closed » (waiting for OneDrive's last write).
+    pub phase: String,
+}
+
+static TRACKS: Lazy<Mutex<Vec<Track>>> = Lazy::new(|| Mutex::new(Vec::new()));
+/// (folder id, file) rescanned and not yet reported up to date.
+static SYNCING: Lazy<Mutex<Vec<(String, String)>>> = Lazy::new(|| Mutex::new(Vec::new()));
+
+pub fn edits() -> Vec<Edit> {
+    let syncing = SYNCING.lock().clone();
+    let mut out: Vec<Edit> = TRACKS
+        .lock()
+        .iter()
+        .map(|t| {
+            let phase = if syncing.iter().any(|(i, f)| *i == t.id && f == t.file()) {
+                "syncing"
+            } else if t.seen.is_some() {
+                "saving"
+            } else if t.open {
+                "editing"
+            } else {
+                "closed"
+            };
+            Edit { id: t.id.clone(), label: t.label.clone(), file: t.file().to_string(), phase: phase.into() }
+        })
+        .collect();
+    for (id, file) in syncing {
+        if !out.iter().any(|e| e.id == id && e.file == file) {
+            let label = WATCH.lock().iter().find(|w| w.0 == id).map(|w| w.2.clone()).unwrap_or_else(|| id.clone());
+            out.push(Edit { id, label, file, phase: "syncing".into() });
+        }
+    }
+    out
+}
+
+/// A short, quiet toast about synced edits, unless turned off (Settings › General).
+fn toast(app: &AppHandle, title: String, subtitle: &str) {
+    if !app.state::<crate::AppState>().settings.read().sync_pause_toasts {
+        return;
+    }
+    let id = format!("syncthing-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
+    super::window_manager::push_toast(app, json!({ "id": id, "kind": "system", "title": title, "subtitle": subtitle, "durationMs": 4000 }));
+}
+
+/// After a rescan: « Synced ✓ » once Syncthing reports the folder up to date (checked every 3 s, 10 min at most).
+fn toast_when_synced(app: AppHandle, id: String, file: String) {
+    {
+        let mut s = SYNCING.lock();
+        if !s.iter().any(|(i, f)| *i == id && *f == file) {
+            s.push((id.clone(), file.clone()));
+        } else {
+            return; // already waiting for this one
+        }
+    }
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let mut ok = false;
+        for _ in 0..200 {
+            if let Ok(v) = call(Method::GET, &format!("/rest/db/status?folder={}", enc(&id)), None).await {
+                let idle = v.get("state").and_then(Value::as_str) == Some("idle");
+                let need = v.get("needTotalItems").and_then(Value::as_u64).unwrap_or(0);
+                if idle && need == 0 {
+                    ok = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        SYNCING.lock().retain(|(i, f)| !(*i == id && *f == file));
+        if ok {
+            toast(&app, format!("Synced ✓ {file}"), "Syncthing has your latest edits");
+        }
+        let _ = app.emit("syncthing:changed", ());
+    });
+}
+
+/// Pure: a relative path as Syncthing's « sub » query value (each segment encoded, « / » kept).
+pub fn enc_sub(rel: &str) -> String {
+    rel.split('/').map(enc).collect::<Vec<_>>().join("/")
+}
+
+fn rescan_file(id: &str, rel: &str) -> bool {
+    tauri::async_runtime::block_on(call(Method::POST, &format!("/rest/db/scan?folder={}&sub={}", enc(id), enc_sub(rel)), None)).is_ok()
 }
 
 fn expand(path: &str) -> PathBuf {
@@ -655,10 +809,10 @@ fn expand(path: &str) -> PathBuf {
 fn refresh_watch(app: &AppHandle, folders: &[Folder]) {
     // The opt-ins as stored now, not as this (possibly older) overview read them (F10).
     let auto = autos(&app.state::<crate::AppState>().db);
-    let next: Vec<(String, PathBuf)> = folders
+    let next: Vec<(String, PathBuf, String)> = folders
         .iter()
         .filter(|f| !f.locked && auto.contains(&f.id))
-        .map(|f| (f.id.clone(), expand(&f.path)))
+        .map(|f| (f.id.clone(), expand(&f.path), f.label.clone()))
         .take(MAX_WATCHED)
         .collect();
     let mut cur = WATCH.lock();
@@ -668,76 +822,101 @@ fn refresh_watch(app: &AppHandle, folders: &[Folder]) {
     }
 }
 
-/// One folder's turn, under TRANSITION: everything is read fresh (opt-in, ownership, « paused ») and the ownership
-/// record is written before Syncthing is asked to pause (F3, F5). Returns whether a resume is still settling.
-fn evaluate_one(app: &AppHandle, id: &str, path: &Path, clear_since: &mut HashMap<String, Instant>) -> (bool, bool) {
+/// Builds 83 to 85 paused folders while a deck was open. Resume any pause Lucent made, once, and forget the records.
+fn release_old_holds(app: &AppHandle) -> bool {
     let db = &app.state::<crate::AppState>().db;
-    let scan = find_lock(path);
-    let lock = match &scan {
-        Scan::Lock(f) => Some(f.clone()),
-        Scan::Clear => None,
-        Scan::Incomplete => {
-            clear_since.remove(id);
-            return (helds(db).contains_key(id), false); // keep whatever holds; look again soon
-        }
-    };
-    let _turn = TRANSITION.blocking_lock();
-    let held = helds(db).get(id).cloned();
-    if lock.is_some() {
-        clear_since.remove(id);
-        if !autos(db).contains(&id.to_string()) {
-            return (false, false); // auto-pause was turned off meanwhile
+    let held = helds(db);
+    let mut all = true;
+    for (id, h) in &held {
+        if !h.overridden && plain_id(id) && !owned_by_syncfit(id) && tauri::async_runtime::block_on(set_paused_raw(id, false)).is_err() {
+            all = false;
         }
     }
-    if lock.is_none() && held.is_none() {
-        clear_since.remove(id);
-        return (false, false);
+    if all && !held.is_empty() {
+        let _ = save_helds(db, &BTreeMap::new());
     }
-    let Ok(cfg) = tauri::async_runtime::block_on(call(Method::GET, &format!("/rest/config/folders/{}", enc(id)), None)) else { return (held.is_some(), false) };
-    let paused = cfg.get("paused").and_then(Value::as_bool).unwrap_or(false);
-    let clear_for = if lock.is_none() { clear_since.entry(id.to_string()).or_insert_with(Instant::now).elapsed() } else { Duration::ZERO };
-    let mut changed = false;
-    match decide(lock.as_deref(), paused, held.as_ref(), clear_for) {
-        Act::Nothing => {}
-        Act::Pause(file) => {
-            // Ownership first: should Lucent stop right after the pause, the record already says it is ours.
-            if set_held(db, id, Some(Held { file, overridden: false })).is_ok() {
-                if tauri::async_runtime::block_on(set_paused_raw(id, true)).is_err() {
-                    let _ = set_held(db, id, None);
-                }
-                changed = true;
-            }
-        }
-        Act::Note(file) => changed = set_held(db, id, Some(Held { file, overridden: false })).is_ok(),
-        Act::Override => changed = set_held(db, id, held.map(|h| Held { overridden: true, ..h })).is_ok(),
-        Act::Forget => {
-            changed = set_held(db, id, None).is_ok();
-            clear_since.remove(id);
-        }
-        Act::Resume => {
-            if tauri::async_runtime::block_on(set_paused_raw(id, false)).is_ok() {
-                let _ = set_held(db, id, None);
-                clear_since.remove(id);
-                changed = true;
-            }
-        }
-    }
-    let settling = lock.is_none() && helds(db).contains_key(id);
-    (settling, changed)
+    all
 }
 
-fn evaluate(app: &AppHandle, list: &[(String, PathBuf)], clear_since: &mut HashMap<String, Instant>) -> bool {
-    let mut pending = false;
-    let mut changed = false;
-    for (id, path) in list {
-        let (p, c) = evaluate_one(app, id, path, clear_since);
-        pending |= p;
-        changed |= c;
+/// Everything one 3 s turn needs to remember.
+#[derive(Default)]
+struct Watcher {
+    /// The last known open Office documents (kept while Office does not answer).
+    docs: Vec<PathBuf>,
+    /// The last complete lock-file look per folder.
+    locks: HashMap<String, Vec<String>>,
+    ticks: u64,
+}
+
+impl Watcher {
+    fn turn(&mut self, app: &AppHandle, list: &[(String, PathBuf, String)]) {
+        let now = Instant::now();
+        if let Some(d) = super::office_docs::open_local_documents() {
+            self.docs = d;
+        }
+        if self.ticks % 10 == 0 {
+            for (id, root, _) in list {
+                if let Scan::Locks(l) = find_locks(root) {
+                    self.locks.insert(id.clone(), l); // an incomplete look keeps the last one
+                }
+            }
+            self.locks.retain(|id, _| list.iter().any(|w| w.0 == *id));
+        }
+        self.ticks += 1;
+        // What is open in each followed folder now.
+        let mut open: Vec<(String, String, String, PathBuf)> = Vec::new();
+        for (id, root, label) in list {
+            for d in &self.docs {
+                if let Some(rel) = super::office_docs::relative_to(root, d) {
+                    open.push((id.clone(), label.clone(), rel, d.clone()));
+                }
+            }
+            for rel in self.locks.get(id).into_iter().flatten() {
+                if !open.iter().any(|o| o.0 == *id && o.2.eq_ignore_ascii_case(rel)) {
+                    open.push((id.clone(), label.clone(), rel.clone(), root.join(rel.replace('/', "\\"))));
+                }
+            }
+        }
+        let before = edits();
+        let mut work: Vec<(Track, Step)> = Vec::new();
+        {
+            let mut tracks = TRACKS.lock();
+            tracks.retain(|t| list.iter().any(|w| w.0 == t.id)); // folder no longer followed
+            for t in tracks.iter_mut() {
+                let is_open = open.iter().any(|o| o.0 == t.id && o.2.eq_ignore_ascii_case(&t.rel));
+                t.set_open(is_open, now);
+            }
+            for (id, label, rel, path) in &open {
+                if !tracks.iter().any(|t| t.id == *id && t.rel.eq_ignore_ascii_case(rel)) && tracks.len() < 32 {
+                    tracks.push(Track::new(id, label, rel, path.clone(), sig_of(path)));
+                }
+            }
+            for t in tracks.iter_mut() {
+                let st = step(t, sig_of(&t.path), now);
+                if st != Step::Nothing {
+                    work.push((t.clone(), st));
+                }
+            }
+            tracks.retain(|t| !work.iter().any(|(w, s)| *s == Step::Drop && w.id == t.id && w.rel == t.rel));
+        }
+        for (t, st) in work {
+            match st {
+                Step::Scan => {
+                    if rescan_file(&t.id, &t.rel) {
+                        toast(app, format!("Syncing your edits to {}…", t.file()), &t.label);
+                        toast_when_synced(app.clone(), t.id.clone(), t.file().to_string());
+                    }
+                }
+                Step::Retry => {
+                    let _ = rescan_file(&t.id, &t.rel);
+                }
+                _ => {}
+            }
+        }
+        if edits() != before {
+            let _ = app.emit("syncthing:changed", ());
+        }
     }
-    if changed {
-        let _ = app.emit("syncthing:changed", ());
-    }
-    pending
 }
 
 /// Re-reads Syncthing's folders (paths, opt-ins) into WATCH; false while Syncthing is unreachable.
@@ -745,88 +924,45 @@ fn reload(app: &AppHandle) -> bool {
     tauri::async_runtime::block_on(overview(app)).is_ok()
 }
 
-/// The auto-pause watcher. It reads the folders at start (when any is under auto-pause or held), then sleeps on
-/// change notifications over those trees; a 2 s tick only runs while a resume is settling or a scan was incomplete.
+/// The « Sync my edits » watcher: a 3 s turn while any folder is opted in (COM is only asked while PowerPoint,
+/// Excel or Word runs; lock files are looked for every 30 s); otherwise it idles and re-reads Syncthing every 30 s.
 pub fn start(app: AppHandle) {
-    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-    use windows::Win32::Storage::FileSystem::{FILE_NOTIFY_CHANGE_FILE_NAME, FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification};
-    use windows::Win32::System::Threading::WaitForMultipleObjects;
-    use windows::core::PCWSTR;
-
     let _ = std::thread::Builder::new().name("lucent-syncthing".into()).spawn(move || {
         let wanted = |app: &AppHandle| {
             let db = &app.state::<crate::AppState>().db;
             !autos(db).is_empty() || !helds(db).is_empty()
         };
         let mut loaded = wanted(&app) && reload(&app);
-        let mut clear_since: HashMap<String, Instant> = HashMap::new();
+        let mut released = false;
+        let mut w = Watcher::default();
+        let mut idle = 0u32;
         loop {
+            std::thread::sleep(Duration::from_secs(3));
             KICK.store(false, Ordering::Relaxed);
-            // Syncthing's configuration changed (a path moved): read it again before watching (F10).
+            // Syncthing's configuration changed (a path moved): read it again (F10).
             if REFRESH.swap(false, Ordering::Relaxed) && wanted(&app) {
                 loaded = reload(&app);
             }
+            if loaded && !released {
+                released = release_old_holds(&app);
+            }
             let list = WATCH.lock().clone();
             if list.is_empty() {
-                // Nothing watched yet: Syncthing may simply not be up (F9). Retry every 30 s while anything is opted
-                // in or held; otherwise wait for the panel to turn auto-pause on.
-                for _ in 0..15 {
-                    std::thread::sleep(Duration::from_secs(2));
-                    if KICK.load(Ordering::Relaxed) {
-                        break;
-                    }
+                if !TRACKS.lock().is_empty() {
+                    TRACKS.lock().clear();
+                    let _ = app.emit("syncthing:changed", ());
                 }
-                if wanted(&app) && (!loaded || WATCH.lock().is_empty()) {
-                    loaded = reload(&app);
+                // Syncthing may simply not be up yet (F9): retry every 30 s while anything is opted in.
+                idle += 1;
+                if idle >= 10 {
+                    idle = 0;
+                    if wanted(&app) {
+                        loaded = reload(&app);
+                    }
                 }
                 continue;
             }
-            let handles: Vec<HANDLE> = list
-                .iter()
-                .filter_map(|(_, p)| {
-                    let w = super::wide(&p.to_string_lossy());
-                    unsafe { FindFirstChangeNotificationW(PCWSTR(w.as_ptr()), true, FILE_NOTIFY_CHANGE_FILE_NAME) }.ok()
-                })
-                .collect();
-            let mut pending = evaluate(&app, &list, &mut clear_since);
-            let mut idle_ticks = 0u32;
-            let mut failed = false;
-            while !KICK.load(Ordering::Relaxed) {
-                if handles.is_empty() {
-                    std::thread::sleep(Duration::from_secs(10));
-                    pending = evaluate(&app, &list, &mut clear_since);
-                    continue;
-                }
-                let woke = unsafe { WaitForMultipleObjects(&handles, false, 2_000) };
-                if woke == WAIT_TIMEOUT {
-                    idle_ticks += 1;
-                    // Settling, or a 5 min safety pass (a missed notification).
-                    if pending || idle_ticks >= 150 {
-                        idle_ticks = 0;
-                        pending = evaluate(&app, &list, &mut clear_since);
-                    }
-                    continue;
-                }
-                let i = woke.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
-                if i >= handles.len() {
-                    failed = true; // failed or abandoned: reopen, after a pause (no hot loop, F12)
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(300)); // Office writes the lock and the temp files together
-                if unsafe { FindNextChangeNotification(handles[i]) }.is_err() {
-                    failed = true;
-                    break;
-                }
-                pending = evaluate(&app, &list, &mut clear_since);
-            }
-            for h in handles {
-                unsafe {
-                    let _ = FindCloseChangeNotification(h);
-                }
-            }
-            if failed {
-                std::thread::sleep(Duration::from_secs(5));
-            }
+            w.turn(&app, &list);
         }
     });
 }
@@ -923,10 +1059,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("deck").join(".stversions")).unwrap();
         std::fs::write(root.join("deck").join(".stversions").join("~$Old.pptx"), "").unwrap();
-        assert_eq!(find_lock(&root), Scan::Clear, "Syncthing's versions folder is not looked into");
+        assert_eq!(find_locks(&root), Scan::Locks(vec![]), "Syncthing's versions folder is not looked into");
         std::fs::write(root.join("deck").join("~$Deck.pptx"), "").unwrap();
-        assert_eq!(find_lock(&root), Scan::Lock("Deck.pptx".into()));
-        assert_eq!(find_lock(&root.join("missing")), Scan::Incomplete);
+        std::fs::write(root.join("~$Top.xlsx"), "").unwrap();
+        assert_eq!(find_locks(&root), Scan::Locks(vec!["Top.xlsx".into(), "deck/Deck.pptx".into()]));
+        assert_eq!(find_locks(&root.join("missing")), Scan::Incomplete);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -945,15 +1082,15 @@ mod tests {
             "devices": [{"deviceID": "ME"}, {"deviceID": "REC"}]});
         let status = json!({"state": "syncing", "globalBytes": 400, "inSyncBytes": 100, "needTotalItems": 3, "errors": 0, "pullErrors": 1});
         let stats = json!({"lastScan": "2026-12-10T10:00:00Z", "lastFile": {"at": "2026-12-10T09:59:00Z", "filename": "Deck.pptx"}});
-        let f = folder_row(&cfg, Some(&status), Some(&stats), "ME", true, None);
+        let f = folder_row(&cfg, Some(&status), Some(&stats), "ME", true);
         assert_eq!((f.state.as_str(), f.completion, f.need_items, f.errors), ("syncing", Some(25.0), 3, 1));
         assert_eq!(f.devices, vec!["REC".to_string()]);
         assert_eq!(f.last_file.as_deref(), Some("Deck.pptx"));
         assert!(f.auto_pause && !f.locked);
-        let paused = folder_row(&json!({"id": "a", "paused": true, "lastScan": null}), None, Some(&json!({"lastScan": "0001-01-01T00:00:00Z"})), "ME", false, None);
+        let paused = folder_row(&json!({"id": "a", "paused": true, "lastScan": null}), None, Some(&json!({"lastScan": "0001-01-01T00:00:00Z"})), "ME", false);
         assert_eq!((paused.state.as_str(), paused.completion, paused.last_scan), ("paused", None, None));
         assert_eq!(paused.label, "a");
-        let locked = folder_row(&json!({"id": "rec-dev-outbox"}), None, None, "ME", true, None);
+        let locked = folder_row(&json!({"id": "rec-dev-outbox"}), None, None, "ME", true);
         assert!(locked.locked && !locked.auto_pause);
     }
 
@@ -967,20 +1104,59 @@ mod tests {
     }
 
     #[test]
-    fn auto_pause_only_resumes_what_it_paused() {
-        let h = Held { file: "Deck.pptx".into(), overridden: false };
-        assert_eq!(decide(Some("Deck.pptx"), false, None, Duration::ZERO), Act::Pause("Deck.pptx".into()));
-        assert_eq!(decide(Some("Deck.pptx"), true, None, Duration::ZERO), Act::Nothing, "his own pause");
-        assert_eq!(decide(None, true, None, SETTLE), Act::Nothing, "never resumes his pause");
-        assert_eq!(decide(Some("Deck.pptx"), true, Some(&h), Duration::ZERO), Act::Nothing);
-        assert_eq!(decide(Some("Other.pptx"), true, Some(&h), Duration::ZERO), Act::Note("Other.pptx".into()));
-        assert_eq!(decide(Some("Deck.pptx"), false, Some(&h), Duration::ZERO), Act::Override, "he resumed it while editing");
-        assert_eq!(decide(None, true, Some(&h), Duration::from_secs(2)), Act::Nothing, "still settling");
-        assert_eq!(decide(None, true, Some(&h), SETTLE), Act::Resume);
-        let over = Held { overridden: true, ..h.clone() };
-        assert_eq!(decide(Some("Deck.pptx"), false, Some(&over), Duration::ZERO), Act::Nothing);
-        assert_eq!(decide(None, false, Some(&over), Duration::ZERO), Act::Forget);
-        assert_eq!(decide(None, false, Some(&h), Duration::ZERO), Act::Forget, "resumed elsewhere");
+    fn an_edit_is_rescanned_once_it_lands_and_holds_still() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let a = Sig { mtime: 1, size: 10 };
+        let b = Sig { mtime: 2, size: 12 };
+        let mut t = Track::new("f", "F", "v3/Deck.pptx", PathBuf::from("x"), Some(a));
+        assert_eq!(t.file(), "Deck.pptx");
+        assert_eq!(step(&mut t, Some(a), at(0)), Step::Nothing, "open, nothing new on disk");
+        assert_eq!(step(&mut t, Some(b), at(3)), Step::Nothing, "OneDrive is writing");
+        assert!(t.seen.is_some());
+        assert_eq!(step(&mut t, Some(b), at(6)), Step::Nothing, "not still for 5 s yet");
+        assert_eq!(step(&mut t, Some(b), at(8)), Step::Scan);
+        assert_eq!(step(&mut t, Some(b), at(11)), Step::Nothing, "scanned once, not again");
+        // Closed without a new write: looks at 1, 2 and 5 minutes, then done.
+        t.set_open(false, at(20));
+        assert_eq!(step(&mut t, Some(b), at(30)), Step::Nothing);
+        assert_eq!(step(&mut t, Some(b), at(80)), Step::Retry);
+        assert_eq!(step(&mut t, Some(b), at(83)), Step::Nothing);
+        assert_eq!(step(&mut t, Some(b), at(140)), Step::Retry);
+        assert_eq!(step(&mut t, Some(b), at(320)), Step::Retry);
+        assert_eq!(step(&mut t, Some(b), at(323)), Step::Drop);
+    }
+
+    #[test]
+    fn a_write_after_the_close_ends_the_wait_and_reopening_starts_over() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let (a, b) = (Sig { mtime: 1, size: 10 }, Sig { mtime: 2, size: 10 });
+        let mut t = Track::new("f", "F", "Deck.pptx", PathBuf::from("x"), Some(a));
+        t.set_open(false, at(0));
+        assert_eq!(step(&mut t, Some(b), at(10)), Step::Nothing);
+        assert_eq!(step(&mut t, Some(b), at(15)), Step::Scan, "OneDrive wrote the close");
+        assert_eq!(step(&mut t, Some(b), at(18)), Step::Drop);
+        let mut u = Track::new("f", "F", "Deck.pptx", PathBuf::from("x"), Some(a));
+        u.set_open(false, at(0));
+        assert_eq!(step(&mut u, Some(a), at(61)), Step::Retry);
+        u.set_open(true, at(62));
+        assert_eq!((u.closed_at, u.retries), (None, 0));
+        assert_eq!(step(&mut u, Some(a), at(500)), Step::Nothing, "open again: no timed looks");
+        // A file that only appears later (a placeholder not there yet) is taken as it is, not as an edit.
+        let mut v = Track::new("f", "F", "New.pptx", PathBuf::from("x"), None);
+        assert_eq!(step(&mut v, None, at(0)), Step::Nothing);
+        assert_eq!(step(&mut v, Some(a), at(3)), Step::Nothing);
+        assert_eq!(v.base, Some(a));
+    }
+
+    #[test]
+    fn sub_paths_and_folder_errors_read_right() {
+        assert_eq!(enc_sub("Pitch Comp/Deck v3.pptx"), "Pitch%20Comp/Deck%20v3.pptx");
+        let v = json!({"folder": "f", "errors": [{"path": "Deck.pptx", "error": "permission denied"}]});
+        assert_eq!(first_error(&v).as_deref(), Some("Deck.pptx: permission denied"));
+        assert_eq!(first_error(&json!({"errors": []})), None);
+        assert_eq!(first_error(&json!({"errors": null})), None);
     }
 
     #[test]

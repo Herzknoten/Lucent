@@ -234,6 +234,8 @@ pub struct Settings {
     /// An amber ring around the window a session jump brings up, until he types, clicks or scrolls in it
     /// (win32/highlight.rs). Richard, 2026-12-10.
     pub highlight_after_jump: bool,
+    /// Toasts when auto-pause pauses a Syncthing folder and when it is synced again (win32/syncthing.rs).
+    pub sync_pause_toasts: bool,
     pub live_thumbnails: bool,
     /// The « Windows 11 dark » theme's DWM acrylic behind the bar (off: the theme's flat surface). Same bisect switch.
     pub acrylic_backdrop: bool,
@@ -359,6 +361,7 @@ impl Default for Settings {
             macos_window_animation: true,
             live_thumbnails: true,
             highlight_after_jump: true,
+            sync_pause_toasts: true,
             acrylic_backdrop: true,
             window_animation_style: "genie".into(),
             window_animation_speed: "normal".into(),

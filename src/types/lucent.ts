@@ -136,6 +136,8 @@ export interface Settings {
   liveThumbnails: boolean;
   /** Amber ring around the window a session jump brings up (win32/highlight.rs). */
   highlightAfterJump: boolean;
+  /** Toasts when auto-pause pauses a Syncthing folder and when it is synced again. */
+  syncPauseToasts: boolean;
   acrylicBackdrop: boolean;
   windowAnimationStyle: WindowAnimationStyle;
   windowAnimationSpeed: WindowAnimationSpeed;
@@ -1051,9 +1053,22 @@ export interface SyncthingFolder {
   lastFile: string | null;
   lastFileAt: string | null;
   devices: string[];
+  /** « Sync my edits » is on here. */
   autoPause: boolean;
-  /** Paused by Lucent while an Office document is open (its name). */
-  held: { file: string; overridden: boolean } | null;
+  /** The Office document Lucent follows here right now. */
+  edit: SyncthingEdit | null;
+  /** Syncthing's first file error (« path: message ») when errors > 0. */
+  errorText: string | null;
+}
+
+/** An open (or just closed) Office document whose edits Lucent pushes through Syncthing (« Sync my edits »). */
+export interface SyncthingEdit {
+  id: string;
+  label: string;
+  file: string;
+  /** editing: open, nothing new on disk · saving: OneDrive is writing it · syncing: rescanned, going out · closed:
+   * waiting for OneDrive's last write. */
+  phase: "editing" | "saving" | "syncing" | "closed";
 }
 
 export interface SyncthingDevice {

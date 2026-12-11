@@ -9,7 +9,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ClipboardPaste, FolderCog, FolderSync } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
-import { SyncFoldersView } from "./SyncFolders";
+import { SyncFoldersView, editText } from "./SyncFolders";
+import { useSyncthingEdits } from "../lib/syncthingEdits";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, useNow, usePreview } from "../lib/hooks";
 import { CONFIRM_LATE_MS, clockOf, plainReason, sendFailed, sendPhase, sendSummary, syncfitRunning, useSyncfit } from "../lib/syncfit";
@@ -116,6 +117,14 @@ export function SyncfitWidget({ span }: WidgetProps) {
     state === "failed" ? "var(--lb-red)" : state === "late" ? "var(--lb-amber)" : state === "sending" || dropping ? "var(--lb-accent)" : state === "idle" ? "var(--lb-text)" : "var(--lb-muted, #888)";
   const hint = s?.peerConnected === false ? "rec-dev is not connected right now" : "rec-dev confirms once the files have landed";
   const waiting = queue?.items ?? 0;
+  // « Sync my edits »: a badge while a deck is open or its edits are going out (Richard, 2026-12-10: « how od i know
+  // its waiting and syccing later »).
+  const edits = useSyncthingEdits();
+  const holdText = edits.map((e) => `${editText(e)} (${e.label})`).join("\n");
+  const moving = edits.some((e) => e.phase === "syncing" || e.phase === "saving");
+  const editColor = moving ? "var(--lb-accent)" : "var(--lb-amber)";
+  const short = (e: (typeof edits)[number]) =>
+    e.phase === "syncing" ? `⇅ Syncing ${e.file}…` : e.phase === "saving" ? `⇅ OneDrive saving ${e.file}…` : e.phase === "closed" ? `✎ Waiting on ${e.file}` : `✎ Editing ${e.file}`;
   const last = s?.lastSend ?? null;
   const status = !s?.found
     ? "syncfit is not installed"
@@ -141,8 +150,8 @@ export function SyncfitWidget({ span }: WidgetProps) {
 
   return (
     <>
-      <WidgetCard span={span} cardRef={cardRef} title={`syncfit: ${status}`} onClick={() => setOpen((o) => !o)} className="cursor-pointer">
-        <div className="flex h-full items-center justify-center gap-1.5" data-testid="syncfit" data-state={state} style={{ transform: dropping ? "scale(1.08)" : undefined, transition: "transform 160ms" }}>
+      <WidgetCard span={span} cardRef={cardRef} title={`syncfit: ${status}${holdText ? `\n${holdText}` : ""}`} onClick={() => setOpen((o) => !o)} className="cursor-pointer">
+        <div className="relative flex h-full items-center justify-center gap-1.5" data-testid="syncfit" data-state={state} style={{ transform: dropping ? "scale(1.08)" : undefined, transition: "transform 160ms" }}>
           <span className="relative shrink-0">
             <FolderSync size={17} strokeWidth={2.2} style={{ color, animation: state === "sending" ? "lb-pulse 1.6s ease-in-out infinite" : undefined }}  />
             {span === "1x1" && (waiting > 0 || failed) && (
@@ -155,9 +164,19 @@ export function SyncfitWidget({ span }: WidgetProps) {
               </span>
             )}
           </span>
+          {span === "1x1" && edits.length > 0 && !failed && (
+            <span
+              className="absolute bottom-0.5 end-0.5 rounded-full px-1 text-[9px] font-bold leading-[13px]"
+              style={{ background: "var(--lb-track)", color: editColor }}
+              data-testid="syncfit-edits"
+            >
+              {moving ? "⇅" : "✎"}
+              {edits.length > 1 ? edits.length : ""}
+            </span>
+          )}
           {span !== "1x1" && (
-            <span className="min-w-0 truncate text-[12px] font-semibold" style={late && !failed ? { color: "var(--lb-amber)" } : undefined}>
-              {failed ? "Not sent" : !running ? "Off" : phase === "sending" || queue?.sending ? "Sending…" : late ? "Not confirmed yet" : waiting ? `${waiting} on the way` : s?.lastReceiptAt ? "Received ✓" : "Ready"}
+            <span className="min-w-0 truncate text-[12px] font-semibold" style={!failed && edits.length > 0 ? { color: editColor } : late && !failed ? { color: "var(--lb-amber)" } : undefined}>
+              {failed ? "Not sent" : edits.length ? (edits.length === 1 ? short(edits[0]) : `${moving ? "⇅" : "✎"} ${edits.length} files`) : !running ? "Off" : phase === "sending" || queue?.sending ? "Sending…" : late ? "Not confirmed yet" : waiting ? `${waiting} on the way` : s?.lastReceiptAt ? "Received ✓" : "Ready"}
             </span>
           )}
         </div>

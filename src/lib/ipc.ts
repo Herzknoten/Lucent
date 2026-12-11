@@ -18,6 +18,7 @@ import type {
   TodoistData,
   SyncfitStatus,
   SyncthingOverview,
+  SyncthingEdit,
   RecentItem,
   BrowserProfile,
   SunTimes,
@@ -205,6 +206,7 @@ export const ipc = {
   syncthingEditFolder: (id: string, edit: { label?: string; kind?: string; devices?: string[] }) =>
     invoke<void>("syncthing_edit_folder", { id, label: edit.label ?? null, kind: edit.kind ?? null, devices: edit.devices ?? null }),
   syncthingStart: () => invoke<void>("syncthing_start"),
+  syncthingEdits: () => invoke<SyncthingEdit[]>("syncthing_edits"),
   pickFolder: () => invoke<string | null>("pick_folder"),
   /** `null`: the files copied in Explorer (clipboard). */
   syncfitSend: (paths: string[] | null) => invoke<SyncfitSend>("syncfit_send", { paths }),

@@ -1028,6 +1028,11 @@ pub async fn syncthing_edit_folder(id: String, label: Option<String>, kind: Opti
 }
 
 #[tauri::command]
+pub async fn syncthing_edits() -> Vec<syncthing::Edit> {
+    syncthing::edits()
+}
+
+#[tauri::command]
 pub async fn syncthing_start() -> Result<(), String> {
     blocking(syncthing::start_syncthing).await
 }

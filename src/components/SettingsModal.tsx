@@ -593,6 +593,9 @@ function GeneralTab({ s }: { s: Settings }) {
         <Row label="Highlight the session window after jumping" hint="Win+Alt+C or a session click: an amber ring around that window until you type, click or scroll in it.">
           <Toggle label="Highlight the session window after jumping" checked={s.highlightAfterJump !== false} onChange={(v) => update((x) => ({ ...x, highlightAfterJump: v }))} />
         </Row>
+        <Row label="Sync my edits notices" hint="A short toast when Lucent sends a deck's edits through Syncthing (« Sync my edits »), and when they are synced.">
+          <Toggle label="Sync my edits notices" checked={s.syncPauseToasts !== false} onChange={(v) => update((x) => ({ ...x, syncPauseToasts: v }))} />
+        </Row>
         <Row label="Live window previews" hint="Hover previews show the window live (a DWM thumbnail). Off: a still picture.">
           <Toggle label="Live window previews" checked={s.liveThumbnails !== false} onChange={(v) => update((x) => ({ ...x, liveThumbnails: v }))} />
         </Row>

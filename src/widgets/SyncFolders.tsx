@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PanelHeader, PanelLinks, PanelSection } from "../components/ui";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useLocalState } from "../lib/hooks";
-import type { SyncthingDevice, SyncthingFolder, SyncthingOverview } from "../types/lucent";
+import type { SyncthingDevice, SyncthingEdit, SyncthingFolder, SyncthingOverview } from "../types/lucent";
 
 const NOT_RUNNING = "Syncthing isn't running";
 const KINDS: [string, string][] = [
@@ -32,10 +32,24 @@ function ago(iso: string | null, nowMs = Date.now()): string | null {
   return `${Math.round(m / 1440)} d ago`;
 }
 
+/** One followed document's line (« Sync my edits »). */
+export function editText(e: SyncthingEdit): string {
+  switch (e.phase) {
+    case "saving":
+      return `OneDrive is saving ${e.file}…`;
+    case "syncing":
+      return `Syncing your edits to ${e.file}…`;
+    case "closed":
+      return `Closed ${e.file}, waiting for OneDrive's last save`;
+    default:
+      return `Editing ${e.file}, syncs when OneDrive saves it locally`;
+  }
+}
+
 /** The row's state line. */
 export function folderState(f: SyncthingFolder): { text: string; tone?: "amber" | "red" | "accent" } {
-  if (f.paused && f.held && !f.held.overridden) return { text: `Paused while you edit ${f.held.file}`, tone: "amber" };
   if (f.paused) return { text: "Paused", tone: "amber" };
+  if (f.edit) return { text: f.edit.phase === "editing" ? `Editing ${f.edit.file}` : editText(f.edit), tone: f.edit.phase === "editing" || f.edit.phase === "closed" ? "amber" : "accent" };
   if (f.state === "error" || f.errors > 0) return { text: f.errors > 0 ? `Error, ${f.errors} item${f.errors === 1 ? "" : "s"}` : "Error", tone: "red" };
   if (f.state === "syncing" || f.state === "sync-preparing") return { text: `Syncing ${Math.floor(f.completion ?? 0)}%`, tone: "accent" };
   if (f.state === "scanning" || f.state === "scan-waiting") return { text: "Scanning", tone: "accent" };
@@ -105,16 +119,20 @@ function Row({ f, busy, act, onEdit }: { f: SyncthingFolder; busy: boolean; act:
           {f.locked && <Lock size={11} className="shrink-0 lb-faint" aria-label="syncfit's folder: read only" />}
           <span className="truncate">{f.label}</span>
         </div>
-        <div className="truncate text-[11px] lb-muted">
+        <div className="truncate text-[11px] lb-muted" title={f.edit ? editText(f.edit) : undefined}>
           <Tone tone={st.tone}>{st.text}</Tone>
-          {last && !(f.paused && f.held) ? ` · ${last}` : ""}
-          {f.held?.overridden ? " · resumed while editing" : ""}
+          {last && !f.edit ? ` · ${last}` : ""}
         </div>
+        {f.errorText && (
+          <div className="truncate text-[10.5px]" style={{ color: "var(--lb-red)" }} title={f.errorText} data-testid="sync-folder-error">
+            {f.errorText}
+          </div>
+        )}
       </div>
       {!f.locked && (
         <>
           <IconButton
-            label={f.autoPause ? "Pausing while an Office file is open here (click to stop)" : "Pause while PowerPoint (or Word, Excel) has a file open here"}
+            label={f.autoPause ? "Sync my edits: on (click to stop)" : "Sync my edits: rescan a deck open in PowerPoint (or Word, Excel) as soon as OneDrive saves it here"}
             active={f.autoPause}
             disabled={busy}
             onClick={() => act(() => ipc.syncthingSetAutoPause(f.id, !f.autoPause))}
@@ -302,8 +320,10 @@ function EditFolder(props: {
       </Field>
       <label className="mb-1.5 flex cursor-pointer items-start justify-between gap-3 text-[12px]">
         <span>
-          Pause while PowerPoint has a deck open here
-          <span className="block text-[10.5px] lb-faint">Also Word and Excel. Resumes 5 s after you close it, then rescans. A pause you make yourself is never undone.</span>
+          Sync my edits
+          <span className="block text-[10.5px] lb-faint">
+            While PowerPoint (or Word, Excel) has a file from here open, Lucent rescans it as soon as OneDrive writes your edits to this PC, and again after you close it. Nothing is paused. OneDrive saves AutoSave edits here every so often or when you close the file, so save and close sends them out fastest.
+          </span>
         </span>
         <input
           type="checkbox"
