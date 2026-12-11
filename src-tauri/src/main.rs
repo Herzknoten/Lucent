@@ -13,5 +13,10 @@ fn main() {
         lucent_lib::run_win_key_helper(&args[pos + 1..]);
         return;
     }
+    // The « Lucent Dell helper » scheduled task (elevated, on demand): one whitelisted Dell Optimizer call, then exit.
+    if args.iter().any(|a| a == lucent_lib::DELL_HELPER_FLAG) {
+        lucent_lib::run_dell_helper();
+        return;
+    }
     lucent_lib::run()
 }

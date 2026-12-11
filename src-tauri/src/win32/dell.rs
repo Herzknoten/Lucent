@@ -53,19 +53,30 @@ pub fn parse(text: &str) -> std::collections::BTreeMap<String, String> {
 
 /// Run do-cli elevated with `args`, wait for it (the UAC prompt included, two minutes at most) and return its output.
 fn run_elevated(args: &str) -> Result<String, String> {
-    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
-    use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     if !installed() {
         return Err("Dell Optimizer is not installed".into());
     }
     let out = std::env::temp_dir().join(format!("lucent-dell-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&out);
-    let params = format!("/d /c \"\"{CLI}\" {args} > \"{}\" 2>&1\"", out.display());
+    let code = elevate("cmd.exe", &format!("/d /c \"\"{CLI}\" {args} > \"{}\" 2>&1\"", out.display()))?;
+    let text = std::fs::read(&out).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let _ = std::fs::remove_file(&out);
+    if code != 0 && !text.contains("SuccessResult") {
+        let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+        return Err(if last.is_empty() { format!("Dell Optimizer failed (code {code})") } else { last });
+    }
+    Ok(text)
+}
+
+/// ShellExecute « runas » of `file` `params`, hidden; waits (UAC prompt included, two minutes at most). Exit code.
+fn elevate(file: &str, params: &str) -> Result<u32, String> {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     let verb = super::wide("runas");
-    let file = super::wide("cmd.exe");
-    let params_w = super::wide(&params);
+    let file = super::wide(file);
+    let params_w = super::wide(params);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
@@ -88,18 +99,12 @@ fn run_elevated(args: &str) -> Result<String, String> {
         if waited != WAIT_OBJECT_0 {
             return Err("Dell Optimizer did not answer".into());
         }
-        let text = std::fs::read(&out).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let _ = std::fs::remove_file(&out);
-        if code != 0 && !text.contains("SuccessResult") {
-            let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-            return Err(if last.is_empty() { format!("Dell Optimizer failed (code {code})") } else { last });
-        }
-        Ok(text)
+        Ok(code)
     }
 }
 
 pub fn read() -> Result<DellSettings, String> {
-    let text = run_elevated("/get")?;
+    let text = if helper_enabled() { via_helper(&Request { id: 0, op: "get".into(), name: String::new(), value: String::new() })? } else { run_elevated("/get")? };
     Ok(DellSettings { installed: true, values: parse(&text) })
 }
 
@@ -107,8 +112,184 @@ pub fn read() -> Result<DellSettings, String> {
 pub fn set(name: &str, value: &str) -> Result<(), String> {
     let allowed = SETTINGS.iter().find(|(n, _)| *n == name).map(|(_, v)| *v).ok_or_else(|| format!("{name} cannot be changed here"))?;
     let value = allowed.iter().find(|v| v.eq_ignore_ascii_case(value)).ok_or_else(|| format!("{value} is not a value for {name}"))?;
-    let text = run_elevated(&format!("/configure -name={name} -value={value}"))?;
+    let text = if helper_enabled() {
+        via_helper(&Request { id: 0, op: "set".into(), name: name.to_string(), value: value.to_string() })?
+    } else {
+        run_elevated(&format!("/configure -name={name} -value={value}"))?
+    };
     if text.contains("SuccessResult") { Ok(()) } else { Err(text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Dell Optimizer did not confirm").trim().to_string()) }
+}
+
+// ---------------------------------------------------------------- the optional helper task (no prompt per change)
+//
+// Richard, 2026-12-10 (« yes »): one switch on the Power page registers a scheduled task that runs with highest
+// privileges, on demand only (no trigger), and does exactly one validated do-cli call per run. Turning it on copies
+// lucent.exe into Program Files first: Lucent installs per user, in a folder this account can write, and a task
+// running that copy elevated would hand any program running as Richard administrator rights by swapping the exe.
+// The request and result files are in this user's %LOCALAPPDATA%\lucent; the task trusts nothing in the request
+// beyond the four whitelisted names and their values.
+
+pub const HELPER_FLAG: &str = "--lucent-dell-helper";
+const TASK: &str = "Lucent Dell helper";
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct Request {
+    pub id: u64,
+    /// "get" | "set"
+    pub op: String,
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct Reply {
+    pub id: u64,
+    pub ok: bool,
+    pub text: String,
+}
+
+/// Pure: the one do-cli argument list a request may run, or why not.
+pub fn helper_args(req: &Request) -> Result<Vec<String>, String> {
+    match req.op.as_str() {
+        "get" => Ok(vec!["/get".into()]),
+        "set" => {
+            let allowed = SETTINGS.iter().find(|(n, _)| *n == req.name).map(|(_, v)| *v).ok_or("setting not allowed")?;
+            let value = allowed.iter().find(|v| **v == req.value).ok_or("value not allowed")?;
+            Ok(vec!["/configure".into(), format!("-name={}", req.name), format!("-value={value}")])
+        }
+        _ => Err("unknown request".into()),
+    }
+}
+
+fn data_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join("lucent"))
+}
+
+fn helper_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into())).join("Lucent Dell Helper")
+}
+
+fn hidden(program: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new(program).args(args).creation_flags(0x0800_0000).output()
+}
+
+pub fn helper_enabled() -> bool {
+    hidden("schtasks.exe", &["/Query", "/TN", TASK]).map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Register the task (one UAC prompt): copy this exe into Program Files, then create the task from XML (no trigger,
+/// highest privileges, this user, one minute at most, runs on battery).
+pub fn enable_helper() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = helper_dir();
+    let target = dir.join("lucent-dell-helper.exe");
+    let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").map_err(|e| e.to_string())?);
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Lucent: applies one Dell Optimizer setting Lucent asked for (thermal mode, sync, Dynamic Charge, Battery Extender). Runs only on demand.</Description></RegistrationInfo>
+  <Triggers />
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>Queue</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <ExecutionTimeLimit>PT1M</ExecutionTimeLimit>
+    <Hidden>true</Hidden>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{target}</Command><Arguments>{flag}</Arguments></Exec></Actions>
+</Task>"#,
+        user = xml_escape(&user),
+        target = xml_escape(&target.display().to_string()),
+        flag = HELPER_FLAG,
+    );
+    let tmp = std::env::temp_dir();
+    let xml_path = tmp.join(format!("lucent-dell-task-{}.xml", std::process::id()));
+    // schtasks reads task XML as UTF-16 (with its byte-order mark).
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(xml.encode_utf16().flat_map(|u| u.to_le_bytes()));
+    std::fs::write(&xml_path, bytes).map_err(|e| e.to_string())?;
+    let script = format!(
+        "/d /c \"(if not exist \"{dir}\" mkdir \"{dir}\") && copy /y \"{exe}\" \"{target}\" >nul && schtasks /Create /F /TN \"{TASK}\" /XML \"{xml}\" >nul\"",
+        dir = dir.display(),
+        exe = exe.display(),
+        target = target.display(),
+        xml = xml_path.display(),
+    );
+    let code = elevate("cmd.exe", &script);
+    let _ = std::fs::remove_file(&xml_path);
+    match code? {
+        0 => Ok(()),
+        c => Err(format!("Could not set up the helper (code {c})")),
+    }
+}
+
+/// Remove the task and its copy of the exe (one UAC prompt).
+pub fn disable_helper() -> Result<(), String> {
+    let script = format!("/d /c \"schtasks /Delete /F /TN \"{TASK}\" >nul & rmdir /s /q \"{}\"\"", helper_dir().display());
+    elevate("cmd.exe", &script)?;
+    if helper_enabled() { Err("The helper task is still there".into()) } else { Ok(()) }
+}
+
+/// Lucent's side: hand `req` to the task and wait for its reply (30 s at most).
+fn via_helper(req: &Request) -> Result<String, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let dir = data_dir().ok_or("no LOCALAPPDATA")?;
+    let _ = std::fs::create_dir_all(&dir);
+    let id = (std::process::id() as u64) << 32 | NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let req = Request { id, ..req.clone() };
+    let result = dir.join("dell-result.json");
+    let _ = std::fs::remove_file(&result);
+    std::fs::write(dir.join("dell-request.json"), serde_json::to_vec(&req).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let run = hidden("schtasks.exe", &["/Run", "/TN", TASK]).map_err(|e| e.to_string())?;
+    if !run.status.success() {
+        return Err("The Dell helper task did not start".into());
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let Ok(bytes) = std::fs::read(&result) else { continue };
+        let Ok(reply) = serde_json::from_slice::<Reply>(&bytes) else { continue };
+        if reply.id != id {
+            continue;
+        }
+        let _ = std::fs::remove_file(&result);
+        return if reply.ok { Ok(reply.text) } else { Err(reply.text) };
+    }
+    Err("The Dell helper did not answer".into())
+}
+
+/// The task's side (`lucent-dell-helper.exe --lucent-dell-helper`, elevated): one validated do-cli call, then exit.
+pub fn run_helper() {
+    let Some(dir) = data_dir() else { return };
+    let Ok(bytes) = std::fs::read(dir.join("dell-request.json")) else { return };
+    let _ = std::fs::remove_file(dir.join("dell-request.json"));
+    let Ok(req) = serde_json::from_slice::<Request>(&bytes) else { return };
+    let reply = match helper_args(&req) {
+        Err(e) => Reply { id: req.id, ok: false, text: e },
+        Ok(args) => {
+            use std::os::windows::process::CommandExt;
+            match std::process::Command::new(CLI).args(&args).creation_flags(0x0800_0000).output() {
+                Err(e) => Reply { id: req.id, ok: false, text: e.to_string() },
+                Ok(out) => {
+                    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                    let ok = out.status.success() || text.contains("SuccessResult");
+                    let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Dell Optimizer failed").trim().to_string();
+                    Reply { id: req.id, ok, text: if ok { text } else { last } }
+                }
+            }
+        }
+    };
+    let tmp = dir.join("dell-result.json.tmp");
+    if std::fs::write(&tmp, serde_json::to_vec(&reply).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join("dell-result.json"));
+    }
 }
 
 #[cfg(test)]
@@ -128,5 +309,18 @@ mod tests {
         assert_eq!(v.get("DynamicCharge.State").map(String::as_str), Some("True"));
         assert_eq!(v.get("BatteryExtender.State"), None);
         assert_eq!(v.len(), 3);
+    }
+
+    #[test]
+    fn the_helper_runs_only_whitelisted_calls() {
+        let req = |op: &str, name: &str, value: &str| Request { id: 1, op: op.into(), name: name.into(), value: value.into() };
+        assert_eq!(helper_args(&req("get", "", "")).unwrap(), vec!["/get"]);
+        assert_eq!(
+            helper_args(&req("set", "SystemPowerConfiguration.ThermalMode", "Cool")).unwrap(),
+            vec!["/configure", "-name=SystemPowerConfiguration.ThermalMode", "-value=Cool"]
+        );
+        assert!(helper_args(&req("set", "SystemPowerConfiguration.ThermalMode", "Cool /reset")).is_err());
+        assert!(helper_args(&req("set", "Other.Setting", "True")).is_err());
+        assert!(helper_args(&req("run", "", "")).is_err());
     }
 }

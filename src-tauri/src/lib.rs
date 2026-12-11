@@ -26,6 +26,10 @@ use win32::window_manager;
 
 pub use win32::guardian::GUARDIAN_FLAG;
 pub use win32::win_key::WINKEY_FLAG;
+pub use win32::dell::HELPER_FLAG as DELL_HELPER_FLAG;
+pub fn run_dell_helper() {
+    win32::dell::run_helper();
+}
 
 const TRAY_ID: &str = "lucent-tray";
 
@@ -254,6 +258,8 @@ pub fn run() {
             commands::dell_settings,
             commands::set_dell_setting,
             commands::dell_installed,
+            commands::dell_helper,
+            commands::set_dell_helper,
             commands::network_details,
             commands::keep_awake_set,
             commands::network_reach,

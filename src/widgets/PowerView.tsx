@@ -111,9 +111,21 @@ export function PowerView({ onBack, open }: { onBack: () => void; open: boolean 
   const [cache, setCache] = useLocalState<DellCache>("lucent.dell.settings", null);
   const [busy, setBusy] = useState<string | null>(null);
   const [dellError, setDellError] = useState<string | null>(null);
+  const [helper, setHelper] = useState<boolean | null>(null);
   useEffect(() => {
-    if (open) void ipc.dellInstalled().then(setInstalled).catch(() => setInstalled(false));
+    if (!open) return;
+    void ipc.dellInstalled().then(setInstalled).catch(() => setInstalled(false));
+    void ipc.dellHelper().then(setHelper).catch(() => setHelper(false));
   }, [open]);
+  const toggleHelper = (on: boolean) => {
+    setBusy("helper");
+    setDellError(null);
+    ipc
+      .setDellHelper(on)
+      .then(setHelper)
+      .catch((e) => setDellError(errorMessage(e)))
+      .finally(() => setBusy(null));
+  };
 
   const now = currentMode(mode);
   const other = mode ? (mode.onAc ? mode.dc : mode.ac) : "unknown";
@@ -159,7 +171,7 @@ export function PowerView({ onBack, open }: { onBack: () => void; open: boolean 
       {installed && (
         <PanelSection title="Dell Optimizer">
           <div className="mb-1 flex items-center justify-between gap-2 text-[11px] lb-muted">
-            <span>{cache ? `Read ${ago(cache.at)}` : "Not read yet"}. Each read or change asks for administrator permission.</span>
+            <span>{cache ? `Read ${ago(cache.at)}` : "Not read yet"}.{helper ? "" : " Each read or change asks for administrator permission."}</span>
             <button className="lb-icon-btn lb-focus flex h-6 shrink-0 items-center gap-1 px-2 text-[11px] font-semibold" disabled={busy !== null} onClick={read} data-testid="dell-read">
               <Shield size={11} />
               {busy === "read" ? "Reading…" : "Read"}
@@ -176,7 +188,21 @@ export function PowerView({ onBack, open }: { onBack: () => void; open: boolean 
             <Switch label="Dynamic Charge" hint="Dell adapts charging to how you use the laptop; it may hold the battery below 100%" on={bool(DYNAMIC)} disabled={busy !== null} onChange={(on) => change(DYNAMIC, on ? "True" : "False")} />
             <Switch label="Battery Extender" hint="On battery, Dell limits performance so the charge lasts longer" on={bool(EXTENDER)} disabled={busy !== null} onChange={(on) => change(EXTENDER, on ? "True" : "False")} />
           </div>
-          {busy && busy !== "read" && <div className="text-[11px] lb-muted">Waiting for administrator permission…</div>}
+          <div className="mt-1 border-t pt-1" style={{ borderColor: "var(--lb-track)" }}>
+            <label className="flex cursor-pointer items-start justify-between gap-3 py-1 text-[12px]">
+              <span className="min-w-0">
+                <span className="flex items-center gap-1">
+                  Change without asking each time
+                  <Shield size={11} className="lb-faint" />
+                </span>
+                <span className="block text-[10.5px] lb-faint">
+                  One administrator prompt now sets up a Windows task that can change only these four Dell settings. Turning it off removes it (one more prompt).
+                </span>
+              </span>
+              <input type="checkbox" className="mt-0.5" checked={helper ?? false} disabled={busy !== null || helper === null} onChange={(e) => toggleHelper(e.target.checked)} style={{ accentColor: "var(--lb-accent)" }} />
+            </label>
+          </div>
+          {busy && busy !== "read" && <div className="text-[11px] lb-muted">{helper && busy !== "helper" ? "Applying…" : "Waiting for administrator permission…"}</div>}
           {dellError && <div className="mt-1 text-[11.5px]" style={{ color: "var(--lb-red)" }}>{dellError}</div>}
         </PanelSection>
       )}

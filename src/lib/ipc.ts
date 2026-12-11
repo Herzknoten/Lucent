@@ -162,6 +162,9 @@ export const ipc = {
   dellSettings: () => invoke<{ installed: boolean; values: Record<string, string> }>("dell_settings"),
   setDellSetting: (name: string, value: string) => invoke<void>("set_dell_setting", { name, value }),
   dellInstalled: () => invoke<boolean>("dell_installed"),
+  dellHelper: () => invoke<boolean>("dell_helper"),
+  /** One UAC prompt either way; resolves to whether the helper task now exists. */
+  setDellHelper: (on: boolean) => invoke<boolean>("set_dell_helper", { on }),
   networkDetails: () => invoke<NetworkDetails>("network_details"),
   /** `minutes`: 0 = off, null = until turned off. */
   keepAwakeSet: (minutes: number | null, display: boolean) => invoke<KeepAwakeState>("keep_awake_set", { minutes, display }),

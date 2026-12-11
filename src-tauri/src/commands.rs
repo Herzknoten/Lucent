@@ -681,6 +681,22 @@ pub async fn set_dell_setting(name: String, value: String) -> Result<(), String>
     blocking(move || crate::win32::dell::set(&name, &value)).await
 }
 
+/// Whether the « Lucent Dell helper » task exists (Dell changes without a UAC prompt each time).
+#[tauri::command]
+pub async fn dell_helper() -> Result<bool, String> {
+    blocking(|| Ok(crate::win32::dell::helper_enabled())).await
+}
+
+/// Register (one UAC prompt, copies the exe into Program Files) or remove (one prompt) the helper task.
+#[tauri::command]
+pub async fn set_dell_helper(on: bool) -> Result<bool, String> {
+    blocking(move || {
+        if on { crate::win32::dell::enable_helper()? } else { crate::win32::dell::disable_helper()? }
+        Ok(crate::win32::dell::helper_enabled())
+    })
+    .await
+}
+
 #[tauri::command]
 pub fn dell_installed() -> bool {
     crate::win32::dell::installed()
