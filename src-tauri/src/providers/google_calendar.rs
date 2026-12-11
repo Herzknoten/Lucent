@@ -419,7 +419,8 @@ mod tests {
     fn callback() {
         assert_eq!(parse_callback("GET /?state=abc&code=4%2F0Ab&scope=x HTTP/1.1", "abc").unwrap(), "4/0Ab");
         assert!(parse_callback("GET /?state=zzz&code=1 HTTP/1.1", "abc").is_err());
-        assert_eq!(parse_callback("GET /?error=access_denied&state=abc HTTP/1.1", "abc").unwrap_err(), "Sign-in was cancelled");
+        assert!(parse_callback("GET /?error=access_denied&state=abc HTTP/1.1", "abc").unwrap_err().starts_with("Sign-in was cancelled"));
+        assert!(parse_callback("GET /?error=admin_policy_enforced&state=abc HTTP/1.1", "abc").unwrap_err().starts_with("Access blocked by your organization"));
     }
 
     #[test]
