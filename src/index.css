@@ -2355,3 +2355,9 @@ html[data-eco="true"] .lb-stack-pulse {
   animation: lb-digit-in 120ms ease-out;
 }
 @keyframes lb-digit-in { from { opacity: 0; transform: scale(0.85); } }
+
+/* « Windows 11 dark »: the acrylic window under the bar is the whole surface. No drop shadow (it darkened a band of
+   the window behind, outside the acrylic) and no bright lip; only the taskbar's faint inner-edge line. */
+[data-theme="windows-dark"] .lb-pill {
+  box-shadow: none !important;
+}

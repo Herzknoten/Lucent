@@ -143,10 +143,13 @@ fn hwnd_of(v: isize) -> HWND {
 fn screen_of(want: Want, dock: isize) -> Option<([i32; 4], i32)> {
     let (origin, scale) = super::window_manager::client_mapping(dock, want.css_width)?;
     let [x, y, w, h] = want.rect;
-    let left = (origin.x as f64 + x * scale).round() as i32;
-    let top = (origin.y as f64 + y * scale).round() as i32;
-    let right = (origin.x as f64 + (x + w) * scale).round() as i32;
-    let bottom = (origin.y as f64 + (y + h) * scale).round() as i32;
+    // Outward to whole pixels, one more on the long edges: at a fractional scale a rounded edge could start a pixel
+    // inside the bar and leave a sharp, unblurred strip along it (Richard, 2026-12-10: the timeline side « bleeds »
+    // with a window behind).
+    let left = (origin.x as f64 + x * scale).floor() as i32;
+    let top = (origin.y as f64 + y * scale).floor() as i32 - 1;
+    let right = (origin.x as f64 + (x + w) * scale).ceil() as i32;
+    let bottom = (origin.y as f64 + (y + h) * scale).ceil() as i32 + 1;
     (right > left && bottom > top).then(|| ([left, top, right - left, bottom - top], (want.radius * 2.0 * scale).round() as i32))
 }
 
