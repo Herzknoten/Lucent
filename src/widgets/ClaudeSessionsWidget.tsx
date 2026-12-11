@@ -113,7 +113,9 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
       <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={340} testId="claude-sessions-flyout">
         <div className="mb-1 flex items-baseline justify-between px-1">
           <span className="font-semibold">Claude sessions</span>
-          <span className="text-[11px] lb-muted">{all.length} live</span>
+          <span className="text-[11px] lb-muted" title="Win+Alt+C goes to the session waiting longest for you; press again for the next">
+            {all.length} live · Win+Alt+C: next that needs you
+          </span>
         </div>
         {data?.remoteError && <div className="px-1 pb-1 text-[11px]" style={{ color: "var(--lb-red)" }}>rec-dev unreachable: {data.remoteError}</div>}
         {unconfigured ? (

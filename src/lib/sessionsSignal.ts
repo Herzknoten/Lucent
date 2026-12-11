@@ -3,7 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 import type { ClaudeSession } from "../types/lucent";
-import { subscribe } from "./ipc";
+import { ipc, subscribe } from "./ipc";
 
 /** How long the edge stays green after a finish at most. It clears sooner (Richard, 2026-12-09) when a window showing
  *  that session comes to the front (its popped-out window, matched by title; the Claude app's main window, a browser
@@ -53,6 +53,7 @@ function emit() {
 
 /** Feed every poll; the first poll only learns the states (no glow for sessions that were already done). */
 export function noteSessions(sessions: ClaudeSession[], nowMs = Date.now()) {
+  latest = sessions;
   const first = lastState.size === 0;
   knownTitles = sessions.map((s) => s.title);
   let newest: ClaudeSession | null = null;
@@ -83,6 +84,45 @@ export function noteSessions(sessions: ClaudeSession[], nowMs = Date.now()) {
     }
   } else if (resumed) {
     clearFinished();
+  }
+}
+
+let latest: ClaudeSession[] | null = null;
+let lastJump: { id: string; at: number } | null = null;
+/** A second press within this long goes to the next session instead of the same one. */
+const CYCLE_MS = 20_000;
+
+/** Pure: the sessions that need him, the one waiting longest first (a question or prompt, or an unread reply). */
+export function needsYou(sessions: ClaudeSession[], unreadIds: ReadonlyMap<string, string>): ClaudeSession[] {
+  return sessions.filter((s) => s.state === "waiting" || (s.state === "done" && unreadIds.has(s.id))).sort((a, b) => b.idleS - a.idleS);
+}
+
+/** Pure: which session a press goes to: the longest-waiting one, or the one after the last jump when pressed again soon. */
+export function pickJump(list: ClaudeSession[], last: { id: string; at: number } | null, nowMs: number): ClaudeSession | null {
+  if (list.length === 0) return null;
+  if (last && nowMs - last.at < CYCLE_MS) {
+    const i = list.findIndex((s) => s.id === last.id);
+    if (i >= 0) return list[(i + 1) % list.length];
+  }
+  return list[0];
+}
+
+/** Win+Alt+C (Richard, 2026-12-10: « i might need a few tries to know which one truly needs me »): bring up the
+ *  session that has waited longest for him; pressing again within 20 s goes to the next one. */
+async function jump() {
+  const sessions = latest ?? (await ipc.claudeSessions().then((d) => d.sessions).catch(() => []));
+  const list = needsYou(sessions, unread);
+  const target = pickJump(list, lastJump, Date.now());
+  if (!target) {
+    void ipc.pushToast({ id: `sessions-jump-${Date.now()}`, kind: "system", title: "No Claude session needs you", subtitle: "Nothing is waiting on a reply or a question" }).catch(() => undefined);
+    return;
+  }
+  lastJump = { id: target.id, at: Date.now() };
+  try {
+    await ipc.focusClaudeSession(target.title, target.url);
+    markRead(target.id);
+  } catch {
+    void ipc.pushToast({ id: `sessions-jump-${Date.now()}`, kind: "system", title: target.title, subtitle: "Needs you, but no window shows it" }).catch(() => undefined);
   }
 }
 
@@ -135,6 +175,7 @@ function startListening() {
       if (finished && showing(finished.title)) clearFinished();
       markSeenInFront();
     });
+    subscribe("sessions:jump", () => void jump());
   }
 }
 

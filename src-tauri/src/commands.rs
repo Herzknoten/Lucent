@@ -539,6 +539,12 @@ pub fn open_target(target: String) -> Result<(), String> {
     }
 }
 
+/// Win+Alt+C (and a session row): bring up the window showing that Claude session.
+#[tauri::command]
+pub async fn focus_claude_session(title: String, url: Option<String>) -> Result<String, String> {
+    blocking(move || apps_enum::focus_claude_session(&title, url.as_deref()).map(String::from)).await
+}
+
 /// Integrated launcher: fuzzy/prefix search over Start Menu, Desktop and App Paths.
 #[tauri::command]
 pub async fn search_installed_apps(query: String) -> Result<Vec<AppHit>, String> {

@@ -294,6 +294,7 @@ pub fn run() {
             commands::refresh_provider,
             commands::set_secret,
             commands::get_secret_names,
+            commands::focus_claude_session,
             commands::google_calendar_status,
             commands::google_calendar_login,
             commands::google_calendar_logout,
@@ -454,6 +455,11 @@ pub fn run() {
                 SentinelEvent::BugReportHotkey => {
                     let h = sentinel_handle.clone();
                     std::thread::spawn(move || diagnostics::open_report(&h, "hotkey"));
+                }
+                SentinelEvent::SessionHotkey => {
+                    diagnostics::action("hotkey", "next Claude session");
+                    // One dock decides (each dock's page would otherwise jump once): the main dock.
+                    let _ = sentinel_handle.emit_to("dock", "sessions:jump", ());
                 }
                 SentinelEvent::SearchHotkey => {
                     diagnostics::action("hotkey", "search hotkey");

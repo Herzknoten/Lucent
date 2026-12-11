@@ -216,6 +216,53 @@ pub fn claude_session_of(exe_file: &str, title: &str) -> Option<Option<String>> 
     Some((exe.trim_end_matches(".exe") == "claude" && !t.is_empty() && t != "Claude").then(|| t.to_string()))
 }
 
+/// Pure: a window title and a session title name the same session (equal, or one cut short of the other; the
+/// status feed cuts titles at 60 characters), as the frontend's `sameSession`.
+pub fn same_session(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.to_lowercase().replace('…', " ").split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches("...").trim().to_string();
+    let (x, y) = (norm(a), norm(b));
+    !x.is_empty() && !y.is_empty() && (x == y || x.starts_with(&y) || y.starts_with(&x))
+}
+
+/// Brings up the window showing a Claude session (Win+Alt+C): its own window (a popped-out Desktop session, a
+/// terminal titled with it) first, else its claude.ai page, else the Claude app. Returns how: "window" | "web" | "app".
+pub fn focus_claude_session(title: &str, url: Option<&str>) -> Result<&'static str, String> {
+    let mut app = None;
+    for w in enumerate_windows() {
+        match claude_window_session(w.hwnd) {
+            Some(Some(t)) if same_session(&t, title) => {
+                restore_and_focus(w.hwnd);
+                return Ok("window");
+            }
+            Some(_) if same_session(&w.title, title) => {
+                restore_and_focus(w.hwnd);
+                return Ok("window");
+            }
+            Some(None) if app.is_none() => app = Some(w.hwnd),
+            _ => {}
+        }
+    }
+    if let Some(url) = url.filter(|u| u.starts_with("https://claude.ai/")) {
+        shell_open(url, None)?;
+        return Ok("web");
+    }
+    if let Some(h) = app {
+        restore_and_focus(h);
+        return Ok("app");
+    }
+    Err("no window shows that session".into())
+}
+
+fn restore_and_focus(h: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, ShowWindow};
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+    }
+    focus(h);
+}
+
 pub fn claude_window_session(hwnd: HWND) -> Option<Option<String>> {
     let path = process_image_path(window_pid(hwnd))?;
     let file = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();

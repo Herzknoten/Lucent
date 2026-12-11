@@ -17,7 +17,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_SPACE,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW,
@@ -43,6 +43,7 @@ pub const HOTKEY_RESTORE_ID: i32 = 0x4C42; // "LB"
 pub const HOTKEY_SEARCH_ID: i32 = 0x4C53; // "LS"
 pub const HOTKEY_REPORT_ID: i32 = 0x4C52; // "LR"
 pub const HOTKEY_PRESENT_ID: i32 = 0x4C50; // "LP"
+pub const HOTKEY_SESSION_ID: i32 = 0x4C4A; // "LJ"
 /// Apply the wanted appbars (`appbar::sync`) on this thread.
 const WM_APP_APPBARS: u32 = WM_APP + 0x30;
 /// Register (wParam 1) or release (0) Alt+Space on this thread: a hotkey belongs to the thread of its window.
@@ -66,6 +67,8 @@ pub enum SentinelEvent {
     BugReportHotkey,
     /// Ctrl+Alt+Shift+P: presenting mode on / off.
     PresentingHotkey,
+    /// Win+Alt+C: go to the Claude session that has waited longest for Richard (again: the next one).
+    SessionHotkey,
     /// The foreground input language or IME mode changed (`keyboard_label`).
     KeyboardChanged,
     /// A taskbar window appeared, closed, minimized / restored or changed its title.
@@ -410,6 +413,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             dispatch(SentinelEvent::PresentingHotkey);
             LRESULT(0)
         }
+        WM_HOTKEY if wparam.0 as i32 == HOTKEY_SESSION_ID => {
+            dispatch(SentinelEvent::SessionHotkey);
+            LRESULT(0)
+        }
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_SEARCH_ID => {
             dispatch(SentinelEvent::SearchHotkey);
             LRESULT(0)
@@ -628,6 +635,11 @@ pub fn start(callback: Callback) {
             if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_PRESENT_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'P')) {
                 eprintln!("[lucent] could not register Ctrl+Alt+Shift+P: {err}");
             }
+            // Richard, 2026-12-10: « no matter how many dots … i might need a few tries to know which one truly needs me ».
+            if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_SESSION_ID, MOD_WIN | MOD_ALT | MOD_NOREPEAT, u32::from(b'C')) {
+                eprintln!("[lucent] could not register Win+Alt+C: {err}");
+                super::exit_log(&format!("Win+Alt+C (next Claude session) not registered: {err}"));
+            }
 
             // Out of context: Windows posts the event to this thread's queue, nothing is loaded
             // into other processes.
@@ -664,6 +676,8 @@ pub fn start(callback: Callback) {
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_RESTORE_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_SEARCH_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_REPORT_ID);
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_PRESENT_ID);
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_SESSION_ID);
             let _ = DestroyWindow(hwnd);
         })
         .expect("spawn sentinel thread");

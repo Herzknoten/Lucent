@@ -221,6 +221,7 @@ export const ipc = {
   refreshProvider: (id: ProviderId) => invoke<ProviderResult>("refresh_provider", { id }),
   setSecret: (name: string, value: string) => invoke<string[]>("set_secret", { name, value }),
   getSecretNames: () => invoke<string[]>("get_secret_names"),
+  focusClaudeSession: (title: string, url: string | null) => invoke<string>("focus_claude_session", { title, url }),
   googleCalendarStatus: () => invoke<{ hasClient: boolean; signedIn: boolean }>("google_calendar_status"),
   googleCalendarLogin: () => invoke<void>("google_calendar_login"),
   googleCalendarLogout: () => invoke<void>("google_calendar_logout"),
@@ -330,6 +331,7 @@ export interface AppEvents {
   /** Every foreground switch: a Claude window (app, browser tab, terminal running Claude Code) is in front, and the
    *  session it shows when it is a popped-out session window (else null: any session). */
   "claude:foreground": { claude: boolean; session: string | null };
+  "sessions:jump": null;
   /** HSHELL_FLASH: this window asks for attention. */
   "apps:flash": number;
   /** Presenting mode on / off (Ctrl+Alt+Shift+P, the bar menu). */
