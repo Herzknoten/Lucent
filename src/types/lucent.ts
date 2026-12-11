@@ -961,6 +961,8 @@ export interface ClaudeSession {
   local?: boolean;
   /** Its Remote Control id, and the session that started it (id or title) when it is a child. */
   bridge?: string | null;
+  /** The Claude app's id for it (« local_<uuid> »), opened with claude://code/<id>. */
+  desktop?: string | null;
   parent?: string | null;
   parentTitle?: string | null;
 }

@@ -167,6 +167,8 @@ pub fn entry(meta: &Value, now_ms: i64, alive: impl Fn(u32, Option<i64>) -> bool
         .and_then(Value::as_str)
         .filter(|b| b.starts_with("session_") && b.len() > 8 && b[8..].bytes().all(|c| c.is_ascii_alphanumeric()));
     let url = bridge.map(|b| format!("https://claude.ai/code/{b}"));
+    // The Claude app's own id for it (« local_<uuid> »), which its claude://code/<id> links open.
+    let desktop = ["hostSessionId", "sessionId", "bridgeSessionId"].iter().find_map(|k| meta.get(*k).and_then(Value::as_str).filter(|v| desktop_id(v)));
     // A parent id given directly by the session file (Claude Desktop side sessions, if it writes one) wins.
     let parent = ["parentSessionId", "parentBridgeSessionId", "parentId"]
         .iter()
@@ -183,9 +185,15 @@ pub fn entry(meta: &Value, now_ms: i64, alive: impl Fn(u32, Option<i64>) -> bool
         "url": url,
         "local": true,
         "bridge": bridge,
+        "desktop": desktop,
         "parent": parent,
         "parentTitle": first.parent_title,
     }))
+}
+
+/// A Claude app session id: « local_ » then a uuid (letters, digits and dashes only, so it is safe in a link).
+pub fn desktop_id(v: &str) -> bool {
+    v.strip_prefix("local_").is_some_and(|r| (8..=64).contains(&r.len()) && r.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
 }
 
 /// Every Claude config folder's `sessions`: `~/.claude` and the other accounts' `~/.claude-<name>` (each used through
@@ -340,6 +348,10 @@ mod tests {
 
     #[test]
     fn merge_keeps_both_hosts_and_orders_by_state() {
+        assert!(desktop_id("local_0b1c2d3e-aaaa-bbbb-cccc-0123456789ab"));
+        assert!(!desktop_id("local_"));
+        assert!(!desktop_id("local_abc/../x?y=1"));
+        assert!(!desktop_id("session_01L44FJDH"));
         let remote = json!({"sessions": [{"id": "r", "state": "done", "idleS": 5}]});
         let local = vec![json!({"id": "l", "state": "working", "idleS": 1}), json!({"id": "r", "state": "idle", "idleS": 9})];
         let ids: Vec<_> = merge(Some(&remote), local).iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();

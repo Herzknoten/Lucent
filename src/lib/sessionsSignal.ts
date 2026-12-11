@@ -125,7 +125,7 @@ async function jump() {
  *  a toast names the session to pick there. */
 export async function openSession(s: ClaudeSession) {
   try {
-    const how = await ipc.focusClaudeSession(s.title);
+    const how = await ipc.focusClaudeSession(s.title, s.desktop ?? null, s.state === "waiting");
     markRead(s.id);
     if (how === "app") void ipc.pushToast({ id: `sessions-open-${Date.now()}`, kind: "system", title: `Open « ${s.title} » in Claude`, subtitle: "It has no window of its own" }).catch(() => undefined);
   } catch (e) {

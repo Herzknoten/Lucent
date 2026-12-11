@@ -226,11 +226,12 @@ pub fn same_session(a: &str, b: &str) -> bool {
 
 /// Brings up the window showing a Claude session (Win+Alt+C, a session dot or row). Never a browser (Richard,
 /// 2026-12-10: « i dont ever want web they shodl all be accessible via winowed sessions »): the session's own window
-/// (popped out of the Claude app, or a terminal titled with it) first, else the Claude app's main window. Returns
-/// "window" when the session itself is in front, "app" when only the Claude app could be brought up.
-pub fn focus_claude_session(title: &str) -> Result<&'static str, String> {
+/// (popped out of the Claude app, or a terminal titled with it) first, then the app's claude://code link to it,
+/// else the Claude app's main window. Returns
+/// "window" when the session itself is in front, "link" when the app was asked to open it, "app" when only the Claude app could be brought up.
+pub fn focus_claude_session(title: &str, desktop: Option<&str>, needs_input: bool) -> Result<&'static str, String> {
     let browser = |exe: &str| matches!(exe.to_ascii_lowercase().trim_end_matches(".exe"), "chrome" | "msedge" | "vivaldi" | "firefox" | "brave" | "arc" | "opera");
-    let desktop = |exe: &str| exe.to_ascii_lowercase().trim_end_matches(".exe") == "claude";
+    let is_app = |exe: &str| exe.to_ascii_lowercase().trim_end_matches(".exe") == "claude";
     let mut app = None;
     for w in enumerate_windows() {
         let exe = w.exe.rsplit(['\\', '/']).next().unwrap_or(&w.exe).to_string();
@@ -246,8 +247,15 @@ pub fn focus_claude_session(title: &str) -> Result<&'static str, String> {
                 restore_and_focus(w.hwnd);
                 return Ok("window");
             }
-            Some(None) if app.is_none() && desktop(&exe) => app = Some(w.hwnd),
+            Some(None) if app.is_none() && is_app(&exe) => app = Some(w.hwnd),
             _ => {}
+        }
+    }
+    // The Claude app's own link to the session (its jump list uses these; peer-verified in app.asar 2026-12-10).
+    if let Some(id) = desktop.filter(|d| crate::providers::claude_local::desktop_id(d)) {
+        let link = if needs_input { format!("claude://code/needs-input?session={id}") } else { format!("claude://code/{id}") };
+        if shell_open(&link, None).is_ok() {
+            return Ok("link");
         }
     }
     if let Some(h) = app {
