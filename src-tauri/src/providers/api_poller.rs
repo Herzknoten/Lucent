@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::{accounts, ical_parser, prayer_times, stack};
+use super::{accounts, google_calendar, ical_parser, prayer_times, stack};
 use crate::AppState;
 use crate::storage::secrets;
 use crate::storage::settings::Settings;
@@ -1291,19 +1291,34 @@ pub fn save_local_events(db: &crate::storage::db::Db, events: &[Value]) -> R<()>
 }
 
 async fn fetch_calendar(ctx: &Ctx) -> R<Outcome> {
-    let local = local_events(&ctx.app.state::<AppState>().db);
-    let Some(urls) = ctx.secret("ics_urls") else {
+    let db = &ctx.app.state::<AppState>().db;
+    let local = local_events(db);
+    let urls = ctx.secret("ics_urls");
+    // Google (signed in) and ICS feeds merge; a Google failure alone keeps the other sources and says why.
+    let google = google_calendar::events(db).await;
+    if urls.is_none() && matches!(google, Ok(None)) {
         if !local.is_empty() {
             return Ok(Outcome::Data(json!({ "events": local })));
         }
-        return Ok(Outcome::Unconfigured("Add a private ICS / iCal feed URL in Settings › Calendar".into()));
-    };
-    let events = ical_parser::fetch_all(&CLIENT, &urls).await?;
-    let mut events = serde_json::to_value(events).map_err(|e| e.to_string())?;
-    if let Some(list) = events.as_array_mut() {
-        list.extend(local);
+        return Ok(Outcome::Unconfigured("Sign in to Google or add an ICS / iCal feed URL in Settings › Calendar".into()));
     }
-    Ok(Outcome::Data(json!({ "events": events })))
+    let mut events: Vec<Value> = match &urls {
+        Some(urls) => match serde_json::to_value(ical_parser::fetch_all(&CLIENT, urls).await?).map_err(|e| e.to_string())? {
+            Value::Array(list) => list,
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    let google_error = match google {
+        Ok(list) => {
+            events.extend(list.unwrap_or_default());
+            None
+        }
+        Err(e) if urls.is_none() && local.is_empty() => return Err(e),
+        Err(e) => Some(e),
+    };
+    events.extend(local);
+    Ok(Outcome::Data(json!({ "events": events, "googleError": google_error })))
 }
 
 async fn fetch_prayer(ctx: &Ctx) -> R<Outcome> {
@@ -1523,6 +1538,10 @@ pub fn start(app: AppHandle) {
             } else {
                 if minute % 30 == 0 {
                     refresh(&app, "weather").await;
+                }
+                // A signed-in Google calendar stays within 5 minutes of changes (the clock flyout also refreshes on open).
+                if minute % 5 == 0 && secrets::get(&app.state::<AppState>().db, google_calendar::REFRESH_TOKEN).is_some() {
+                    refresh(&app, "calendar").await;
                 }
                 // Alerts should not wait for the slow roster: ntfy is one cheap request a minute.
                 if secrets::get(&app.state::<AppState>().db, "ntfy_topic").is_some() {

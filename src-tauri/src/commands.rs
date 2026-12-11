@@ -118,7 +118,8 @@ pub fn set_hit_regions(window: WebviewWindow, rects: Vec<HitRect>, capture_all: 
 /// « Windows 11 dark »: the taskbar's acrylic under the bar (`rect` in CSS px of a page `css_width` wide), or none.
 #[tauri::command]
 pub fn set_bar_backdrop(app: AppHandle, window: WebviewWindow, rect: Option<[f64; 4]>, css_width: f64, radius: f64) {
-    crate::win32::backdrop::set(&app, &window, rect, css_width, radius);
+    let on = app.state::<AppState>().settings.read().acrylic_backdrop;
+    crate::win32::backdrop::set(&app, &window, rect.filter(|_| on), css_width, radius);
 }
 
 /// "off" | "on" | "taken": whether Alt+Space is Lucent's (`searchHotkey`), or another program holds it.
@@ -532,6 +533,8 @@ pub fn open_target(target: String) -> Result<(), String> {
                 apps_enum::shell_open("ms-availablenetworks:", None)
             }
         }
+        // The clock flyout's « Notifications » (Win+N): Windows' notification center, as the native clock opens it.
+        "notification-center" => apps_enum::shell_open("ms-actioncenter:", None),
         _ => Err(format!("target '{target}' is not allowed")),
     }
 }
@@ -1101,6 +1104,39 @@ pub async fn toggle_web_panel(app: AppHandle, window: tauri::WebviewWindow, url:
     crate::web_panel::toggle(&app, &window, &url, rect, width, height)
 }
 
+// Google Calendar (clock flyout schedule): sign-in, the calendar list and per-calendar show/hide. Changes refresh
+// the calendar feed so the bar's timeline follows at once.
+#[tauri::command]
+pub fn google_calendar_status(state: State<'_, AppState>) -> crate::providers::google_calendar::GoogleStatus {
+    crate::providers::google_calendar::status(&state.db)
+}
+
+#[tauri::command]
+pub async fn google_calendar_login(app: AppHandle) -> Result<(), String> {
+    crate::providers::google_calendar::login(&app.state::<AppState>().db).await?;
+    api_poller::refresh(&app, "calendar").await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn google_calendar_logout(app: AppHandle) -> Result<(), String> {
+    crate::providers::google_calendar::logout(&app.state::<AppState>().db)?;
+    api_poller::refresh(&app, "calendar").await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn google_calendars(app: AppHandle) -> Result<Vec<crate::providers::google_calendar::GoogleCalendar>, String> {
+    crate::providers::google_calendar::calendars(&app.state::<AppState>().db).await
+}
+
+#[tauri::command]
+pub async fn set_google_calendar_shown(app: AppHandle, id: String, shown: bool) -> Result<(), String> {
+    crate::providers::google_calendar::set_shown(&app.state::<AppState>().db, &id, shown)?;
+    api_poller::refresh(&app, "calendar").await;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn get_secret_names(state: State<'_, AppState>) -> Vec<String> {
     secrets::names(&state.db)
@@ -1637,9 +1673,10 @@ pub async fn app_window_command(hwnd: i64, action: String) -> Result<(), String>
 
 /// Live DWM thumbnails in the dock for the open preview card (`items`: window + CSS rect); [] removes them.
 #[tauri::command]
-pub fn set_live_thumbnails(window: WebviewWindow, items: Vec<(i64, [f64; 4])>, css_width: f64) -> Result<(), String> {
+pub fn set_live_thumbnails(app: AppHandle, window: WebviewWindow, items: Vec<(i64, [f64; 4])>, css_width: f64) -> Result<(), String> {
     let dest = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-    crate::win32::window_previews::set_live(dest, css_width, items)
+    let on = app.state::<AppState>().settings.read().live_thumbnails;
+    crate::win32::window_previews::set_live(dest, css_width, if on { items } else { Vec::new() })
 }
 
 #[tauri::command]

@@ -187,8 +187,25 @@ pub fn close(hwnd: i64) -> Result<(), String> {
 // Live previews: DWM thumbnails composited into the dock window over the PNG placeholders
 // ---------------------------------------------------------------------------------------------
 
-/// (source window, HTHUMBNAIL) currently registered on the dock window.
-static LIVE: once_cell::sync::Lazy<parking_lot::Mutex<Vec<(i64, isize)>>> = once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(Vec::new()));
+/// Live thumbnails: (dock window, source window, HTHUMBNAIL, last properties sent). Keyed by BOTH windows (2026-12-10
+/// audit, dwm.exe crashing in udwm.dll): with one list keyed by source alone, a second dock reused the first dock's
+/// thumbnail and moved it with its own coordinates, and each dock's call unregistered the other's.
+struct Live {
+    dest: isize,
+    source: i64,
+    thumb: isize,
+    sent: Option<(RECT, RECT)>,
+}
+static LIVE: once_cell::sync::Lazy<parking_lot::Mutex<Vec<Live>>> = once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(Vec::new()));
+
+/// Unregisters every live thumbnail (dock closing, Lucent exiting).
+pub fn clear_live() {
+    for l in LIVE.lock().drain(..) {
+        unsafe {
+            let _ = windows::Win32::Graphics::Dwm::DwmUnregisterThumbnail(l.thumb);
+        }
+    }
+}
 
 /// Largest rect with the source's aspect ratio centred in `boxed` (never upscaled past 1:1).
 pub fn fit_in(boxed: RECT, src_w: i32, src_h: i32) -> RECT {
@@ -207,14 +224,17 @@ pub fn set_live(dest: isize, css_width: f64, items: Vec<(i64, [f64; 4])>) -> Res
         DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
         DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
     };
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
     let mut live = LIVE.lock();
     let listed_now: Vec<i64> = if items.is_empty() { Vec::new() } else { apps_enum::list_apps().iter().flat_map(|a| a.windows.iter().map(|w| w.hwnd)).collect() };
     let wanted: Vec<(i64, [f64; 4])> = items.into_iter().filter(|(h, _)| listed_now.contains(h) && !unsafe { IsIconic(hwnd_of(*h)).as_bool() }).collect();
-    live.retain(|(h, thumb)| {
-        let keep = wanted.iter().any(|(w, _)| w == h);
+    // This dock's thumbnails that are no longer wanted, and any (either dock's) whose source or dock window is gone.
+    live.retain(|l| {
+        let alive = unsafe { IsWindow(Some(hwnd_of(l.source))).as_bool() && IsWindow(Some(HWND(l.dest as *mut core::ffi::c_void))).as_bool() };
+        let keep = alive && (l.dest != dest || wanted.iter().any(|(w, _)| *w == l.source));
         if !keep {
             unsafe {
-                let _ = DwmUnregisterThumbnail(*thumb);
+                let _ = DwmUnregisterThumbnail(l.thumb);
             }
         }
         keep
@@ -226,16 +246,6 @@ pub fn set_live(dest: isize, css_width: f64, items: Vec<(i64, [f64; 4])>) -> Res
     let dest_hwnd = HWND(dest as *mut core::ffi::c_void);
     for (hwnd, r) in wanted {
         let source = hwnd_of(hwnd);
-        let thumb = match live.iter().find(|(h, _)| *h == hwnd) {
-            Some((_, t)) => *t,
-            None => match unsafe { DwmRegisterThumbnail(dest_hwnd, source) } {
-                Ok(t) => {
-                    live.push((hwnd, t));
-                    t
-                }
-                Err(_) => continue,
-            },
-        };
         // Crop Windows 10/11's invisible resize borders, as the PNG capture does.
         let mut outer = RECT::default();
         let mut frame = RECT::default();
@@ -248,22 +258,40 @@ pub fn set_live(dest: isize, css_width: f64, items: Vec<(i64, [f64; 4])>) -> Res
             }
         }
         let src = RECT { left: frame.left - outer.left, top: frame.top - outer.top, right: frame.right - outer.left, bottom: frame.bottom - outer.top };
+        if src.right <= src.left || src.bottom <= src.top {
+            continue;
+        }
         let boxed = RECT {
             left: (r[0] * scale).round() as i32,
             top: (r[1] * scale).round() as i32,
             right: ((r[0] + r[2]) * scale).round() as i32,
             bottom: ((r[1] + r[3]) * scale).round() as i32,
         };
+        let dst = fit_in(boxed, src.right - src.left, src.bottom - src.top);
+        let index = match live.iter().position(|l| l.dest == dest && l.source == hwnd) {
+            Some(i) => i,
+            None => match unsafe { DwmRegisterThumbnail(dest_hwnd, source) } {
+                Ok(t) => {
+                    live.push(Live { dest, source: hwnd, thumb: t, sent: None });
+                    live.len() - 1
+                }
+                Err(_) => continue,
+            },
+        };
+        // Only what changed reaches DWM (the page re-sends the same rects while the card settles).
+        if live[index].sent == Some((dst, src)) {
+            continue;
+        }
         let props = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
-            rcDestination: fit_in(boxed, src.right - src.left, src.bottom - src.top),
+            rcDestination: dst,
             rcSource: src,
             opacity: 255,
             fVisible: true.into(),
             fSourceClientAreaOnly: false.into(),
         };
-        unsafe {
-            let _ = DwmUpdateThumbnailProperties(thumb, &props);
+        if unsafe { DwmUpdateThumbnailProperties(live[index].thumb, &props) }.is_ok() {
+            live[index].sent = Some((dst, src));
         }
     }
     Ok(())

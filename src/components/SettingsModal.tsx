@@ -4,6 +4,7 @@
 // automations and advanced. With « Ambiance Musique » on, the window takes the playing cover's
 // colours like the dock does.
 
+import { GoogleCalendarToggles } from "../widgets/ClockSchedule";
 import {
   AlertTriangle,
   ArrowDown,
@@ -589,6 +590,14 @@ function GeneralTab({ s }: { s: Settings }) {
         <div className="pb-2.5">
           <MotionPresets s={s} withNone />
         </div>
+        <Row label="Live window previews" hint="Hover previews show the window live (a DWM thumbnail). Off: a still picture.">
+          <Toggle label="Live window previews" checked={s.liveThumbnails !== false} onChange={(v) => update((x) => ({ ...x, liveThumbnails: v }))} />
+        </Row>
+        {s.theme === "windows-dark" && (
+          <Row label="Acrylic behind the bar" hint="Windows 11 dark: the real blurred backdrop. Off: a flat dark surface.">
+            <Toggle label="Acrylic behind the bar" checked={s.acrylicBackdrop !== false} onChange={(v) => update((x) => ({ ...x, acrylicBackdrop: v }))} />
+          </Row>
+        )}
         {s.macosWindowAnimation && s.windowAnimationStyle !== "none" && (
           <Row label={t("settings.animSpeed")} hint={t("settings.animSpeedHint")}>
             <div className="flex items-center gap-2">
@@ -1441,6 +1450,89 @@ function AccountsTab({ s }: { s: Settings }) {
   );
 }
 
+/** Google Calendar: Richard's own « Desktop app » OAuth client, the browser sign-in, then which calendars show. */
+function GoogleCalendarSection() {
+  const [status, setStatus] = useState<{ hasClient: boolean; signedIn: boolean } | null>(null);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const load = () => void ipc.googleCalendarStatus().then(setStatus).catch((e) => setError(errorMessage(e)));
+  useEffect(load, []);
+  const run = async (f: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await f();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+      load();
+    }
+  };
+  const saveClient = () =>
+    run(async () => {
+      await ipc.setSecret("google_client_id", clientId);
+      await ipc.setSecret("google_client_secret", clientSecret);
+      setClientId("");
+      setClientSecret("");
+      setEditing(false);
+    });
+  const field = "lb-focus w-full rounded-lg border-none px-3 py-2 text-[12px] outline-none";
+  return (
+    <Section
+      title="Google Calendar"
+      description="Your schedule in the clock's flyout and on the bar's timeline, read-only. Sign-in happens in your browser; Lucent keeps only an encrypted sign-in token."
+    >
+      {status && (!status.hasClient || editing) ? (
+        <div className="flex flex-col gap-2">
+          <ol className="m-0 list-decimal ps-5 text-[12px] lb-muted">
+            <li>In Google Cloud Console, create a project and enable the « Google Calendar API ».</li>
+            <li>Set up the OAuth consent screen (External) and add your Google address as a test user.</li>
+            <li>Create an OAuth client ID of type « Desktop app », then paste its ID and secret here.</li>
+          </ol>
+          <input className={field} style={{ background: "var(--lb-card)" }} placeholder="Client ID (….apps.googleusercontent.com)" value={clientId} onChange={(e) => setClientId(e.target.value)} />
+          <input className={field} style={{ background: "var(--lb-card)" }} placeholder="Client secret" type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} />
+          <div className="flex gap-2">
+            <button className="lgs-primary lb-focus rounded-lg border-none px-3 py-1.5 text-[12px] font-semibold" disabled={busy || !clientId.trim() || !clientSecret.trim()} onClick={() => void saveClient()}>
+              Save client
+            </button>
+            {editing && (
+              <button className="lgs-btn lb-focus rounded-lg border-none px-3 py-1.5 text-[12px]" onClick={() => setEditing(false)}>
+                Cancel
+              </button>
+            )}
+          </div>
+        </div>
+      ) : status && !status.signedIn ? (
+        <div className="flex items-center gap-2">
+          <button className="lgs-primary lb-focus rounded-lg border-none px-3 py-1.5 text-[12px] font-semibold" disabled={busy} onClick={() => void run(ipc.googleCalendarLogin)}>
+            {busy ? "Waiting for the browser…" : "Sign in with Google"}
+          </button>
+          <button className="lgs-btn lb-focus rounded-lg border-none px-3 py-1.5 text-[12px]" disabled={busy} onClick={() => setEditing(true)}>
+            Change client
+          </button>
+        </div>
+      ) : status?.signedIn ? (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center gap-2 text-[12px]">
+            <span style={{ color: "var(--lb-green)" }}>● Connected</span>
+            <span className="ms-auto" />
+            <button className="lgs-btn lb-focus rounded-lg border-none px-3 py-1.5 text-[12px]" disabled={busy} onClick={() => void run(ipc.googleCalendarLogout)}>
+              Sign out
+            </button>
+          </div>
+          <div className="text-[12px] font-semibold">Calendars to show</div>
+          <GoogleCalendarToggles />
+        </div>
+      ) : null}
+      {error && <div className="text-[11px]" style={{ color: "var(--lb-red)" }}>{error}</div>}
+    </Section>
+  );
+}
+
 function CalendarTab() {
   const { t } = useI18n();
   const [names, setNames] = useState<string[]>([]);
@@ -1464,6 +1556,7 @@ function CalendarTab() {
   const count = (result?.data as { events?: unknown[] } | null)?.events?.length ?? 0;
   return (
     <Bento>
+    <GoogleCalendarSection />
     <Section
       title={t("settings.ics")}
       description={t("settings.icsDesc")}

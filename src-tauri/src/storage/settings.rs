@@ -229,6 +229,11 @@ pub struct Settings {
     pub glass_all_monitors: bool,
     /// macOS genie on dock minimize / restore; off = Windows' own window animation.
     pub macos_window_animation: bool,
+    /// Live DWM thumbnails in the hover previews (off: the still PNG only). A kill switch for bisecting dwm.exe
+    /// crashes in udwm.dll on Richard's laptop (2026-12-10); on by default.
+    pub live_thumbnails: bool,
+    /// The « Windows 11 dark » theme's DWM acrylic behind the bar (off: the theme's flat surface). Same bisect switch.
+    pub acrylic_backdrop: bool,
     /// Motion used while `macos_window_animation` is on: "genie" | "pop" | "glide" | "windows" | "none" (old "warp" = genie).
     pub window_animation_style: String,
     /// Genie length preset: "fast" (190 ms) | "normal" (260 ms) | "smooth" (340 ms).
@@ -349,6 +354,8 @@ impl Default for Settings {
             dock_all_monitors: true,
             glass_all_monitors: false,
             macos_window_animation: true,
+            live_thumbnails: true,
+            acrylic_backdrop: true,
             window_animation_style: "genie".into(),
             window_animation_speed: "normal".into(),
             glass_tint: "clear".into(),

@@ -132,6 +132,9 @@ export interface Settings {
   autoHideDock: boolean;
   /** macOS genie when a dock window minimizes / restores; off = Windows' own animation. */
   macosWindowAnimation: boolean;
+  /** Live DWM thumbnails in hover previews, and the Windows 11 dark acrylic: bisect switches (2026-12-10). */
+  liveThumbnails: boolean;
+  acrylicBackdrop: boolean;
   windowAnimationStyle: WindowAnimationStyle;
   windowAnimationSpeed: WindowAnimationSpeed;
   /** Dock glass tint (shader ambient palette); cover-art colours take over while Ambiance Musique plays. */
@@ -465,10 +468,26 @@ export interface CalendarEvent {
   calendar: string | null;
   /** Part of a repeating series (RRULE). */
   recurring?: boolean;
+  /** Google Calendar events: video link, the calendar's id and color, « show as free ». */
+  join?: string | null;
+  calendarId?: string;
+  color?: string | null;
+  free?: boolean;
+  source?: "google";
+}
+
+export interface GoogleCalendarInfo {
+  id: string;
+  name: string;
+  color: string | null;
+  primary: boolean;
+  shown: boolean;
 }
 
 export interface CalendarData {
   events: CalendarEvent[];
+  /** Google failed while other sources still answered. */
+  googleError?: string | null;
 }
 
 // ---------------------------------------------------------------- native data
@@ -940,6 +959,10 @@ export interface ClaudeSession {
   url: string | null;
   /** On this PC (read by Lucent itself), not from the status URL. */
   local?: boolean;
+  /** Its Remote Control id, and the session that started it (id or title) when it is a child. */
+  bridge?: string | null;
+  parent?: string | null;
+  parentTitle?: string | null;
 }
 
 export interface ClaudeSessionsData {

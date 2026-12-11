@@ -24,6 +24,7 @@ import { useI18n, type TranslationKey } from "../i18n";
 import { clamp, formatClock, formatDateTime, formatFullDate, formatMediumDate, formatNumericDate, formatTime, formatTimeSeconds } from "../lib/format";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, useNow, useSettings } from "../lib/hooks";
+import { ClockSchedule } from "./ClockSchedule";
 import type { Todo, WidgetProps } from "../types/lucent";
 
 // ---------------------------------------------------------------- Pomodoro
@@ -475,7 +476,7 @@ export function ClockWidget({ span, instance, preview }: WidgetProps) {
           </span>
         </button>
       </WidgetCard>
-      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={316}>
+      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={348}>
         <ClockFlyout timer={timer} setTimer={setTimer} />
       </Popover>
     </>
@@ -540,6 +541,8 @@ function ClockFlyout({ timer, setTimer }: { timer: QuickTimer; setTimer: (timer:
           <circle cx={42} cy={42} r={2.4} fill="var(--lb-red)" />
         </svg>
       </div>
+
+      <ClockSchedule />
 
       <div className="flex gap-1.5">
         {zones.map((z) => {

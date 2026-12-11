@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  GoogleCalendarInfo,
   UsbDrive,
   AccountStatus,
   AppEntry,
@@ -220,6 +221,11 @@ export const ipc = {
   refreshProvider: (id: ProviderId) => invoke<ProviderResult>("refresh_provider", { id }),
   setSecret: (name: string, value: string) => invoke<string[]>("set_secret", { name, value }),
   getSecretNames: () => invoke<string[]>("get_secret_names"),
+  googleCalendarStatus: () => invoke<{ hasClient: boolean; signedIn: boolean }>("google_calendar_status"),
+  googleCalendarLogin: () => invoke<void>("google_calendar_login"),
+  googleCalendarLogout: () => invoke<void>("google_calendar_logout"),
+  googleCalendars: () => invoke<GoogleCalendarInfo[]>("google_calendars"),
+  setGoogleCalendarShown: (id: string, shown: boolean) => invoke<void>("set_google_calendar_shown", { id, shown }),
   accountStatus: (provider: AccountStatus["provider"]) => invoke<AccountStatus>("account_status", { provider }),
   accountLogin: (provider: AccountStatus["provider"]) => invoke<void>("account_login", { provider }),
 

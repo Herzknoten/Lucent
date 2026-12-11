@@ -38,6 +38,14 @@ function showing(title: string): boolean {
 }
 const listeners = new Set<() => void>();
 const lastState = new Map<string, ClaudeSession["state"]>();
+/** Sessions whose turn ended with a reply he has not looked at yet (Richard, 2026-12-10: the dots were only green and
+ *  grey; « needs you » must stand out, and never green while still working). Cleared by the same rules as the glow:
+ *  that session's window comes to the front, it starts working again, or its row in the list is opened. */
+let unread: ReadonlyMap<string, string> = new Map();
+function setUnread(next: Map<string, string>) {
+  unread = next;
+  emit();
+}
 
 function emit() {
   listeners.forEach((l) => l());
@@ -49,11 +57,18 @@ export function noteSessions(sessions: ClaudeSession[], nowMs = Date.now()) {
   knownTitles = sessions.map((s) => s.title);
   let newest: ClaudeSession | null = null;
   const resumed = finished && sessions.some((s) => s.id === finished?.id && (s.state === "working" || s.state === "waiting"));
+  const nextUnread = new Map(unread);
   for (const s of sessions) {
     const before = lastState.get(s.id);
-    if (!first && s.state === "done" && (before === "working" || before === "waiting")) newest = s;
+    if (!first && s.state === "done" && (before === "working" || before === "waiting")) {
+      newest = s;
+      nextUnread.set(s.id, s.title);
+    }
+    if (s.state === "working" || s.state === "waiting" || s.state === "idle") nextUnread.delete(s.id);
     lastState.set(s.id, s.state);
   }
+  for (const id of nextUnread.keys()) if (!sessions.some((s) => s.id === id)) nextUnread.delete(id);
+  if (nextUnread.size !== unread.size || [...nextUnread.keys()].some((k) => !unread.has(k))) setUnread(nextUnread);
   if (newest) {
     finished = { id: newest.id, title: newest.title, at: nowMs };
     emit();
@@ -63,11 +78,45 @@ export function noteSessions(sessions: ClaudeSession[], nowMs = Date.now()) {
       seenTimer = setTimeout(() => {
         seenTimer = null;
         if (finished?.title === title && showing(title)) clearFinished();
+        markSeenInFront();
       }, SEEN_IN_FRONT_MS);
     }
   } else if (resumed) {
     clearFinished();
   }
+}
+
+/** Drops the unread replies of sessions whose window is in front. */
+function markSeenInFront() {
+  const left = new Map([...unread].filter(([, title]) => !showing(title)));
+  if (left.size !== unread.size) setUnread(left);
+}
+
+/** He opened that session (its row in the list). */
+export function markRead(id: string) {
+  if (!unread.has(id)) return;
+  const left = new Map(unread);
+  left.delete(id);
+  setUnread(left);
+}
+
+/** The ids whose reply waits to be read. */
+export function useUnread(): ReadonlyMap<string, string> {
+  startListening();
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => unread,
+  );
+}
+
+/** The dot's look: amber « needs you » for a permission prompt or a question (ringed) and for an unread reply (solid);
+ *  grey pulse while working; solid grey once read; hollow when idle. Green is the edge glow's, not a dot's. */
+export function dotState(s: ClaudeSession, unreadIds: ReadonlyMap<string, string>): "waiting" | "reply" | "working" | "seen" | "idle" {
+  if (s.state === "done") return unreadIds.has(s.id) ? "reply" : "seen";
+  return s.state;
 }
 
 /** The popover was opened: he has seen it. */
@@ -78,14 +127,19 @@ export function clearFinished() {
   }
 }
 
-export function useSessionFinished(): { title: string; at: number } | null {
+function startListening() {
   if (!listening && typeof window !== "undefined") {
     listening = true;
     subscribe("claude:foreground", (f) => {
       front = f;
       if (finished && showing(finished.title)) clearFinished();
+      markSeenInFront();
     });
   }
+}
+
+export function useSessionFinished(): { title: string; at: number } | null {
+  startListening();
   return useSyncExternalStore(
     (l) => {
       listeners.add(l);

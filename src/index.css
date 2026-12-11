@@ -2241,7 +2241,8 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-edge[data-edge="bottom"] { bottom: 0; }
 /* Day timeline (BarEdge): a 3 px rounded track at rest, 6 px with hour labels and a card while hovered. The hover band
    is 8 px, mostly the bar's own padding, so the tiles keep their clicks. */
-.lb-timeline { position: absolute; inset-inline: 10px; height: 8px; }
+/* A thin hit area (5 px) that stays clear of the icon row: crossing it on the way to an app does nothing. */
+.lb-timeline { position: absolute; inset-inline: 10px; height: 5px; }
 .lb-edge[data-edge="top"] .lb-timeline { top: 0; }
 .lb-edge[data-edge="bottom"] .lb-timeline { bottom: 0; }
 .lb-timeline-track {
@@ -2251,7 +2252,7 @@ html[data-eco="true"] .lb-stack-pulse {
 }
 .lb-edge[data-edge="top"] .lb-timeline-track { top: 2px; }
 .lb-edge[data-edge="bottom"] .lb-timeline-track { bottom: 2px; }
-.lb-timeline[data-hover] .lb-timeline-track { height: 6px; }
+.lb-timeline[data-pinned] .lb-timeline-track { height: 6px; }
 .lb-timeline-past { position: absolute; inset-block: 0; left: 0; border-radius: 999px 0 0 999px; background: color-mix(in srgb, var(--lb-text) 6%, transparent); }
 /* Free stretches: a brighter neutral, so green on the edge only ever means « a Claude session finished » (2026-12-09). */
 .lb-timeline-gap { position: absolute; inset-block: 0; border-radius: 999px; background: color-mix(in srgb, var(--lb-text) 24%, transparent); }
@@ -2272,7 +2273,7 @@ html[data-eco="true"] .lb-stack-pulse {
   color: var(--lb-text); opacity: 0; transition: opacity 160ms ease;
   text-shadow: 0 1px 2px rgb(0 0 0 / 0.7), 0 0 1px rgb(0 0 0 / 0.6);
 }
-.lb-timeline[data-hover] .lb-timeline-tick > span { opacity: 0.85; }
+.lb-timeline[data-pinned] .lb-timeline-tick > span { opacity: 0.85; }
 .lb-edge[data-edge="top"] .lb-timeline-tick > span { bottom: calc(100% + 5px); }
 .lb-edge[data-edge="bottom"] .lb-timeline-tick > span { top: calc(100% + 5px); }
 .lb-timeline-now {
@@ -2283,8 +2284,9 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-timeline-card {
   position: absolute; z-index: 5; transform: translateX(-50%); min-width: 150px; max-width: 260px; padding: 6px 10px;
   border-radius: 8px; background: var(--lb-menu); color: var(--lb-text); box-shadow: var(--lb-shadow, 0 8px 28px rgb(0 0 0 / 0.35));
-  border: 1px solid color-mix(in srgb, var(--lb-text) 10%, transparent); pointer-events: none; white-space: nowrap;
+  border: 1px solid color-mix(in srgb, var(--lb-text) 10%, transparent); pointer-events: auto; white-space: nowrap;
 }
+.lb-timeline-card[data-clickable] { cursor: pointer; }
 .lb-timeline-card[data-edge="top"] { bottom: calc(100% + 22px); }
 .lb-timeline-card[data-edge="bottom"] { top: calc(100% + 22px); }
 .lb-timeline-card-title { font-size: 12px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
@@ -2326,8 +2328,22 @@ html[data-eco="true"] .lb-stack-pulse {
 /* Perf: 3 frames a cycle, not 60: an endless smooth animation repaints the always-on-top window every frame. */
 .lb-session-dot[data-state="working"] { animation: lb-session-pulse 1.8s steps(3, jump-none) infinite alternate; }
 .lb-session-dot[data-state="done"] { background: var(--lb-green); }
+/* « Needs you »: amber. Ringed for a permission prompt or a question, solid for a reply not read yet; solid grey once
+   read (2026-12-10: never green while working, the dots read « needs you » at a glance). */
+.lb-session-dot[data-state="reply"] { background: var(--lb-amber); }
+.lb-session-dot[data-state="seen"] { background: color-mix(in srgb, var(--lb-text) 45%, transparent); }
 .lb-session-dot[data-state="idle"], .lb-session-dot[data-state="none"] { background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--lb-text) 35%, transparent); }
 .lb-session-dot[data-state="off"] { background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--lb-text) 18%, transparent); }
+/* Nested sessions: children are small satellites on the parent's lower right; an amber ring on the parent when a
+   child waits on you. Same state palette, nothing new. */
+.lb-session-group { position: relative; display: inline-flex; }
+.lb-session-group[data-kids] { margin-inline-end: 4px; }
+.lb-session-sats { position: absolute; inset-inline-start: 6px; top: 6px; display: inline-flex; gap: 1px; }
+.lb-session-sat { width: 5px; height: 5px; }
+.lb-session-sats .lb-session-sat { box-shadow: 0 0 0 1.5px var(--lb-surface-solid, rgb(32 32 32)); }
+.lb-session-sats .lb-session-sat[data-state="waiting"] { box-shadow: 0 0 0 1.5px var(--lb-surface-solid, rgb(32 32 32)); }
+.lb-session-dot[data-child-waiting] { box-shadow: 0 0 0 1.5px var(--lb-amber); }
+.lb-session-children { margin-inline-start: 11px; padding-inline-start: 6px; border-inline-start: 1px solid color-mix(in srgb, var(--lb-text) 16%, transparent); }
 @keyframes lb-session-pulse { from { opacity: 0.35; } to { opacity: 0.95; } }
 @media (prefers-reduced-motion: reduce) { .lb-session-dot[data-state="working"] { animation: none; } }
 

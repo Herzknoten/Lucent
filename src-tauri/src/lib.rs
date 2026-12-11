@@ -294,6 +294,11 @@ pub fn run() {
             commands::refresh_provider,
             commands::set_secret,
             commands::get_secret_names,
+            commands::google_calendar_status,
+            commands::google_calendar_login,
+            commands::google_calendar_logout,
+            commands::google_calendars,
+            commands::set_google_calendar_shown,
             commands::todoist_close,
             commands::todoist_views,
             commands::todoist_view,
@@ -545,6 +550,7 @@ pub fn run() {
                 // Global hooks go before the process: each is removed on the thread that set it.
                 win32::genie::set_title_bar_hook(false);
                 win32::win_key::set_enabled(_app, None);
+                win32::window_previews::clear_live();
                 sentinel::stop();
             }
             taskbar::restore_for_exit();

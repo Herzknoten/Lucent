@@ -8,7 +8,7 @@
 // The glow sits on the bar's screen-side edge, the timeline on the inner one. Both switch off from the bar's menu
 // (« Bar extras ») or Settings › Bar features, and blank their text while presenting.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNow, useProvider, useSettings } from "../lib/hooks";
 import { ipc } from "../lib/ipc";
 import { readTimers } from "../lib/nowSlot";
@@ -120,7 +120,7 @@ function span(ms: number): string {
   return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
 }
 
-/** What the hover card says about the moment `at`: the event under it, else the free stretch around it. */
+/** What the timeline card says about the moment `at`: the event under it, else the free stretch around it. */
 export function describe(at: number, today: Slot[], nowMs: number, dayEnd: number): { title: string; detail: string; event?: CalendarEvent } {
   const hit = today.filter((x) => x.start <= at && at < x.end).sort((a, b) => b.start - a.start)[0];
   if (hit) {
@@ -142,7 +142,26 @@ export function describe(at: number, today: Slot[], nowMs: number, dayEnd: numbe
 
 function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [number, number][]; from: number; to: number; nowMs: number; presenting: boolean }) {
   const { edge, today, gaps, from, to, nowMs, presenting } = props;
-  const [hover, setHover] = useState<{ x: number; width: number; left: number } | null>(null);
+  // Click to open, never hover (Richard, 2026-12-10: the mouse crosses the timeline on the way to every app, so a
+  // hover card fired on each pass). A pass-through changes nothing; a click pins the card at that time, a second
+  // click, Esc or a click elsewhere closes it, and a click on the card opens the event.
+  const [pin, setPin] = useState<{ x: number; width: number; left: number } | null>(null);
+  useEffect(() => {
+    if (!pin) return;
+    const close = () => setPin(null);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && close();
+    const down = (e: PointerEvent) => !(e.target as Element | null)?.closest?.(".lb-timeline, .lb-timeline-card") && close();
+    const timer = window.setTimeout(close, 8000);
+    window.addEventListener("keydown", key);
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("blur", close);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("blur", close);
+    };
+  }, [pin]);
   const pct = (ms: number) => Math.min(100, Math.max(0, ((ms - from) / (to - from)) * 100));
   // Hour notches every three hours (noon a little stronger).
   const ticks: number[] = [];
@@ -152,15 +171,17 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
   const next = today.find((x) => x.start > nowMs);
   const soon = next && next.start - nowMs <= HOUR ? next : null;
 
-  const at = hover ? from + ((hover.x - hover.left) / hover.width) * (to - from) : 0;
-  const info = hover && !presenting ? describe(at, today, nowMs, to) : null;
-  const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const at = pin ? from + ((pin.x - pin.left) / pin.width) * (to - from) : 0;
+  const info = pin && !presenting ? describe(at, today, nowMs, to) : null;
+  const toggle = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (presenting) return;
     const r = e.currentTarget.getBoundingClientRect();
-    setHover({ x: e.clientX, width: r.width, left: r.left });
+    setPin((p) => (p ? null : { x: e.clientX, width: r.width, left: r.left }));
   };
   const open = () => {
     if (!info?.event || presenting) return;
     void ipc.openTarget(info.event.url ?? "calendar-app").catch(() => undefined);
+    setPin(null);
   };
 
   return (
@@ -168,11 +189,8 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
       <div
         className="lb-timeline pointer-events-auto"
         data-testid="bar-timeline"
-        data-hover={hover ? "" : undefined}
-        onPointerMove={onMove}
-        onPointerLeave={() => setHover(null)}
-        onClick={open}
-        style={{ cursor: info?.event ? "pointer" : undefined }}
+        data-pinned={pin ? "" : undefined}
+        onClick={toggle}
       >
         <div className="lb-timeline-track">
           <div className="lb-timeline-past" style={{ width: `${pct(nowMs)}%` }} />
@@ -200,11 +218,17 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
             </div>
           ))}
           <div className="lb-timeline-now" style={{ left: `${pct(nowMs)}%` }} />
-          {hover && <div className="lb-timeline-cursor" style={{ left: `${((hover.x - hover.left) / hover.width) * 100}%` }} />}
+          {pin && <div className="lb-timeline-cursor" style={{ left: `${((pin.x - pin.left) / pin.width) * 100}%` }} />}
         </div>
       </div>
-      {info && hover && (
-        <div className="lb-timeline-card" data-edge={edge} style={{ left: Math.min(Math.max(hover.x - hover.left, 130), hover.width - 130) }}>
+      {info && pin && (
+        <div
+          className="lb-timeline-card"
+          data-edge={edge}
+          data-clickable={info.event ? "" : undefined}
+          onClick={open}
+          style={{ left: Math.min(Math.max(pin.x - pin.left, 130), pin.width - 130) }}
+        >
           <div className="lb-timeline-card-title">{info.title}</div>
           <div className="lb-timeline-card-detail">{info.detail}</div>
         </div>

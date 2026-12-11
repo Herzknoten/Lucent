@@ -35,6 +35,9 @@ pub const KNOWN_SECRETS: &[&str] = &[
     "ntfy_token",
     "stack_feed_headers",
     "ics_urls",
+    "google_client_id",
+    "google_client_secret",
+    "google_refresh_token",
 ];
 
 pub fn set(db: &Db, name: &str, value: &str) -> Result<(), String> {

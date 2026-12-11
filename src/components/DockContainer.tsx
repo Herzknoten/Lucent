@@ -783,7 +783,7 @@ export function DockContainer() {
 
   const hidden = fullscreen;
   // « Windows 11 dark »: the real taskbar acrylic (DWM, behind the bar) follows the capsule; none otherwise.
-  const acrylic = theme.id === "windows-dark" && !clear && !hidden;
+  const acrylic = theme.id === "windows-dark" && !clear && !hidden && settings?.acrylicBackdrop !== false;
   useEffect(() => {
     const pill = pillRef.current;
     if (!acrylic || !pill) {
