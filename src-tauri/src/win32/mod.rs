@@ -25,6 +25,7 @@ pub mod memory;
 pub mod microphone;
 pub mod os;
 pub mod power;
+pub mod power_mode;
 pub mod recent;
 pub mod screen_time;
 pub mod sentinel;

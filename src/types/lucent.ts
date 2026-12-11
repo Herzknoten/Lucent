@@ -573,6 +573,16 @@ export interface BatteryDetails {
   chemistry: string | null;
 }
 
+/** Windows' power mode (Settings › Power & battery), one per power source. */
+export type PowerModeName = "efficiency" | "balanced" | "performance";
+export interface PowerModeState {
+  ac: PowerModeName | "unknown";
+  dc: PowerModeName | "unknown";
+  onAc: boolean;
+  /** Dell Optimizer's Start-menu shortcut, when installed. */
+  dellOptimizer: string | null;
+}
+
 export interface KeepAwakeState {
   active: boolean;
   /** Unix ms when it turns itself off; null while active = until turned off. */

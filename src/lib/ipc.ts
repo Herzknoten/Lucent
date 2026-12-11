@@ -23,7 +23,7 @@ import type {
   TopProcesses,
   PathHit,
   TrayAction,
-  BatteryDetails, KeepAwakeState, NetworkDetails,
+  BatteryDetails, KeepAwakeState, PowerModeName, PowerModeState, NetworkDetails,
   TrayIcon,
   TrayOutcome,
   AudioState,
@@ -156,6 +156,8 @@ export const ipc = {
   trayIconMenu: (id: string) => invoke<void>("tray_icon_menu", { id }),
   keepAwakeState: () => invoke<KeepAwakeState>("keep_awake_state"),
   batteryDetails: () => invoke<BatteryDetails>("battery_details"),
+  powerMode: () => invoke<PowerModeState>("power_mode"),
+  setPowerMode: (mode: PowerModeName) => invoke<PowerModeState>("set_power_mode", { mode }),
   networkDetails: () => invoke<NetworkDetails>("network_details"),
   /** `minutes`: 0 = off, null = until turned off. */
   keepAwakeSet: (minutes: number | null, display: boolean) => invoke<KeepAwakeState>("keep_awake_set", { minutes, display }),

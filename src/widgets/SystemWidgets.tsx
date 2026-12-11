@@ -32,7 +32,7 @@ import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { formatBytesPerSecond, formatGb, formatPercent } from "../lib/format";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { GRAPH_RANGES, patchSettings, useGpuDemand, useGraphRange, useMetricSeries, usePolled, usePreview, useSettings, useTelemetry } from "../lib/hooks";
-import type { BatteryDetails, KeyboardLayoutEntry, NetworkDetails, WifiNetwork, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
+import type { BatteryDetails, KeyboardLayoutEntry, PowerModeName, PowerModeState, NetworkDetails, WifiNetwork, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
 
 // ---------------------------------------------------------------- quick toggles
 
@@ -288,6 +288,13 @@ function duration(seconds: number): string {
   return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min` : `${m} min`;
 }
 
+const POWER_MODES: [PowerModeName, string][] = [
+  ["efficiency", "Efficiency"],
+  ["balanced", "Balanced"],
+  ["performance", "Performance"],
+];
+const POWER_MODE_LABEL: Record<PowerModeName | "unknown", string> = { efficiency: "Best power efficiency", balanced: "Balanced", performance: "Best performance", unknown: "Custom" };
+
 /** The Battery tile's panel: charge, state, time left, power, capacity and wear, a charge graph, the
  *  apps using the most CPU (Windows has no per-app energy API), and Windows' own power settings. */
 export function BatteryPanel({
@@ -304,11 +311,14 @@ export function BatteryPanel({
 }) {
   const [details, setDetails] = useState<BatteryDetails | null>(null);
   const [top, setTop] = useState<TopProcesses | null>(null);
+  const [mode, setMode] = useState<PowerModeState | null>(null);
+  const [modeError, setModeError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
     let alive = true;
     const load = () => {
       void ipc.batteryDetails().then((d) => alive && setDetails(d)).catch(() => undefined);
+      void ipc.powerMode().then((m) => alive && setMode(m)).catch(() => undefined);
       void ipc.topProcesses().then((p) => alive && setTop(p)).catch(() => undefined);
     };
     load();
@@ -338,8 +348,48 @@ export function BatteryPanel({
         </div>
         <PanelGraph values={values} max={100} color={batteryColor(last) === "var(--lb-text)" ? "var(--lb-accent)" : batteryColor(last)} caption={`Charge, ${rangeCaption}`} />
       </PanelSection>
+      {mode && (
+        <PanelSection title="Power mode">
+          <div className="mb-1 text-[11px] lb-muted">{mode.onAc ? "Plugged in" : "On battery"}: applies to the source the laptop is on now</div>
+          <div className="lb-segmented flex gap-1" role="radiogroup" data-testid="power-mode">
+            {POWER_MODES.map(([id, label]) => {
+              const active = (mode.onAc ? mode.ac : mode.dc) === id;
+              return (
+                <button
+                  key={id}
+                  role="radio"
+                  aria-checked={active}
+                  className="lb-focus flex-1 rounded-md border-none px-1.5 py-1 text-[11.5px] font-semibold"
+                  style={{ background: active ? "var(--lb-accent)" : "var(--lb-card)", color: active ? "#fff" : "var(--lb-text)" }}
+                  onClick={() =>
+                    ipc.setPowerMode(id).then(
+                      (m) => {
+                        setMode(m);
+                        setModeError(null);
+                      },
+                      (e) => setModeError(errorMessage(e)),
+                    )
+                  }
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <PanelRow label={mode.onAc ? "On battery" : "Plugged in"} value={POWER_MODE_LABEL[mode.onAc ? mode.dc : mode.ac]} />
+          {mode.onAc && mode.ac === "efficiency" && (
+            <div className="mt-1 text-[11.5px]" style={{ color: "var(--lb-amber)" }}>
+              Best power efficiency while plugged in slows the laptop down for no battery gain. Balanced or Best performance is the usual choice at the desk.
+            </div>
+          )}
+          {modeError && <div className="mt-1 text-[11.5px]" style={{ color: "var(--lb-red)" }}>{modeError}</div>}
+        </PanelSection>
+      )}
       <PanelSection title="Power">
         <PanelRow label="Power source" value={onAc ? "Mains (AC adapter)" : "Battery"} />
+        {onAc && !charging && percent !== null && percent < 100 && (
+          <PanelRow label="Charging" value="Paused at this level" title="Plugged in but not charging: a charge limit is holding it (Dell Optimizer or BIOS battery settings, or Windows' smart charging)" />
+        )}
         {left !== null && <PanelRow label={charging ? "Time to full" : "Time to empty"} value={duration(left)} />}
         {details?.rateWatts != null && <PanelRow label={details.rateWatts > 0 ? "Charging at" : "Drawing"} value={`${Math.abs(details.rateWatts).toFixed(1)} W`} />}
         {details?.voltage != null && <PanelRow label="Voltage" value={`${details.voltage.toFixed(2)} V`} />}
@@ -376,7 +426,8 @@ export function BatteryPanel({
       )}
       <PanelLinks
         links={[
-          { label: "Power settings", onClick: () => open_("ms-settings:batterysaver") },
+          { label: "Power settings", onClick: () => open_("ms-settings:powersleep") },
+          ...(mode?.dellOptimizer ? [{ label: "Dell Optimizer", onClick: () => void ipc.openPath(mode.dellOptimizer!).catch(() => undefined) }] : []),
           { label: "Usage per app", onClick: () => open_("ms-settings:batterysaver-usagedetails") },
         ]}
       />

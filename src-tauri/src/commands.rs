@@ -657,6 +657,18 @@ pub async fn battery_details() -> Result<crate::win32::battery::BatteryDetails, 
     blocking(|| Ok(crate::win32::battery::details())).await
 }
 
+/// Windows' power mode for mains and battery, and whether Dell Optimizer is installed (Battery panel).
+#[tauri::command]
+pub async fn power_mode() -> Result<crate::win32::power_mode::PowerMode, String> {
+    blocking(|| Ok(crate::win32::power_mode::read())).await
+}
+
+/// Set the power mode ("efficiency" | "balanced" | "performance") for the source the PC is on now.
+#[tauri::command]
+pub async fn set_power_mode(mode: String) -> Result<crate::win32::power_mode::PowerMode, String> {
+    blocking(move || crate::win32::power_mode::set(&mode)).await
+}
+
 #[tauri::command]
 pub fn keep_awake_state() -> crate::win32::keep_awake::KeepAwake {
     crate::win32::keep_awake::current()
