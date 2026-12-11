@@ -332,6 +332,8 @@ export interface AppEvents {
   "usb:changed": null;
   /** Win+1 … Win+9 (1-9) and Win+0 (10): open or focus the dock's Nth app. */
   "winkey:digit": number;
+  /** The Windows key physically down / up (Win+digit on): the bar shows its number badges while held. */
+  "winkey:held": boolean;
   "keepawake:update": KeepAwakeState;
   "tray:menu-closed": null;
   /** The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent. */

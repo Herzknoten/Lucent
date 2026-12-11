@@ -2289,14 +2289,26 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-timeline-card[data-edge="bottom"] { top: calc(100% + 22px); }
 .lb-timeline-card-title { font-size: 12px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
 .lb-timeline-card-detail { font-size: 11px; color: var(--lb-muted); overflow: hidden; text-overflow: ellipsis; }
-.lb-edge-glow { position: absolute; inset-inline: 0; height: 10px; --glow: var(--lb-accent); }
-.lb-edge[data-edge="top"] .lb-edge-glow { top: 0; background: linear-gradient(to bottom, color-mix(in srgb, var(--glow) 55%, transparent), transparent); }
-.lb-edge[data-edge="bottom"] .lb-edge-glow { bottom: 0; background: linear-gradient(to top, color-mix(in srgb, var(--glow) 55%, transparent), transparent); }
-.lb-edge-glow[data-glow="meeting"] { --glow: var(--lb-amber); animation: lb-glow-breathe 2.4s steps(4, jump-none) infinite alternate; }
-.lb-edge-glow[data-glow="ci"] { --glow: var(--lb-red); }
-.lb-edge-glow[data-glow="claude"] { --glow: var(--lb-green, #3fb950); animation: lb-glow-breathe 0.8s steps(2, jump-none) 6 alternate; }
-.lb-edge-glow[data-glow="focus"] { --glow: var(--lb-accent); opacity: 0.6; }
-@keyframes lb-glow-breathe { from { opacity: 0.35; } to { opacity: 1; } }
+/* Edge glow (BarEdge): a bright 2 px line on the screen-side edge with a soft falloff into the bar, fading out at
+   both ends so it reads as light, not as a coloured band. It breathes smoothly (opacity only, composited): it shows a
+   few minutes at most, so the stepped animation used for endless ones is not needed and looked like flicker
+   (Richard, 2026-12-10: « looks like something is broken »). */
+.lb-edge-glow {
+  position: absolute; inset-inline: 0; height: 16px; --glow: var(--lb-accent);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 14%, #000 86%, transparent);
+  mask-image: linear-gradient(to right, transparent, #000 14%, #000 86%, transparent);
+  will-change: opacity;
+}
+.lb-edge-glow::before { content: ""; position: absolute; inset-inline: 0; height: 2px; background: var(--glow); box-shadow: 0 0 8px 1px var(--glow); }
+.lb-edge[data-edge="top"] .lb-edge-glow { top: 0; background: linear-gradient(to bottom, color-mix(in srgb, var(--glow) 38%, transparent), color-mix(in srgb, var(--glow) 12%, transparent) 45%, transparent); }
+.lb-edge[data-edge="top"] .lb-edge-glow::before { top: 0; }
+.lb-edge[data-edge="bottom"] .lb-edge-glow { bottom: 0; background: linear-gradient(to top, color-mix(in srgb, var(--glow) 38%, transparent), color-mix(in srgb, var(--glow) 12%, transparent) 45%, transparent); }
+.lb-edge[data-edge="bottom"] .lb-edge-glow::before { bottom: 0; }
+.lb-edge-glow[data-glow="meeting"] { --glow: var(--lb-amber); animation: lb-glow-breathe 2.8s ease-in-out infinite alternate; }
+.lb-edge-glow[data-glow="ci"] { --glow: var(--lb-red); opacity: 0.85; }
+.lb-edge-glow[data-glow="claude"] { --glow: var(--lb-green, #3fb950); animation: lb-glow-breathe 1.4s ease-in-out 4 alternate; }
+.lb-edge-glow[data-glow="focus"] { --glow: var(--lb-accent); opacity: 0.55; }
+@keyframes lb-glow-breathe { from { opacity: 0.4; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .lb-edge-glow[data-glow="meeting"], .lb-edge-glow[data-glow="claude"] { animation: none; } }
 
 /* ---- Presenting mode: private tiles keep their place but show nothing (and do not open) ---- */
@@ -2333,3 +2345,13 @@ html[data-eco="true"] .lb-stack-pulse {
 :root[data-presenting] [data-sensitive]:has(.lb-now-body[data-kind="call"]) { pointer-events: auto; }
 :root[data-presenting] [data-sensitive]:has(.lb-now-body[data-kind="call"]) .lb-card > * { visibility: visible; }
 :root[data-presenting] [data-sensitive]:has(.lb-now-body[data-kind="call"]) .lb-card::after { content: none; }
+
+/* Win held: the digit Win+N opens, on the bottom-right corner of each of the first ten bar icons (PinnedRunningApps). */
+.lb-digit-badge {
+  position: absolute; right: -5px; bottom: -4px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 4px;
+  display: flex; align-items: center; justify-content: center; pointer-events: none;
+  font-size: 10.5px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+  color: #fff; background: rgb(32 32 32 / 0.92); box-shadow: 0 0 0 1px rgb(255 255 255 / 0.22), 0 1px 3px rgb(0 0 0 / 0.4);
+  animation: lb-digit-in 120ms ease-out;
+}
+@keyframes lb-digit-in { from { opacity: 0; transform: scale(0.85); } }

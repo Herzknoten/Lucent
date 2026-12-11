@@ -170,8 +170,10 @@ function AppButton(props: {
   drag: DragHandlers;
   /** `translate` while an icon is dragged (this one follows the pointer, neighbours make room). */
   dragStyle?: React.CSSProperties;
+  /** Win held: the digit Win+N opens for this icon (null = none shown). */
+  digit?: number | null;
 }) {
-  const { app, onError, onHoverStart, onHoverEnd, onDismissPreview, onChanged, dropTarget, dropCount, drag, dragStyle } = props;
+  const { app, onError, onHoverStart, onHoverEnd, onDismissPreview, onChanged, dropTarget, dropCount, drag, dragStyle, digit = null } = props;
   const { t } = useI18n();
   const icon = useIcon(app.iconKey);
   const [menu, setMenu] = useState(false);
@@ -390,7 +392,7 @@ function AppButton(props: {
       >
         <span
           data-mag-icon=""
-          className="flex items-center justify-center"
+          className="relative flex items-center justify-center"
           style={{ width: "var(--lb-icon)", height: "var(--lb-icon)", ["--lb-away" as string]: away }}
           // The bounce runs until the app has a window (checked once per hop, so it always lands), 10 s at most.
           onAnimationIteration={() => (running || Date.now() - bounceSince.current > 10_000) && setBouncing(false)}
@@ -406,6 +408,8 @@ function AppButton(props: {
           ) : (
             <AppWindowIcon style={{ width: "var(--lb-icon)", height: "var(--lb-icon)" }} className={`lb-muted ${imgClass}`} />
           )}
+          {/* Inside the icon box, so it sits on this icon whatever the bar size, scale or magnification. */}
+          {digit != null && <span className="lb-digit-badge" aria-hidden>{digit}</span>}
         </span>
         <span
           className="lb-app-pip absolute bottom-[2px] left-1/2 h-[3px] -translate-x-1/2 rounded-full"
@@ -646,6 +650,27 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
     });
   }, [preview]);
 
+  // Win held (Win+digit on): after a short hold, like the Windows taskbar, every one of the first ten icons shows the
+  // digit Win+N opens; the badges are drawn on the icons themselves, in the order the Win+N handler above counts.
+  const [digits, setDigits] = useState(false);
+  useEffect(() => {
+    if (preview || isExtraDock) return;
+    let timer = 0;
+    const off = subscribe("winkey:held", (held) => {
+      window.clearTimeout(timer);
+      if (held) timer = window.setTimeout(() => setDigits(true), 450);
+      else setDigits(false);
+    });
+    // A release the page never heard (focus games, a helper restart) must not leave them up.
+    const blur = () => setDigits(false);
+    window.addEventListener("blur", blur);
+    return () => {
+      off();
+      window.clearTimeout(timer);
+      window.removeEventListener("blur", blur);
+    };
+  }, [preview]);
+
   // Files dragged from Explorer: Tauri's native drop handler gives real paths (HTML5 drop does not).
   const [dropId, setDropId] = useState<string | null>(null);
   const [drops, setDrops] = useState<Record<string, number>>({});
@@ -737,7 +762,7 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
     <div className={`flex shrink-0 items-center ${vertical ? "w-full flex-col" : "h-full"}`} title={error ?? undefined}>
       <div ref={stripRef} data-mag-group="apps" className={`flex items-center gap-[2px] ${vertical ? "w-full flex-col" : "h-full"}`}>
         {shown.map((app, i) => (
-          <AppButton key={app.id} app={app} onError={setError} onHoverStart={hoverStart} onHoverEnd={scheduleClose} onDismissPreview={dismissPreview} onChanged={reload} dropTarget={dropId === app.id} dropCount={drops[app.id] ?? 0} drag={handlers} dragStyle={dragStyle(i, app.id)} />
+          <AppButton key={app.id} app={app} onError={setError} onHoverStart={hoverStart} onHoverEnd={scheduleClose} onDismissPreview={dismissPreview} onChanged={reload} dropTarget={dropId === app.id} dropCount={drops[app.id] ?? 0} drag={handlers} dragStyle={dragStyle(i, app.id)} digit={digits && i < 10 ? (i + 1) % 10 : null} />
         ))}
         {apps.length === 0 && <div className="whitespace-nowrap px-2 lb-muted">{t("apps.none")}</div>}
       </div>

@@ -17,12 +17,24 @@ let listening = false;
 let front: { claude: boolean; session: string | null } = { claude: false, session: null };
 let seenTimer: ReturnType<typeof setTimeout> | null = null;
 /** Already looking at Claude when the session finishes: seen after this long. */
-const SEEN_IN_FRONT_MS = 5_000;
+const SEEN_IN_FRONT_MS = 1_500;
 
-const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-/** The window in front shows this session: a popped-out window titled with it, or any other Claude window. */
+const norm = (s: string) => s.toLowerCase().replace(/[…\s]+/g, " ").replace(/\.{3}$/, "").trim();
+/** A window title and a session title name the same session: equal, or one cut short of the other (the tile's
+ *  titles stop at 60 characters, a window shows the whole name). */
+export function sameSession(a: string, b: string): boolean {
+  const x = norm(a);
+  const y = norm(b);
+  return !!x && !!y && (x === y || x.startsWith(y) || y.startsWith(x));
+}
+let knownTitles: string[] = [];
+/** The window in front shows this session: a popped-out window titled with it, any other Claude window (app, tab,
+ *  terminal), or a popped-out window whose title matches none of the known sessions (it cannot be told apart, so it
+ *  counts: Richard, 2026-12-10, the glow must stop once he is back in the session). */
 function showing(title: string): boolean {
-  return front.claude && (front.session === null || same(front.session, title));
+  if (!front.claude) return false;
+  const session = front.session;
+  return session === null || sameSession(session, title) || !knownTitles.some((t) => sameSession(session, t));
 }
 const listeners = new Set<() => void>();
 const lastState = new Map<string, ClaudeSession["state"]>();
@@ -34,6 +46,7 @@ function emit() {
 /** Feed every poll; the first poll only learns the states (no glow for sessions that were already done). */
 export function noteSessions(sessions: ClaudeSession[], nowMs = Date.now()) {
   const first = lastState.size === 0;
+  knownTitles = sessions.map((s) => s.title);
   let newest: ClaudeSession | null = null;
   const resumed = finished && sessions.some((s) => s.id === finished?.id && (s.state === "working" || s.state === "waiting"));
   for (const s of sessions) {

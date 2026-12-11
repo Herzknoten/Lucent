@@ -147,6 +147,11 @@ const WM_OPEN_SEARCH: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x
 const WM_REHOOK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x33;
 /// Helper -> dock process: Win+digit, `wParam` = the digit.
 const WM_DIGIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x35;
+/// Helper -> dock process: the Windows key went physically down (`wParam` 1) or up (0), with Win+digit on: the
+/// bar shows its 1 … 9, 0 badges while it is held (Richard, 2026-12-10).
+const WM_WIN_HELD: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x36;
+/// Helper: the Windows key is physically down (auto-repeat sends more presses: only the edges are posted).
+static WIN_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Delays between a foreground change and the re-registrations: WebView2 installs its hook as it takes focus,
 /// sometimes a few hundred ms late.
 const REHOOK_DELAYS: [u64; 2] = [150, 600];
@@ -271,6 +276,12 @@ fn start(app: &AppHandle, dock: HWND, mode: u8) {
                         let _ = std::thread::Builder::new().name("lucent-winkey-open".into()).spawn(open_search);
                         continue;
                     }
+                    if msg.message == WM_WIN_HELD {
+                        if let Some(app) = APP.get() {
+                            let _ = app.emit_to("dock", "winkey:held", msg.wParam.0 != 0);
+                        }
+                        continue;
+                    }
                     if msg.message == WM_DIGIT {
                         let n = msg.wParam.0 as u8;
                         let _ = std::thread::Builder::new().name("lucent-winkey-digit".into()).spawn(move || open_nth(n));
@@ -345,6 +356,10 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let pressed = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let is_win = info.vkCode == VK_LWIN || info.vkCode == VK_RWIN;
+        if is_win && info.flags.0 & LLKHF_INJECTED.0 == 0 && HELPER_MODE.load(Ordering::SeqCst) & MODE_DIGITS != 0 && WIN_HELD.swap(pressed, Ordering::SeqCst) != pressed {
+            let tid = TARGET_THREAD.load(Ordering::SeqCst);
+            let _ = unsafe { PostThreadMessageW(tid, WM_WIN_HELD, WPARAM(pressed as usize), LPARAM(0)) };
+        }
         // A digit whose press the hook took (Win+N): its repeats and its release are ours too, whatever Win does
         // meanwhile; a digit pressed before Win keeps going to the app that got its press.
         if info.flags.0 & LLKHF_INJECTED.0 == 0 {
