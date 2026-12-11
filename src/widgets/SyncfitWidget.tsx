@@ -1,6 +1,8 @@
 // syncfit (Richard, 2026-12-09: « yes and both »): the send queue to rec-dev, shown from syncfit's own widget.json
-// (pushed on change, no polling). The icon: accent while sending, a count while items wait, red when the last send
-// (from Explorer's right-click or from Lucent) left something behind, grey when the daemon is not running.
+// (pushed on change, no polling). The icon: accent while sending, a neutral count of files on their way (sent, rec-dev's
+// receipt not in yet), amber when that receipt is late, red only when a send really failed (a non-zero exit, files
+// refused), grey when the daemon is not running. No « queue » in anything shown (Richard, 2026-12-10: « queued » read
+// as stuck behind another file).
 // Drop files on the tile to send them; the flyout also sends the files copied in Explorer (paste).
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -9,7 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, useNow, usePreview } from "../lib/hooks";
-import { plainReason, sendFailed, sendPhase, sendSummary, syncfitRunning, useSyncfit } from "../lib/syncfit";
+import { CONFIRM_LATE_MS, clockOf, plainReason, sendFailed, sendPhase, sendSummary, syncfitRunning, useSyncfit } from "../lib/syncfit";
 import type { SyncfitSend, SyncfitStatus, WidgetProps } from "../types/lucent";
 
 const SAMPLE: SyncfitStatus = {
@@ -65,8 +67,11 @@ export function SyncfitWidget({ span }: WidgetProps) {
 
   const running = syncfitRunning(s, nowMs);
   const phase = sendPhase(s?.lastSend, nowMs);
-  const failed = sendFailed(s, nowMs) && (s?.lastSend?.seq ?? 1) > seenSeq;
+  // Red only for a real failure; a send whose process never reported back is « not confirmed », amber.
+  const failed = phase !== "unfinished" && sendFailed(s, nowMs) && (s?.lastSend?.seq ?? 1) > seenSeq;
   const queue = s?.queue ?? null;
+  const oldest = queue?.oldestAt ? Date.parse(queue.oldestAt) : NaN;
+  const late = (queue?.items ?? 0) > 0 && ((Number.isFinite(oldest) && nowMs - oldest > CONFIRM_LATE_MS) || phase === "unfinished");
 
   useEffect(() => {
     if (open && s?.lastSend?.seq != null) setSeenSeq(s.lastSend.seq);
@@ -103,9 +108,10 @@ export function SyncfitWidget({ span }: WidgetProps) {
     return () => void off.then((f) => f());
   }, [preview]);
 
-  const state = !s?.found ? "absent" : !running ? "off" : failed ? "failed" : queue?.sending || phase === "sending" ? "sending" : "idle";
+  const state = !s?.found ? "absent" : !running ? "off" : failed ? "failed" : queue?.sending || phase === "sending" ? "sending" : late ? "late" : "idle";
   const color =
-    state === "failed" ? "var(--lb-red)" : state === "sending" || dropping ? "var(--lb-accent)" : state === "idle" ? "var(--lb-text)" : "var(--lb-muted, #888)";
+    state === "failed" ? "var(--lb-red)" : state === "late" ? "var(--lb-amber)" : state === "sending" || dropping ? "var(--lb-accent)" : state === "idle" ? "var(--lb-text)" : "var(--lb-muted, #888)";
+  const hint = s?.peerConnected === false ? "rec-dev is not connected right now" : "rec-dev confirms once the files have landed";
   const waiting = queue?.items ?? 0;
   const last = s?.lastSend ?? null;
   const status = !s?.found
@@ -116,17 +122,17 @@ export function SyncfitWidget({ span }: WidgetProps) {
         ? "syncfit is restarting"
         : !running
           ? "syncfit is not running"
-          : phase === "unfinished"
-            ? "Send did not finish"
-            : phase === "sending" || queue?.sending
-              ? "Sending…"
-              : failed && last
-                ? sendSummary(last, s.lastReceiptAt)
+          : phase === "sending" || queue?.sending
+            ? "Sending…"
+            : failed && last
+              ? sendSummary(last, s.lastReceiptAt)
+              : late
+                ? `Not confirmed yet: ${hint}`
                 : waiting
-                  ? `${waiting} file${waiting === 1 ? "" : "s"} waiting to go`
-                  : last && phase === "done"
-                    ? sendSummary(last, s.lastReceiptAt)
-                    : "All delivered";
+                  ? `Sent, waiting for rec-dev: ${waiting} file${waiting === 1 ? "" : "s"} on the way`
+                  : s.lastReceiptAt
+                    ? `Received by rec-dev ✓ ${clockOf(s.lastReceiptAt)}`
+                    : "Nothing on the way";
   const shown = mine && (!last || (mine.at ?? "") >= (last.at ?? "")) ? mine : last;
   const refused = shown?.items.filter((i) => i.state !== "queued") ?? [];
 
@@ -137,12 +143,20 @@ export function SyncfitWidget({ span }: WidgetProps) {
           <span className="relative shrink-0">
             <FolderSync size={17} strokeWidth={2.2} style={{ color, animation: state === "sending" ? "lb-pulse 1.6s ease-in-out infinite" : undefined }}  />
             {span === "1x1" && (waiting > 0 || failed) && (
-              <span className="absolute -end-2 -top-1.5 min-w-[14px] rounded-full px-1 text-center text-[9px] font-bold leading-[14px]" style={{ background: failed ? "var(--lb-red)" : "var(--lb-accent)", color: "#fff" }}>
+              <span
+                className="absolute -end-2 -top-1.5 min-w-[14px] rounded-full px-1 text-center text-[9px] font-bold leading-[14px]"
+                style={failed ? { background: "var(--lb-red)", color: "#fff" } : { background: "var(--lb-track)", color: late ? "var(--lb-amber)" : "var(--lb-text)" }}
+                title={failed ? undefined : `${waiting} on the way`}
+              >
                 {failed ? "!" : waiting}
               </span>
             )}
           </span>
-          {span !== "1x1" && <span className="min-w-0 truncate text-[12px] font-semibold">{failed ? "Not sent" : !running ? "Off" : phase === "sending" || queue?.sending ? "Sending…" : waiting ? `${waiting} waiting` : "Delivered"}</span>}
+          {span !== "1x1" && (
+            <span className="min-w-0 truncate text-[12px] font-semibold" style={late && !failed ? { color: "var(--lb-amber)" } : undefined}>
+              {failed ? "Not sent" : !running ? "Off" : phase === "sending" || queue?.sending ? "Sending…" : late ? "Not confirmed yet" : waiting ? `${waiting} on the way` : s?.lastReceiptAt ? "Received ✓" : "Ready"}
+            </span>
+          )}
         </div>
       </WidgetCard>
       <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={320} testId="syncfit-flyout">
@@ -156,10 +170,15 @@ export function SyncfitWidget({ span }: WidgetProps) {
               {s.stopping ? "syncfit is restarting" : running ? "syncfit is running" : `syncfit is not running (last seen ${ago(s.heartbeatAt, nowMs)})`}
               {s.peerConnected === false ? ", rec-dev is not connected" : ""}
             </div>
-            <div className="lb-muted">
-              Waiting to go: {queue == null ? "unknown" : queue.items === 0 ? "nothing" : `${queue.items} file${queue.items === 1 ? "" : "s"}, ${bytes(queue.bytes)}${queue.oldestAt ? `, oldest ${ago(queue.oldestAt, nowMs)}` : ""}`}
+            <div className="lb-muted" style={late ? { color: "var(--lb-amber)" } : undefined}>
+              On the way:{" "}
+              {queue == null
+                ? "unknown"
+                : queue.items === 0
+                  ? "nothing, all received"
+                  : `${queue.items} file${queue.items === 1 ? "" : "s"}, ${bytes(queue.bytes)}${queue.oldestAt ? `, sent ${ago(queue.oldestAt, nowMs)}` : ""}. ${late ? `Not confirmed yet: ${hint}.` : "Syncing; waiting for rec-dev to confirm."}`}
             </div>
-            <div className="lb-muted">Last arrived on rec-dev: {ago(s.lastReceiptAt, nowMs)}</div>
+            <div className="lb-muted">Last received by rec-dev: {s.lastReceiptAt ? `${clockOf(s.lastReceiptAt)} (${ago(s.lastReceiptAt, nowMs)})` : "never"}</div>
             {s.lastError && (
               <div style={{ color: "var(--lb-red)" }} title={s.lastError.message}>
                 Last problem: {/restart|stall|ceiling/i.test(s.lastError.message) ? "syncfit had to restart" : plainReason(s.lastError.message)}
@@ -173,7 +192,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
                   {sendPhase(shown, nowMs) === "sending"
                     ? `sending ${shown.files ?? ""} file${shown.files === 1 ? "" : "s"}`
                     : sendPhase(shown, nowMs) === "unfinished"
-                      ? "did not finish"
+                      ? "not confirmed yet"
                       : sendSummary(shown, s.lastReceiptAt)}
                 </div>
                 {shown.error && <div style={{ color: "var(--lb-red)" }} title={shown.error}>{plainReason(shown.error)}</div>}

@@ -87,7 +87,7 @@ export function DropVerbs() {
           return done(ipc.syncfitSend(paths), (r) => {
             const s = r as { queued: number; files: number | null };
             const left = (s.files ?? n) - s.queued;
-            return `${plural(s.queued, "file")} queued for syncfit${left > 0 ? `, ${left} refused (see its tile)` : ""}`;
+            return `Sending ${plural(s.queued, "file")} to rec-dev${left > 0 ? `, ${left} not sent (see its tile)` : ""}`;
           });
       }
     };

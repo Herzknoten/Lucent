@@ -70,7 +70,17 @@ export function plainReason(token: string | null | undefined): string {
   return "could not send";
 }
 
-/** « Sent to rec-dev: 3 files », « Delivered: 3 files », « Not sent: 1 of 3 (another send was running, try again) ». */
+/** Unconfirmed files this old read « Not confirmed yet » (amber) instead of « Sent, confirming… » (Richard,
+ *  2026-12-10: « queued » read as stuck behind another file; the files are syncing, only rec-dev's receipt is due). */
+export const CONFIRM_LATE_MS = 15 * 60_000;
+
+/** The time of day of an ISO stamp, « 3:42 PM ». */
+export function clockOf(iso: string | null | undefined): string {
+  const at = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(at) ? new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+}
+
+/** « Sent, waiting for rec-dev: 3 files », « Received by rec-dev ✓: 3 files », « Not sent: 1 of 3 (another send was running, try again) ». */
 export function sendSummary(last: SyncfitSend, lastReceiptAt: string | null): string {
   const files = last.files ?? last.items.length;
   const sent = last.queued;
@@ -80,5 +90,5 @@ export function sendSummary(last: SyncfitSend, lastReceiptAt: string | null): st
   if (sent === 0) return `Not sent${files ? `: ${plural(files)}` : ""} (${plainReason(firstReason)})`;
   if (notSent > 0) return `Not sent: ${notSent} of ${files} (${plainReason(firstReason)})`;
   const delivered = !!lastReceiptAt && !!last.finishedAt && Date.parse(lastReceiptAt) >= Date.parse(last.finishedAt);
-  return `${delivered ? "Delivered" : "Sent to rec-dev"}: ${plural(sent)}`;
+  return delivered ? `Received by rec-dev ✓: ${plural(sent)}` : `Sent, waiting for rec-dev: ${plural(sent)}`;
 }
