@@ -221,7 +221,8 @@ export const ipc = {
   refreshProvider: (id: ProviderId) => invoke<ProviderResult>("refresh_provider", { id }),
   setSecret: (name: string, value: string) => invoke<string[]>("set_secret", { name, value }),
   getSecretNames: () => invoke<string[]>("get_secret_names"),
-  focusClaudeSession: (title: string, url: string | null) => invoke<string>("focus_claude_session", { title, url }),
+  /** "window" (the session itself is in front) or "app" (only the Claude app). Never a browser. */
+  focusClaudeSession: (title: string) => invoke<"window" | "app">("focus_claude_session", { title }),
   googleDashboardClient: () => invoke<string | null>("google_dashboard_client"),
   importGoogleClient: (path: string | null) => invoke<void>("import_google_client", { path }),
   googleCalendarStatus: () => invoke<{ hasClient: boolean; signedIn: boolean }>("google_calendar_status"),

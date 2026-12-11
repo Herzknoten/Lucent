@@ -224,11 +224,19 @@ pub fn same_session(a: &str, b: &str) -> bool {
     !x.is_empty() && !y.is_empty() && (x == y || x.starts_with(&y) || y.starts_with(&x))
 }
 
-/// Brings up the window showing a Claude session (Win+Alt+C): its own window (a popped-out Desktop session, a
-/// terminal titled with it) first, else its claude.ai page, else the Claude app. Returns how: "window" | "web" | "app".
-pub fn focus_claude_session(title: &str, url: Option<&str>) -> Result<&'static str, String> {
+/// Brings up the window showing a Claude session (Win+Alt+C, a session dot or row). Never a browser (Richard,
+/// 2026-12-10: « i dont ever want web they shodl all be accessible via winowed sessions »): the session's own window
+/// (popped out of the Claude app, or a terminal titled with it) first, else the Claude app's main window. Returns
+/// "window" when the session itself is in front, "app" when only the Claude app could be brought up.
+pub fn focus_claude_session(title: &str) -> Result<&'static str, String> {
+    let browser = |exe: &str| matches!(exe.to_ascii_lowercase().trim_end_matches(".exe"), "chrome" | "msedge" | "vivaldi" | "firefox" | "brave" | "arc" | "opera");
+    let desktop = |exe: &str| exe.to_ascii_lowercase().trim_end_matches(".exe") == "claude";
     let mut app = None;
     for w in enumerate_windows() {
+        let exe = w.exe.rsplit(['\\', '/']).next().unwrap_or(&w.exe).to_string();
+        if browser(&exe) {
+            continue;
+        }
         match claude_window_session(w.hwnd) {
             Some(Some(t)) if same_session(&t, title) => {
                 restore_and_focus(w.hwnd);
@@ -238,19 +246,15 @@ pub fn focus_claude_session(title: &str, url: Option<&str>) -> Result<&'static s
                 restore_and_focus(w.hwnd);
                 return Ok("window");
             }
-            Some(None) if app.is_none() => app = Some(w.hwnd),
+            Some(None) if app.is_none() && desktop(&exe) => app = Some(w.hwnd),
             _ => {}
         }
-    }
-    if let Some(url) = url.filter(|u| u.starts_with("https://claude.ai/")) {
-        shell_open(url, None)?;
-        return Ok("web");
     }
     if let Some(h) = app {
         restore_and_focus(h);
         return Ok("app");
     }
-    Err("no window shows that session".into())
+    Err("The Claude app is not open".into())
 }
 
 fn restore_and_focus(h: HWND) {

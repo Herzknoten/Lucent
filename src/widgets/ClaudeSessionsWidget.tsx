@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { ipc, subscribe } from "../lib/ipc";
 import { usePolled, usePreview, useSettings } from "../lib/hooks";
-import { clearFinished, dotState, markRead, noteSessions, useUnread } from "../lib/sessionsSignal";
+import { clearFinished, dotState, noteSessions, openSession, useUnread } from "../lib/sessionsSignal";
 import { barChildren, childSummary, groupState, nest, type SessionNode } from "../lib/sessionNesting";
 import type { ClaudeSession, ClaudeSessionsData, WidgetProps } from "../types/lucent";
 
@@ -162,12 +162,8 @@ function Row({ s, child }: { s: ClaudeSession; child?: boolean }) {
   return (
     <button
       className="lb-row lb-focus flex w-full items-center gap-2.5 rounded-lg border-none bg-transparent py-1.5 text-start"
-      disabled={!s.url}
-      onClick={() => {
-        markRead(s.id);
-        if (s.url) void ipc.openTarget(s.url);
-      }}
-      title={s.url ? "Open on claude.ai" : undefined}
+      onClick={() => void openSession(s)}
+      title="Open in Claude"
       style={{ opacity: s.state === "idle" ? 0.6 : 1, paddingInline: child ? "6px 8px" : "8px" }}
       data-testid={child ? "session-child" : "session-row"}
     >

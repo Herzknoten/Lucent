@@ -37,8 +37,14 @@ use crate::AppState;
 use crate::graphics;
 use crate::i18n::{Lang, Text, tr};
 
-/// Logical px reserved above (bottom dock) or below (top dock) the pill for popovers & menus.
-pub const POPOVER_SPACE: f64 = 470.0;
+/// Logical px reserved above (bottom dock) or below (top dock) the pill for popovers & menus. Was 470; 760 since
+/// 2026-12-10 (Richard: the clock's schedule « u can make the height longer »), capped by `MAX_HEIGHT_RATIO`.
+pub const POPOVER_SPACE: f64 = 760.0;
+/// A side dock's popover width (unchanged at 470).
+pub const SIDE_POPOVER_SPACE: f64 = 470.0;
+/// A top/bottom dock window never takes more than this share of the monitor's height (popovers scroll inside),
+/// except that it always keeps the old 470 px of popover space.
+pub const MAX_HEIGHT_RATIO: f64 = 0.75;
 pub const EDGE_MARGIN: f64 = 10.0;
 pub const TOAST_GAP: f64 = 12.0;
 pub const TOAST_WIDTH: f64 = 440.0;
@@ -99,12 +105,19 @@ pub struct MonitorRect {
     pub height: u32,
 }
 
+/// Popover space of a top/bottom dock on `monitor`: `POPOVER_SPACE`, cut so the window stays within
+/// `MAX_HEIGHT_RATIO` of the monitor, never below the old 470.
+pub fn popover_space(monitor: MonitorRect, scale: f64, dock_height: f64, margin: f64) -> f64 {
+    let cap = monitor.height as f64 / scale.max(0.5) * MAX_HEIGHT_RATIO - dock_height - margin;
+    POPOVER_SPACE.min(cap).max(SIDE_POPOVER_SPACE)
+}
+
 /// Dock window placement: centered, 96% of the work-area width, flush with the chosen edge and
 /// tall enough for the pill plus its popover space. `margin` is the pill's distance from the edge (logical px).
 pub fn dock_geometry(monitor: MonitorRect, work_width: u32, scale: f64, dock_height: f64, margin: f64, edge: DockEdge) -> MonitorRect {
     if edge.vertical() {
         // A column 96 % of the monitor height, flush with its side; flyouts open toward the centre.
-        let width = ((POPOVER_SPACE + VERTICAL_THICKNESS + margin) * scale).round();
+        let width = ((SIDE_POPOVER_SPACE + VERTICAL_THICKNESS + margin) * scale).round();
         let height = (monitor.height as f64 * MAX_WIDTH_RATIO).round();
         let x = match edge {
             DockEdge::Left => monitor.x as f64,
@@ -114,7 +127,8 @@ pub fn dock_geometry(monitor: MonitorRect, work_width: u32, scale: f64, dock_hei
         return MonitorRect { x: x.round() as i32, y: y.round() as i32, width: width as u32, height: height as u32 };
     }
     let width = (work_width as f64 * MAX_WIDTH_RATIO).round();
-    let height = ((POPOVER_SPACE + dock_height + margin) * scale).round();
+    let height = (popover_space(monitor, scale, dock_height, margin) + dock_height + margin) * scale;
+    let height = height.round();
     let x = monitor.x as f64 + (monitor.width as f64 - width) / 2.0;
     let y = match edge {
         DockEdge::Top => monitor.y as f64,
@@ -197,7 +211,7 @@ pub fn layout_windows(app: &AppHandle) -> Option<DockLayout> {
     Some(DockLayout {
         position: edge.as_str(),
         dock_height: dock_h,
-        popover_space: POPOVER_SPACE,
+        popover_space: popover_space(monitor_rect, scale, dock_h, margin),
         edge_margin: margin,
         scale_factor: scale,
         monitor_name: monitor.name().cloned(),
@@ -2039,7 +2053,8 @@ mod tests {
     #[test]
     fn size_presets_resize_the_dock_window() {
         // xs 34 / small 40 / medium 48 / large 58 logical px of pill + popover space + edge margin.
-        for (dock_h, expected) in [(34.0, 514), (40.0, 520), (48.0, 528), (58.0, 538)] {
+        // 760 of popover space, the window capped at 75 % of 1080 (810): only the smallest bar stays under the cap.
+        for (dock_h, expected) in [(34.0, 804), (40.0, 810), (48.0, 810), (58.0, 810)] {
             let bottom = dock_geometry(FHD, 1920, 1.0, dock_h, EDGE_MARGIN, DockEdge::Bottom);
             assert_eq!(bottom.height, expected);
             assert_eq!(bottom.width, 1843);
@@ -2055,9 +2070,11 @@ mod tests {
         // 0 .. 48 px instead of the fixed 10: the window grows by the offset, its bottom stays on the screen edge.
         let flush = dock_geometry(FHD, 1920, 1.0, 48.0, 0.0, DockEdge::Bottom);
         let raised = dock_geometry(FHD, 1920, 1.0, 48.0, 48.0, DockEdge::Bottom);
-        assert_eq!((flush.height, raised.height), (518, 566));
+        // Both at the 75 % cap; the bottom stays on the screen edge.
+        assert_eq!((flush.height, raised.height), (810, 810));
         assert_eq!(raised.y + raised.height as i32, 1080);
         let hidpi = dock_geometry(FHD, 1920, 1.5, 48.0, 30.0, DockEdge::Top);
+        // 1080 px at 150 % is 720 logical: the cap would leave less than 470, so the old 470 stays (548 logical).
         assert_eq!((hidpi.y, hidpi.height), (0, 822));
         let side = dock_geometry(FHD, 1920, 1.0, 48.0, 30.0, DockEdge::Left);
         assert_eq!(side.width, 580);
@@ -2213,7 +2230,7 @@ mod tests {
         let left = dock_geometry(FHD, 1920, 1.0, 58.0, EDGE_MARGIN, DockEdge::Left);
         assert_eq!((left.x, left.height), (0, 1037));
         assert_eq!(left.y, (1080 - 1037) / 2 + 1);
-        assert!(left.width as f64 >= POPOVER_SPACE + VERTICAL_THICKNESS);
+        assert!(left.width as f64 >= SIDE_POPOVER_SPACE + VERTICAL_THICKNESS);
         let right = dock_geometry(FHD, 1920, 1.0, 58.0, EDGE_MARGIN, DockEdge::Right);
         assert_eq!(right.x + right.width as i32, 1920);
         // Toasts sit beside the column, at the bottom of the screen, never over it.

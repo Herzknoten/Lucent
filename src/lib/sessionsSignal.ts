@@ -118,11 +118,18 @@ async function jump() {
     return;
   }
   lastJump = { id: target.id, at: Date.now() };
+  await openSession(target);
+}
+
+/** Brings up a session in the Claude app or its own window, never a browser. When only the app could be brought up,
+ *  a toast names the session to pick there. */
+export async function openSession(s: ClaudeSession) {
   try {
-    await ipc.focusClaudeSession(target.title, target.url);
-    markRead(target.id);
-  } catch {
-    void ipc.pushToast({ id: `sessions-jump-${Date.now()}`, kind: "system", title: target.title, subtitle: "Needs you, but no window shows it" }).catch(() => undefined);
+    const how = await ipc.focusClaudeSession(s.title);
+    markRead(s.id);
+    if (how === "app") void ipc.pushToast({ id: `sessions-open-${Date.now()}`, kind: "system", title: `Open « ${s.title} » in Claude`, subtitle: "It has no window of its own" }).catch(() => undefined);
+  } catch (e) {
+    void ipc.pushToast({ id: `sessions-open-${Date.now()}`, kind: "system", title: s.title, subtitle: String(e) }).catch(() => undefined);
   }
 }
 

@@ -509,14 +509,14 @@ function ClockFlyout({ timer, setTimer }: { timer: QuickTimer; setTimer: (timer:
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1 leading-tight">
-          <div className="font-semibold tabular-nums" style={{ fontSize: 30, letterSpacing: "-0.01em" }}>
+          <div className="font-semibold tabular-nums" style={{ fontSize: 26, letterSpacing: "-0.01em" }}>
             {formatTimeSeconds(date)}
           </div>
           <div className="mt-1 truncate lb-muted first-letter:uppercase" style={{ fontSize: "var(--lb-small)" }}>
             {formatFullDate(date)}
           </div>
         </div>
-        <svg width={84} height={84} viewBox="0 0 84 84" aria-hidden="true" className="shrink-0">
+        <svg width={64} height={64} viewBox="0 0 84 84" aria-hidden="true" className="shrink-0">
           <circle cx={42} cy={42} r={40.5} fill="currentColor" fillOpacity={0.06} stroke="currentColor" strokeOpacity={0.22} />
           <circle cx={42} cy={42} r={37} fill="none" stroke="currentColor" strokeOpacity={0.08} />
           {Array.from({ length: 12 }, (_, i) => (
