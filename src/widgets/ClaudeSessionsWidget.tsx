@@ -13,7 +13,9 @@ import { clearFinished, dotState, markRead, noteSessions, useUnread } from "../l
 import { barChildren, childSummary, groupState, nest, type SessionNode } from "../lib/sessionNesting";
 import type { ClaudeSession, ClaudeSessionsData, WidgetProps } from "../types/lucent";
 
-const MAX_DOTS = 6;
+// Richard, 2026-12-10: five dots « getting congested ». The bar keeps only sessions that are working or need him (a read,
+// finished one lives in the list), at most 4 dots, then « +N ».
+const MAX_DOTS = 4;
 // Every working dot pulses in step (Richard, 2026-12-09: « flick on the same rhythm ... rn it's a bit messy »). A CSS
 // animation starts when its dot mounts or turns « working », so dots drifted apart (59's per-render delay did not
 // fix that). After each render every running dot pulse gets the same start time on the document timeline.
@@ -83,7 +85,11 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
   const active = all.filter((s) => s.state !== "idle");
   const nodes = nest(all);
   const RANK = { waiting: 0, working: 1, done: 2, idle: 3 } as const;
-  const onBar = nodes.filter((n) => groupState(n) !== "idle").sort((a, b) => RANK[groupState(a)] - RANK[groupState(b)]);
+  const unread = useUnread();
+  const needsBar = (c: ClaudeSession) => c.state === "waiting" || c.state === "working" || unread.has(c.id);
+  const onBar = nodes
+    .filter((n) => needsBar(n.session) || barChildren(n).some(needsBar))
+    .sort((a, b) => RANK[groupState(a)] - RANK[groupState(b)]);
   const waiting = active.filter((s) => s.state === "waiting").length;
   const unconfigured = !preview && !data && (!configured || error?.includes("unconfigured"));
   const title = unconfigured
