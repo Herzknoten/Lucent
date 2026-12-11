@@ -296,6 +296,8 @@ pub fn run() {
             commands::get_secret_names,
             commands::focus_claude_session,
             commands::google_calendar_status,
+            commands::google_dashboard_client,
+            commands::import_google_client,
             commands::google_calendar_login,
             commands::google_calendar_logout,
             commands::google_calendars,

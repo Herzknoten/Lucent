@@ -1458,8 +1458,11 @@ function GoogleCalendarSection() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [dashboard, setDashboard] = useState<string | null>(null);
+  const [clientPath, setClientPath] = useState("");
   const load = () => void ipc.googleCalendarStatus().then(setStatus).catch((e) => setError(errorMessage(e)));
   useEffect(load, []);
+  useEffect(() => void ipc.googleDashboardClient().then(setDashboard).catch(() => undefined), []);
   const run = async (f: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
@@ -1488,6 +1491,32 @@ function GoogleCalendarSection() {
     >
       {status && (!status.hasClient || editing) ? (
         <div className="flex flex-col gap-2">
+          {dashboard && (
+            <div className="flex items-center gap-2 rounded-lg p-2.5 text-[12px]" style={{ background: "var(--lb-card)" }}>
+              <span className="min-w-0 flex-1">
+                <span className="block font-semibold">Use the Daily Dashboard's Google client</span>
+                <span className="block truncate lb-muted" title={dashboard}>
+                  Same client, your own sign-in (pick your Penn account). Lucent keeps a separate token.
+                </span>
+              </span>
+              <button className="lgs-primary lb-focus shrink-0 rounded-lg border-none px-3 py-1.5 text-[12px] font-semibold" disabled={busy} onClick={() => void run(async () => { await ipc.importGoogleClient(null); setEditing(false); })}>
+                Use it
+              </button>
+            </div>
+          )}
+          <div className="flex gap-2">
+            <input
+              className={field}
+              style={{ background: "var(--lb-card)" }}
+              placeholder="Or a client JSON file's path (Google's « Download JSON »)"
+              value={clientPath}
+              onChange={(e) => setClientPath(e.target.value)}
+            />
+            <button className="lgs-btn lb-focus shrink-0 rounded-lg border-none px-3 py-1.5 text-[12px]" disabled={busy || !clientPath.trim()} onClick={() => void run(async () => { await ipc.importGoogleClient(clientPath); setClientPath(""); setEditing(false); })}>
+              Import file
+            </button>
+          </div>
+          <div className="text-[11px] lb-faint">Or create one and paste its ID and secret:</div>
           <ol className="m-0 list-decimal ps-5 text-[12px] lb-muted">
             <li>In Google Cloud Console, create a project and enable the « Google Calendar API ».</li>
             <li>Set up the OAuth consent screen (External) and add your Google address as a test user.</li>

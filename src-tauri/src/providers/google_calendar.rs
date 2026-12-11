@@ -94,7 +94,8 @@ pub fn auth_url(client_id: &str, redirect: &str, challenge: &str, state: &str) -
             ("code_challenge_method", "S256"),
             ("state", state),
             ("access_type", "offline"),
-            ("prompt", "consent"),
+            // Account picker first: the client lives in Richard's personal project, he signs in with his Penn account.
+            ("prompt", "select_account consent"),
         ],
     )
     .map(String::from)
@@ -107,7 +108,11 @@ pub fn parse_callback(request_line: &str, state: &str) -> Result<String, String>
     let url = Url::parse(&format!("http://127.0.0.1{target}")).map_err(|e| e.to_string())?;
     let get = |k: &str| url.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.into_owned());
     if let Some(err) = get("error") {
-        return Err(if err == "access_denied" { "Sign-in was cancelled".into() } else { format!("Google refused the sign-in ({err})") });
+        return Err(match err.as_str() {
+            "access_denied" => "Sign-in was cancelled, or your organization blocked this app for Calendar".into(),
+            "admin_policy_enforced" | "org_internal" => "Access blocked by your organization (its Google Workspace admin does not allow this app)".into(),
+            _ => format!("Google refused the sign-in ({err})"),
+        });
     }
     if get("state").as_deref() != Some(state) {
         return Err("The sign-in answer did not match this request".into());
@@ -164,6 +169,40 @@ fn remember(token: &Value) -> Option<String> {
     let secs = token["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60);
     *TOKEN.lock() = Some((access.clone(), Instant::now() + Duration::from_secs(secs)));
     Some(access)
+}
+
+/// The Daily Dashboard's desktop client (Richard, 2026-12-10: « check how daily dashboard does it »): a « Desktop
+/// app » client in his personal Google Cloud project that his Penn account signs in to. Lucent reuses that client
+/// and gets its own refresh token; the dashboard's session file is never read.
+pub fn dashboard_client_file() -> Option<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("pi-dashboard-desktop").join("config").join("google-client.json");
+    p.is_file().then_some(p)
+}
+
+/// Pure: client ID and secret from Google's « Download JSON » (`installed` or `web`).
+pub fn parse_client_json(text: &str) -> Result<(String, String), String> {
+    let v: Value = serde_json::from_str(text).map_err(|_| "That file is not a Google OAuth client (JSON)".to_string())?;
+    let c = v.get("installed").or_else(|| v.get("web")).ok_or("That file has no « installed » or « web » client")?;
+    let id = c["client_id"].as_str().filter(|s| s.ends_with(".apps.googleusercontent.com")).ok_or("The client file has no client_id")?;
+    let secret = c["client_secret"].as_str().filter(|s| !s.is_empty()).ok_or("The client file has no client_secret")?;
+    Ok((id.to_string(), secret.to_string()))
+}
+
+/// Stores the client from a client JSON file (default: the Daily Dashboard's). Never logs or returns the secret.
+pub fn import_client(db: &Db, path: Option<&str>) -> R<()> {
+    let path = match path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => std::path::PathBuf::from(p.trim_matches('"')),
+        None => dashboard_client_file().ok_or("The Daily Dashboard's client file was not found")?,
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let (id, secret) = parse_client_json(&text)?;
+    secrets::set(db, CLIENT_ID, &id)?;
+    secrets::set(db, CLIENT_SECRET, &secret)?;
+    // A new client invalidates a token issued to the old one.
+    if secrets::get(db, REFRESH_TOKEN).is_some() {
+        logout(db)?;
+    }
+    Ok(())
 }
 
 /// The whole sign-in: consent in the browser, code for tokens, refresh token stored.
@@ -366,6 +405,14 @@ mod tests {
     fn pkce_s256() {
         // Expected from Python's hashlib + urlsafe_b64encode, unpadded (RFC 7636 §4.2).
         assert_eq!(challenge("lucent-pkce-test-verifier"), "9qDy1v8b3UjG3bJ8SRgmDbMrzdt9U2E0Gf9Eb5mRYpM");
+    }
+
+    #[test]
+    fn client_json() {
+        let f = r#"{"installed":{"client_id":"123-abc.apps.googleusercontent.com","project_id":"p","auth_uri":"https://accounts.google.com/o/oauth2/auth","client_secret":"GOCSPX-x","redirect_uris":["http://localhost"]}}"#;
+        assert_eq!(parse_client_json(f).unwrap(), ("123-abc.apps.googleusercontent.com".into(), "GOCSPX-x".into()));
+        assert!(parse_client_json(r#"{"web":{"client_id":"x"}}"#).is_err());
+        assert!(parse_client_json("nope").is_err());
     }
 
     #[test]

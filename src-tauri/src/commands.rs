@@ -1124,6 +1124,17 @@ pub async fn google_calendar_login(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// The Daily Dashboard's client file, when that app is installed (Settings offers to reuse it).
+#[tauri::command]
+pub fn google_dashboard_client() -> Option<String> {
+    crate::providers::google_calendar::dashboard_client_file().map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn import_google_client(state: State<'_, AppState>, path: Option<String>) -> Result<(), String> {
+    crate::providers::google_calendar::import_client(&state.db, path.as_deref())
+}
+
 #[tauri::command]
 pub async fn google_calendar_logout(app: AppHandle) -> Result<(), String> {
     crate::providers::google_calendar::logout(&app.state::<AppState>().db)?;
