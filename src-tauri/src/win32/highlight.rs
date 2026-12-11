@@ -7,7 +7,7 @@
 //! (DWMWA_EXTENDED_FRAME_BOUNDS), follows it on EVENT_OBJECT_LOCATIONCHANGE, hides while it is minimized or cloaked,
 //! and goes away on the first key press, click or wheel in that window, after 2 s on another window, or after 60 s.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
@@ -50,6 +50,9 @@ const WM_FOLLOW: u32 = WM_USER + 7;
 static RING: AtomicIsize = AtomicIsize::new(0);
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 static STARTED: Lazy<Mutex<Instant>> = Lazy::new(|| Mutex::new(Instant::now()));
+/// Each jump's number: only the latest jump's ring is published, and a ring only clears what is still its own
+/// (Codex review 2026-12-10, F13).
+static GEN: AtomicU64 = AtomicU64::new(0);
 
 /// Pure: how much of the pixel at (x, y) the ring covers, in a w x h box whose outer edge is a rounded rectangle of
 /// `radius`, the ring `band` px wide inside that edge (antialiased over one pixel).
@@ -74,25 +77,26 @@ pub fn ring_rect(frame: RECT, monitor: RECT, scale: f32) -> (RECT, bool) {
 
 /// Shows the ring around `target`, replacing any ring already up.
 pub fn show(target: HWND) {
-    let old = RING.swap(0, Ordering::SeqCst);
-    if old != 0 {
-        unsafe {
-            let _ = PostMessageW(Some(HWND(old as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
-    }
+    let generation = GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    spawn(target, generation);
+}
+
+fn spawn(target: HWND, generation: u64) {
     let target = target.0 as isize;
-    let _ = std::thread::Builder::new().name("lucent-highlight".into()).spawn(move || run(HWND(target as _)));
+    let _ = std::thread::Builder::new().name("lucent-highlight".into()).spawn(move || run(HWND(target as _), generation));
 }
 
 /// After a claude:// link: the Claude window it brings up within 3 s gets the ring.
 pub fn show_when_claude_comes_up() {
-    let _ = std::thread::Builder::new().name("lucent-highlight-wait".into()).spawn(|| {
+    let generation = GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    close_ring(); // the old ring goes now, not when the Claude window shows
+    let _ = std::thread::Builder::new().name("lucent-highlight-wait".into()).spawn(move || {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(3) {
+        while start.elapsed() < Duration::from_secs(3) && GEN.load(Ordering::SeqCst) == generation {
             std::thread::sleep(Duration::from_millis(100));
             let fg = unsafe { GetForegroundWindow() };
             if !fg.is_invalid() && super::apps_enum::claude_window_session(fg).is_some() {
-                show(fg);
+                spawn(fg, generation);
                 return;
             }
         }
@@ -250,7 +254,7 @@ fn cloaked(h: HWND) -> bool {
     unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut c as *mut u32 as _, size_of::<u32>() as u32) }.is_ok() && c != 0
 }
 
-fn run(target: HWND) {
+fn run(target: HWND, generation: u64) {
     unsafe {
         let Ok(instance) = GetModuleHandleW(None) else { return };
         let class = WNDCLASSW { lpfnWndProc: Some(wnd_proc), hInstance: instance.into(), lpszClassName: w!("LucentJumpRing"), ..Default::default() };
@@ -272,9 +276,18 @@ fn run(target: HWND) {
             return;
         };
         // A newer jump may have started meanwhile: the latest one wins.
-        if RING.compare_exchange(0, ring.0 as isize, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        if GEN.load(Ordering::SeqCst) != generation {
             let _ = DestroyWindow(ring);
             return;
+        }
+        let timer = SetTimer(Some(ring), 1, 40, None);
+        if timer == 0 {
+            let _ = DestroyWindow(ring); // without the tick nothing would ever take it down (F14)
+            return;
+        }
+        let old = RING.swap(ring.0 as isize, Ordering::SeqCst);
+        if old != 0 && old != ring.0 as isize {
+            let _ = PostMessageW(Some(HWND(old as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
         TARGET.store(target.0 as isize, Ordering::SeqCst);
         *STARTED.lock() = Instant::now();
@@ -283,7 +296,6 @@ fn run(target: HWND) {
         let follow = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(moved), pid, tid, WINEVENT_OUTOFCONTEXT);
         let keys: Option<HHOOK> = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(instance.into()), 0).ok();
         let mouse: Option<HHOOK> = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(instance.into()), 0).ok();
-        let timer = SetTimer(Some(ring), 1, 40, None);
 
         let start = Instant::now();
         let mut away: Option<Instant> = None;
@@ -341,7 +353,8 @@ fn run(target: HWND) {
 
         if tick(&mut bitmap) {
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            // 0 is WM_QUIT, -1 an error: both end here, through the cleanup below.
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 if (msg.message == WM_TIMER || msg.message == WM_FOLLOW) && msg.hwnd == ring {
                     if !tick(&mut bitmap) {
                         let _ = DestroyWindow(ring);
@@ -355,9 +368,7 @@ fn run(target: HWND) {
             let _ = DestroyWindow(ring);
         }
 
-        if timer != 0 {
-            let _ = KillTimer(Some(ring), 1);
-        }
+        let _ = KillTimer(Some(ring), 1);
         if let Some(h) = keys {
             let _ = UnhookWindowsHookEx(h);
         }
@@ -366,8 +377,10 @@ fn run(target: HWND) {
         }
         let _ = UnhookWinEvent(follow);
         drop(bitmap);
-        let _ = RING.compare_exchange(ring.0 as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
-        let _ = TARGET.compare_exchange(target.0 as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
+        // Clear only what is still ours: a newer ring may have taken over (same target or not).
+        if RING.compare_exchange(ring.0 as isize, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            TARGET.store(0, Ordering::SeqCst);
+        }
     }
 }
 

@@ -43,10 +43,24 @@ static API: Lazy<Mutex<Option<Api>>> = Lazy::new(|| Mutex::new(None));
 static WATCH: Lazy<Mutex<Vec<(String, PathBuf)>>> = Lazy::new(|| Mutex::new(Vec::new()));
 static KICK: AtomicBool = AtomicBool::new(true);
 static EVENTS_STARTED: AtomicBool = AtomicBool::new(false);
+/// Syncthing changed its configuration: the watcher re-reads folder paths before reopening.
+static REFRESH: AtomicBool = AtomicBool::new(false);
+/// One pause/resume transition at a time, panel and watcher alike: a read of « paused », the change and the
+/// ownership record happen together (Codex review 2026-12-10, F3).
+static TRANSITION: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
+/// At most this many folders under auto-pause (WaitForMultipleObjects takes 64 handles).
+const MAX_WATCHED: usize = 64;
 
 fn client(timeout: Duration) -> Client {
     // Loopback only: no system proxy, and Syncthing's own self-signed certificate when its GUI uses HTTPS.
-    Client::builder().no_proxy().timeout(timeout).tls_danger_accept_invalid_certs(true).build().unwrap_or_default()
+    // Never follow a redirect: the key header would go with it (reqwest keeps custom headers across hosts).
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .tls_danger_accept_invalid_certs(true)
+        .build()
+        .expect("static Syncthing client")
 }
 
 #[derive(Clone)]
@@ -113,9 +127,13 @@ async fn call_with(client: &Client, method: Method, path: &str, body: Option<&Va
             }
             return Err("Syncthing refused Lucent's key".into());
         }
+        if status.is_redirection() {
+            return Err(format!("Syncthing answered {status}"));
+        }
         let text = res.text().await.map_err(|e| e.to_string())?;
         if !status.is_success() {
-            let why: String = text.trim().chars().take(200).collect();
+            // Its own message (« folder path missing »…), never the key, should one ever be echoed back.
+            let why: String = text.replace(&api.key, "…").trim().chars().take(200).collect();
             return Err(if why.is_empty() { format!("Syncthing answered {status}") } else { format!("Syncthing: {why}") });
         }
         return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
@@ -235,8 +253,18 @@ fn helds(db: &Db) -> BTreeMap<String, Held> {
     db.kv_get(HELD_KEY).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
-fn save_helds(db: &Db, map: &BTreeMap<String, Held>) {
-    let _ = db.kv_set(HELD_KEY, &serde_json::to_string(map).unwrap_or_default());
+fn save_helds(db: &Db, map: &BTreeMap<String, Held>) -> R<()> {
+    db.kv_set(HELD_KEY, &serde_json::to_string(map).unwrap_or_default()).map_err(|e| e.to_string())
+}
+
+/// One folder's ownership record, read and written fresh (never a stale snapshot of the whole map).
+fn set_held(db: &Db, id: &str, held: Option<Held>) -> R<()> {
+    let mut map = helds(db);
+    match held {
+        Some(h) => map.insert(id.to_string(), h),
+        None => map.remove(id),
+    };
+    save_helds(db, &map)
 }
 
 pub async fn overview(app: &AppHandle) -> R<Overview> {
@@ -274,12 +302,24 @@ pub async fn overview(app: &AppHandle) -> R<Overview> {
             }
         })
         .collect();
-    refresh_watch(&folders);
+    refresh_watch(app, &folders);
     Ok(Overview { folders, devices })
 }
 
+/// Pure: a folder id Lucent may put in a request path: one segment of plain characters (no separators or dot
+/// segments a router could resolve to another folder's route).
+pub fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id != "." && id != ".." && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
 fn editable(id: &str) -> R<()> {
-    if owned_by_syncfit(id) { Err("This folder belongs to syncfit: Lucent never changes it".into()) } else { Ok(()) }
+    if !plain_id(id) {
+        Err("Lucent only changes folders with a plain id".into())
+    } else if owned_by_syncfit(id) {
+        Err("This folder belongs to syncfit: Lucent never changes it".into())
+    } else {
+        Ok(())
+    }
 }
 
 async fn set_paused_raw(id: &str, paused: bool) -> R<()> {
@@ -294,16 +334,15 @@ async fn set_paused_raw(id: &str, paused: bool) -> R<()> {
 /// Pause or Resume pressed in the panel.
 pub async fn set_paused(app: &AppHandle, id: &str, paused: bool) -> R<()> {
     editable(id)?;
+    let _turn = TRANSITION.lock().await;
     set_paused_raw(id, paused).await?;
     let db = &app.state::<crate::AppState>().db;
-    let mut held = helds(db);
+    let held = helds(db).remove(id);
     if paused {
-        held.remove(id); // his own pause from now on: Lucent never resumes it
-    } else if let Some(h) = held.get_mut(id) {
-        h.overridden = true;
+        set_held(db, id, None)?; // his own pause from now on: Lucent never resumes it
+    } else if let Some(h) = held {
+        set_held(db, id, Some(Held { overridden: true, ..h }))?;
     }
-    save_helds(db, &held);
-    KICK.store(true, Ordering::Relaxed);
     Ok(())
 }
 
@@ -315,20 +354,23 @@ pub async fn rescan(id: &str) -> R<()> {
 pub async fn set_auto_pause(app: &AppHandle, id: &str, on: bool) -> R<()> {
     editable(id)?;
     let db = &app.state::<crate::AppState>().db;
-    let mut list = autos(db);
-    list.retain(|x| x != id);
-    if on {
-        list.push(id.to_string());
-    }
-    db.kv_set(AUTO_KEY, &serde_json::to_string(&list).unwrap_or_default()).map_err(|e| e.to_string())?;
-    if !on {
-        let mut held = helds(db);
-        if let Some(h) = held.remove(id) {
-            save_helds(db, &held);
-            if !h.overridden {
-                set_paused_raw(id, false).await?;
+    {
+        let _turn = TRANSITION.lock().await;
+        if !on {
+            // Release Lucent's own pause first; on failure both records stay, so nothing is stranded (F4).
+            if let Some(h) = helds(db).remove(id) {
+                if !h.overridden {
+                    set_paused_raw(id, false).await?;
+                }
+                set_held(db, id, None)?;
             }
         }
+        let mut list = autos(db);
+        list.retain(|x| x != id);
+        if on {
+            list.push(id.to_string());
+        }
+        db.kv_set(AUTO_KEY, &serde_json::to_string(&list).unwrap_or_default()).map_err(|e| e.to_string())?;
     }
     overview(app).await.map(|_| ())
 }
@@ -346,8 +388,9 @@ pub fn new_id(label: &str, suffix: &str) -> String {
         }
     }
     let slug: String = slug.trim_end_matches('-').chars().take(32).collect();
-    let slug = if slug.is_empty() || owned_by_syncfit(&slug) { format!("folder-{slug}") } else { slug };
-    format!("{}-{suffix}", slug.trim_end_matches('-'))
+    let id = format!("{}-{suffix}", slug.trim_end_matches('-'));
+    // « fit » + suffix would read as syncfit's « fit-… »: such ids are prefixed.
+    if slug.is_empty() || owned_by_syncfit(&id) { format!("folder-{}", id.trim_start_matches('-')) } else { id }
 }
 
 fn suffix() -> String {
@@ -397,7 +440,8 @@ pub async fn add_folder(app: &AppHandle, label: &str, path: &str, kind: &str, de
     if !folder.is_object() {
         folder = json!({});
     }
-    let id = new_id(label, &suffix());
+    let taken: Vec<String> = current.as_array().into_iter().flatten().map(|f| s(f, "id")).collect();
+    let id = (0..8).map(|_| new_id(label, &suffix())).find(|id| !taken.contains(id)).ok_or("Could not find a free folder id")?;
     folder["id"] = json!(id);
     folder["label"] = json!(label);
     folder["path"] = json!(path);
@@ -412,11 +456,10 @@ pub async fn add_folder(app: &AppHandle, label: &str, path: &str, kind: &str, de
 /// « Stop syncing »: removes the folder from Syncthing only; the files on disk stay.
 pub async fn remove_folder(app: &AppHandle, id: &str) -> R<()> {
     editable(id)?;
+    let _turn = TRANSITION.lock().await;
     call(Method::DELETE, &format!("/rest/config/folders/{}", enc(id)), None).await?;
     let db = &app.state::<crate::AppState>().db;
-    let mut held = helds(db);
-    held.remove(id);
-    save_helds(db, &held);
+    let _ = set_held(db, id, None);
     let mut list = autos(db);
     list.retain(|x| x != id);
     let _ = db.kv_set(AUTO_KEY, &serde_json::to_string(&list).unwrap_or_default());
@@ -463,7 +506,7 @@ fn start_events(app: AppHandle) {
         loop {
             if !primed {
                 // Start from the newest event: nothing old is replayed.
-                match call_with(&CLIENT, Method::GET, "/rest/events?limit=1&timeout=0", None).await {
+                match call_with(&CLIENT, Method::GET, &format!("/rest/events?limit=1&timeout=0&events={EVENTS}"), None).await {
                     Ok(v) => {
                         since = v.as_array().and_then(|a| a.last()).and_then(|e| e.get("id")).and_then(Value::as_u64).unwrap_or(0);
                         primed = true;
@@ -486,6 +529,7 @@ fn start_events(app: AppHandle) {
                     }
                     if !list.is_empty() {
                         if list.iter().any(|e| e.get("type").and_then(Value::as_str) == Some("ConfigSaved")) {
+                            REFRESH.store(true, Ordering::Relaxed);
                             KICK.store(true, Ordering::Relaxed);
                         }
                         let _ = app.emit("syncthing:changed", ());
@@ -513,29 +557,50 @@ pub fn office_lock(name: &str) -> Option<&str> {
     OFFICE.contains(&ext.as_str()).then_some(rest)
 }
 
-/// The first Office lock file in the folder's tree (Syncthing's own folders skipped, at most 50 000 entries).
-pub fn find_lock(root: &Path) -> Option<String> {
+/// What a look through a folder's tree found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Scan {
+    Lock(String),
+    /// Every directory read, no lock file.
+    Clear,
+    /// A directory could not be read, or the tree is too big: not proof that the document was closed (F6).
+    Incomplete,
+}
+
+/// Office lock files in the folder's tree (Syncthing's own .stfolder / .stversions skipped, at most 50 000 entries).
+pub fn find_lock(root: &Path) -> Scan {
     let mut stack = vec![root.to_path_buf()];
     let mut seen = 0usize;
+    let mut complete = true;
     while let Some(dir) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else { continue };
-        for e in read.flatten() {
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            complete = false;
+            continue;
+        };
+        for e in read {
+            let Ok(e) = e else {
+                complete = false;
+                continue;
+            };
             seen += 1;
             if seen > 50_000 {
-                return None;
+                return Scan::Incomplete;
             }
             let name = e.file_name().to_string_lossy().into_owned();
-            let Ok(kind) = e.file_type() else { continue };
+            let Ok(kind) = e.file_type() else {
+                complete = false;
+                continue;
+            };
             if kind.is_dir() {
-                if !name.starts_with(".st") {
+                if name != ".stfolder" && name != ".stversions" {
                     stack.push(e.path());
                 }
             } else if let Some(doc) = office_lock(&name) {
-                return Some(doc.to_string());
+                return Scan::Lock(doc.to_string());
             }
         }
     }
-    None
+    if complete { Scan::Clear } else { Scan::Incomplete }
 }
 
 #[derive(Debug, PartialEq)]
@@ -587,8 +652,15 @@ fn expand(path: &str) -> PathBuf {
     }
 }
 
-fn refresh_watch(folders: &[Folder]) {
-    let next: Vec<(String, PathBuf)> = folders.iter().filter(|f| f.auto_pause).map(|f| (f.id.clone(), expand(&f.path))).collect();
+fn refresh_watch(app: &AppHandle, folders: &[Folder]) {
+    // The opt-ins as stored now, not as this (possibly older) overview read them (F10).
+    let auto = autos(&app.state::<crate::AppState>().db);
+    let next: Vec<(String, PathBuf)> = folders
+        .iter()
+        .filter(|f| !f.locked && auto.contains(&f.id))
+        .map(|f| (f.id.clone(), expand(&f.path)))
+        .take(MAX_WATCHED)
+        .collect();
     let mut cur = WATCH.lock();
     if *cur != next {
         *cur = next;
@@ -596,68 +668,85 @@ fn refresh_watch(folders: &[Folder]) {
     }
 }
 
-fn evaluate(app: &AppHandle, list: &[(String, PathBuf)], clear_since: &mut HashMap<String, Instant>) -> bool {
+/// One folder's turn, under TRANSITION: everything is read fresh (opt-in, ownership, « paused ») and the ownership
+/// record is written before Syncthing is asked to pause (F3, F5). Returns whether a resume is still settling.
+fn evaluate_one(app: &AppHandle, id: &str, path: &Path, clear_since: &mut HashMap<String, Instant>) -> (bool, bool) {
     let db = &app.state::<crate::AppState>().db;
-    let mut held = helds(db);
+    let scan = find_lock(path);
+    let lock = match &scan {
+        Scan::Lock(f) => Some(f.clone()),
+        Scan::Clear => None,
+        Scan::Incomplete => {
+            clear_since.remove(id);
+            return (helds(db).contains_key(id), false); // keep whatever holds; look again soon
+        }
+    };
+    let _turn = TRANSITION.blocking_lock();
+    let held = helds(db).get(id).cloned();
+    if lock.is_some() {
+        clear_since.remove(id);
+        if !autos(db).contains(&id.to_string()) {
+            return (false, false); // auto-pause was turned off meanwhile
+        }
+    }
+    if lock.is_none() && held.is_none() {
+        clear_since.remove(id);
+        return (false, false);
+    }
+    let Ok(cfg) = tauri::async_runtime::block_on(call(Method::GET, &format!("/rest/config/folders/{}", enc(id)), None)) else { return (held.is_some(), false) };
+    let paused = cfg.get("paused").and_then(Value::as_bool).unwrap_or(false);
+    let clear_for = if lock.is_none() { clear_since.entry(id.to_string()).or_insert_with(Instant::now).elapsed() } else { Duration::ZERO };
     let mut changed = false;
-    let mut pending = false;
-    for (id, path) in list {
-        let lock = find_lock(path);
-        if lock.is_some() {
+    match decide(lock.as_deref(), paused, held.as_ref(), clear_for) {
+        Act::Nothing => {}
+        Act::Pause(file) => {
+            // Ownership first: should Lucent stop right after the pause, the record already says it is ours.
+            if set_held(db, id, Some(Held { file, overridden: false })).is_ok() {
+                if tauri::async_runtime::block_on(set_paused_raw(id, true)).is_err() {
+                    let _ = set_held(db, id, None);
+                }
+                changed = true;
+            }
+        }
+        Act::Note(file) => changed = set_held(db, id, Some(Held { file, overridden: false })).is_ok(),
+        Act::Override => changed = set_held(db, id, held.map(|h| Held { overridden: true, ..h })).is_ok(),
+        Act::Forget => {
+            changed = set_held(db, id, None).is_ok();
             clear_since.remove(id);
         }
-        let h = held.get(id).cloned();
-        if lock.is_none() && h.is_none() {
-            continue;
-        }
-        let Ok(cfg) = tauri::async_runtime::block_on(call(Method::GET, &format!("/rest/config/folders/{}", enc(id)), None)) else { continue };
-        let paused = cfg.get("paused").and_then(Value::as_bool).unwrap_or(false);
-        let clear_for = if lock.is_none() { clear_since.entry(id.clone()).or_insert_with(Instant::now).elapsed() } else { Duration::ZERO };
-        match decide(lock.as_deref(), paused, h.as_ref(), clear_for) {
-            Act::Nothing => {
-                if lock.is_none() && h.is_some() {
-                    pending = true; // settling
-                }
-            }
-            Act::Pause(file) => {
-                if tauri::async_runtime::block_on(set_paused_raw(id, true)).is_ok() {
-                    held.insert(id.clone(), Held { file, overridden: false });
-                    changed = true;
-                }
-            }
-            Act::Note(file) => {
-                held.insert(id.clone(), Held { file, overridden: false });
-                changed = true;
-            }
-            Act::Override => {
-                if let Some(h) = held.get_mut(id) {
-                    h.overridden = true;
-                }
-                changed = true;
-            }
-            Act::Forget => {
-                held.remove(id);
+        Act::Resume => {
+            if tauri::async_runtime::block_on(set_paused_raw(id, false)).is_ok() {
+                let _ = set_held(db, id, None);
                 clear_since.remove(id);
                 changed = true;
             }
-            Act::Resume => {
-                if tauri::async_runtime::block_on(set_paused_raw(id, false)).is_ok() {
-                    held.remove(id);
-                    clear_since.remove(id);
-                    changed = true;
-                }
-            }
         }
     }
+    let settling = lock.is_none() && helds(db).contains_key(id);
+    (settling, changed)
+}
+
+fn evaluate(app: &AppHandle, list: &[(String, PathBuf)], clear_since: &mut HashMap<String, Instant>) -> bool {
+    let mut pending = false;
+    let mut changed = false;
+    for (id, path) in list {
+        let (p, c) = evaluate_one(app, id, path, clear_since);
+        pending |= p;
+        changed |= c;
+    }
     if changed {
-        save_helds(db, &held);
         let _ = app.emit("syncthing:changed", ());
     }
     pending
 }
 
-/// The auto-pause watcher. It reads the folders once at start (if any is under auto-pause), then sleeps on change
-/// notifications over those trees; a 2 s tick only runs while a resume is settling.
+/// Re-reads Syncthing's folders (paths, opt-ins) into WATCH; false while Syncthing is unreachable.
+fn reload(app: &AppHandle) -> bool {
+    tauri::async_runtime::block_on(overview(app)).is_ok()
+}
+
+/// The auto-pause watcher. It reads the folders at start (when any is under auto-pause or held), then sleeps on
+/// change notifications over those trees; a 2 s tick only runs while a resume is settling or a scan was incomplete.
 pub fn start(app: AppHandle) {
     use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows::Win32::Storage::FileSystem::{FILE_NOTIFY_CHANGE_FILE_NAME, FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification};
@@ -665,27 +754,30 @@ pub fn start(app: AppHandle) {
     use windows::core::PCWSTR;
 
     let _ = std::thread::Builder::new().name("lucent-syncthing".into()).spawn(move || {
-        {
+        let wanted = |app: &AppHandle| {
             let db = &app.state::<crate::AppState>().db;
-            if !autos(db).is_empty() || !helds(db).is_empty() {
-                let _ = tauri::async_runtime::block_on(overview(&app));
-            }
-        }
+            !autos(db).is_empty() || !helds(db).is_empty()
+        };
+        let mut loaded = wanted(&app) && reload(&app);
         let mut clear_since: HashMap<String, Instant> = HashMap::new();
         loop {
             KICK.store(false, Ordering::Relaxed);
+            // Syncthing's configuration changed (a path moved): read it again before watching (F10).
+            if REFRESH.swap(false, Ordering::Relaxed) && wanted(&app) {
+                loaded = reload(&app);
+            }
             let list = WATCH.lock().clone();
             if list.is_empty() {
-                // Nothing to watch: wait for the panel to turn auto-pause on (or Syncthing to come up for a hold).
-                for _ in 0..30 {
+                // Nothing watched yet: Syncthing may simply not be up (F9). Retry every 30 s while anything is opted
+                // in or held; otherwise wait for the panel to turn auto-pause on.
+                for _ in 0..15 {
                     std::thread::sleep(Duration::from_secs(2));
                     if KICK.load(Ordering::Relaxed) {
                         break;
                     }
                 }
-                let db = &app.state::<crate::AppState>().db;
-                if !helds(db).is_empty() && WATCH.lock().is_empty() {
-                    let _ = tauri::async_runtime::block_on(overview(&app));
+                if wanted(&app) && (!loaded || WATCH.lock().is_empty()) {
+                    loaded = reload(&app);
                 }
                 continue;
             }
@@ -698,6 +790,7 @@ pub fn start(app: AppHandle) {
                 .collect();
             let mut pending = evaluate(&app, &list, &mut clear_since);
             let mut idle_ticks = 0u32;
+            let mut failed = false;
             while !KICK.load(Ordering::Relaxed) {
                 if handles.is_empty() {
                     std::thread::sleep(Duration::from_secs(10));
@@ -716,10 +809,12 @@ pub fn start(app: AppHandle) {
                 }
                 let i = woke.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
                 if i >= handles.len() {
-                    break; // failed or abandoned: reopen
+                    failed = true; // failed or abandoned: reopen, after a pause (no hot loop, F12)
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(300)); // Office writes the lock and the temp files together
                 if unsafe { FindNextChangeNotification(handles[i]) }.is_err() {
+                    failed = true;
                     break;
                 }
                 pending = evaluate(&app, &list, &mut clear_since);
@@ -728,6 +823,9 @@ pub fn start(app: AppHandle) {
                 unsafe {
                     let _ = FindCloseChangeNotification(h);
                 }
+            }
+            if failed {
+                std::thread::sleep(Duration::from_secs(5));
             }
         }
     });
@@ -769,8 +867,11 @@ fn run_entries() -> Vec<String> {
             let mut data = vec![0u8; 4096];
             let mut data_len = data.len() as u32;
             let r = RegEnumValueW(key, i, Some(windows::core::PWSTR(name.as_mut_ptr())), &mut name_len, None, None, Some(data.as_mut_ptr()), Some(&mut data_len));
-            if r.is_err() {
+            if r == windows::Win32::Foundation::ERROR_NO_MORE_ITEMS {
                 break;
+            }
+            if r.is_err() {
+                continue; // a value too big for the buffers (not Syncthing's): skip it (F15)
             }
             let units: Vec<u16> = data[..data_len as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             out.push(super::from_wide(&units));
@@ -806,6 +907,27 @@ mod tests {
         assert_eq!(parse_gui(tls), Some(("https://127.0.0.1:8384".into(), "k".into())));
         assert_eq!(parse_gui(r#"<gui><apikey>bad key"</apikey></gui>"#), None);
         assert_eq!(parse_gui("<configuration/>"), None);
+    }
+
+    #[test]
+    fn only_plain_single_segment_ids_reach_a_request_path() {
+        assert!(plain_id("ur9r9-veswm") && plain_id("pitchcomp-nclh") && plain_id("a.b_c"));
+        for bad in ["", ".", "..", "a/b", "a\\b", "x/../rec-dev-send", "a%2Fb", "a b"] {
+            assert!(!plain_id(bad) && editable(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_tree_scan_finds_locks_and_only_calls_a_complete_one_clear() {
+        let root = std::env::temp_dir().join(format!("lucent-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("deck").join(".stversions")).unwrap();
+        std::fs::write(root.join("deck").join(".stversions").join("~$Old.pptx"), "").unwrap();
+        assert_eq!(find_lock(&root), Scan::Clear, "Syncthing's versions folder is not looked into");
+        std::fs::write(root.join("deck").join("~$Deck.pptx"), "").unwrap();
+        assert_eq!(find_lock(&root), Scan::Lock("Deck.pptx".into()));
+        assert_eq!(find_lock(&root.join("missing")), Scan::Incomplete);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -867,6 +989,8 @@ mod tests {
         assert_eq!(new_id("  Deck (v2)!! ", "aaaaa"), "deck-v2-aaaaa");
         assert_eq!(new_id("日本", "aaaaa"), "folder-aaaaa");
         assert_eq!(new_id("rec-dev-thing", "aaaaa"), "folder-rec-dev-thing-aaaaa");
+        assert_eq!(new_id("fit", "aaaaa"), "folder-fit-aaaaa", "« fit » plus the suffix would look like syncfit's");
+        assert_eq!(new_id("Rec Dev", "aaaaa"), "folder-rec-dev-aaaaa");
         assert_eq!(suffix().len(), 5);
     }
 
