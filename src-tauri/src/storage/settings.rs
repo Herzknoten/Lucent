@@ -537,6 +537,15 @@ impl Settings {
     }
 
     /// A full-width bar: the setting on a top / bottom dock (side docks stay columns).
+/// The full bar's own strip for the day timeline, logical px (Richard, 2026-12-10: « claim a bigger space … on top of
+    /// the top limit of the bar … cuz rn it looks not evenly split »): the bar grows by it, the icons stay centred.
+    pub const TIMELINE_STRIP: f64 = 8.0;
+
+    /// The bar's height: the size preset, plus the timeline strip on a full horizontal bar that shows it.
+    pub fn bar_height(&self) -> f64 {
+        self.dock_height() + if self.full_bar() && self.bar_timeline { Self::TIMELINE_STRIP } else { 0.0 }
+    }
+
     pub fn full_bar(&self) -> bool {
         self.full_width && !matches!(self.position.as_str(), "left" | "right")
     }
@@ -606,6 +615,24 @@ mod tests {
         assert_eq!(s.time_format, "24h");
         let (s, _) = Settings::parse(r#"{"schema":8,"timeFormat":"25h"}"#);
         assert_eq!((s.time_format.as_str(), d.time_format.as_str()), ("auto", "auto"));
+    }
+
+    #[test]
+    fn the_full_bar_grows_by_the_timeline_strip_only_when_it_shows() {
+        let mut s = Settings::default();
+        s.size = "medium".into();
+        s.position = "bottom".into();
+        s.full_width = true;
+        s.bar_timeline = true;
+        assert_eq!(s.bar_height(), 56.0);
+        s.bar_timeline = false;
+        assert_eq!(s.bar_height(), 48.0);
+        s.bar_timeline = true;
+        s.full_width = false;
+        assert_eq!(s.bar_height(), 48.0, "the floating dock has no timeline");
+        s.full_width = true;
+        s.position = "left".into();
+        assert_eq!(s.bar_height(), 48.0, "nor does a side bar");
     }
 
     #[test]

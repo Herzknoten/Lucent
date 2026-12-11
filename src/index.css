@@ -2242,7 +2242,8 @@ html[data-eco="true"] .lb-stack-pulse {
 /* Day timeline (BarEdge): a 3 px rounded track at rest, 6 px with hour labels and a card while hovered. The hover band
    is 8 px, mostly the bar's own padding, so the tiles keep their clicks. */
 /* A thin hit area (5 px) that stays clear of the icon row: crossing it on the way to an app does nothing. */
-.lb-timeline { position: absolute; inset-inline: 10px; height: 5px; }
+/* Its own 8 px strip (--lb-strip, DockContainer) on the bar's inner side, the track centred in it. */
+.lb-timeline { position: absolute; inset-inline: 10px; height: var(--lb-strip, 5px); }
 .lb-edge[data-edge="top"] .lb-timeline { top: 0; }
 .lb-edge[data-edge="bottom"] .lb-timeline { bottom: 0; }
 .lb-timeline-track {
@@ -2250,9 +2251,11 @@ html[data-eco="true"] .lb-stack-pulse {
   background: color-mix(in srgb, var(--lb-text) 12%, transparent);
   transition: height 160ms ease, top 160ms ease, bottom 160ms ease;
 }
-.lb-edge[data-edge="top"] .lb-timeline-track { top: 2px; }
-.lb-edge[data-edge="bottom"] .lb-timeline-track { bottom: 2px; }
+.lb-edge[data-edge="top"] .lb-timeline-track { top: calc(50% - 1.5px); }
+.lb-edge[data-edge="bottom"] .lb-timeline-track { bottom: calc(50% - 1.5px); }
 .lb-timeline[data-pinned] .lb-timeline-track { height: 6px; }
+.lb-edge[data-edge="top"] .lb-timeline[data-pinned] .lb-timeline-track { top: calc(50% - 3px); }
+.lb-edge[data-edge="bottom"] .lb-timeline[data-pinned] .lb-timeline-track { bottom: calc(50% - 3px); }
 .lb-timeline-past { position: absolute; inset-block: 0; left: 0; border-radius: 999px 0 0 999px; background: color-mix(in srgb, var(--lb-text) 6%, transparent); }
 /* Free stretches: a brighter neutral, so green on the edge only ever means « a Claude session finished » (2026-12-09). */
 .lb-timeline-gap { position: absolute; inset-block: 0; border-radius: 999px; background: color-mix(in srgb, var(--lb-text) 24%, transparent); }

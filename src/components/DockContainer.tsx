@@ -48,6 +48,9 @@ import { SearchWidget } from "../widgets/SearchWidget";
 import type { LayoutItem, Span } from "../types/lucent";
 import { isRtl } from "../lib/rtl";
 
+/** The full bar's timeline strip, logical px: `Settings::TIMELINE_STRIP` in settings.rs (the window and reserved band). */
+const TIMELINE_STRIP = 8;
+
 const SPRING = "transform 280ms cubic-bezier(0.2, 0.9, 0.3, 1.15)";
 
 type Drag =
@@ -814,6 +817,7 @@ export function DockContainer() {
   }, [acrylic, dockRadius]);
   const snapDy = drag?.kind === "snap" ? drag.dy : 0;
   const ambientVars = Object.fromEntries([0, 1, 2].map((i) => [`--lb-amb-${i + 1}`, ambient[i] ?? ambient[0] ?? "transparent"]));
+  const timelineStrip = full && !vertical && settings?.barTimeline !== false;
   const pillStyle: CSSProperties = {
     ...ambientVars,
     ["--lb-radius" as string]: `${dockRadius}px`,
@@ -829,11 +833,23 @@ export function DockContainer() {
       ["--lb-gap" as string]: "4px",
       ["--lb-padding-x" as string]: "8px",
     }),
+    // The day timeline's own strip on the screen-centre side (TIMELINE_STRIP in settings.rs): the bar is that much
+    // taller and the icon row keeps equal margins below it.
+    ...(timelineStrip && {
+      ["--lb-height" as string]: `${size.height + TIMELINE_STRIP}px`,
+      ["--lb-strip" as string]: `${TIMELINE_STRIP}px`,
+    }),
     ...(vertical && { ["--lb-height" as string]: `${size.height * SIDE_SCALE}px`, ["--lb-icon" as string]: `${Math.round(size.icon * SIDE_SCALE)}px` }),
     height: vertical ? undefined : "var(--lb-height)",
     width: vertical ? "var(--lb-height)" : full ? "100%" : undefined,
     justifyContent: full ? "center" : undefined,
-    padding: vertical ? "var(--lb-padding-x) var(--lb-padding)" : "var(--lb-padding) var(--lb-padding-x)",
+    padding: vertical
+      ? "var(--lb-padding-x) var(--lb-padding)"
+      : timelineStrip
+        ? position === "bottom"
+          ? "calc(var(--lb-padding) + var(--lb-strip)) var(--lb-padding-x) var(--lb-padding)"
+          : "var(--lb-padding) var(--lb-padding-x) calc(var(--lb-padding) + var(--lb-strip))"
+        : "var(--lb-padding) var(--lb-padding-x)",
     maxWidth: "100%",
     maxHeight: "100%",
     // Exit: quick ease-in sink toward the edge with a soft blur (done before the backend's 300 ms

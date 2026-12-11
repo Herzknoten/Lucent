@@ -191,7 +191,7 @@ pub fn layout_windows(app: &AppHandle) -> Option<DockLayout> {
     let mon_pos = monitor.position();
     let mon_size = monitor.size();
     let edge = DockEdge::parse(&settings.position);
-    let dock_h = settings.dock_height();
+    let dock_h = settings.bar_height();
     let margin = settings.edge_offset();
 
     let monitor_rect = MonitorRect { x: mon_pos.x, y: mon_pos.y, width: mon_size.width, height: mon_size.height };
