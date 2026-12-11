@@ -1,12 +1,16 @@
 // The full bar's inner edge (Richard, 2026-12-09), two quiet layers:
-//  * Day timeline: a hairline from the morning to midnight, today's calendar events as segments, a tick for now,
-//    free stretches of 90 min or more faintly lit (room for deep work). Hover a segment for its title and time.
+//  * Day timeline: a thin track from the morning to midnight, today's calendar events as rounded segments, a dot for
+//    now, notches every three hours, free stretches of 90 min or more faintly lit (room for deep work), the run-up to
+//    a meeting within the hour, a live meeting filling as it goes. Hovering grows it, shows the hours and a card for
+//    the moment under the cursor (the event, or how long is free); a click opens the event (Richard, 2026-12-10).
 //  * Edge glow: one soft colour for the most urgent signal: a meeting about to start (amber, breathing), a failed
 //    check on an open pull request (red), a focus session (accent), a Claude session that just finished (green, until a Claude window is in front or the session resumes, 2 min at most). Calm by default: nothing, most of the time.
 // The glow sits on the bar's screen-side edge, the timeline on the inner one. Both switch off from the bar's menu
 // (« Bar extras ») or Settings › Bar features, and blank their text while presenting.
 
+import { useState } from "react";
 import { useNow, useProvider, useSettings } from "../lib/hooks";
+import { ipc } from "../lib/ipc";
 import { readTimers } from "../lib/nowSlot";
 import { usePresenting } from "../lib/presenting";
 import { FINISH_GLOW_MS, useSessionFinished } from "../lib/sessionsSignal";
@@ -63,7 +67,8 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
   const prs = useProvider<GithubPrsData>("github_prs");
   const glowOn = glowWanted && !presenting;
 
-  const events = calendar.isSample ? [] : calendar.data?.events ?? [];
+  // The live bar never shows sample meetings; the design preview page does.
+  const events = calendar.isSample && !location.pathname.includes("__preview") ? [] : calendar.data?.events ?? [];
   let focusing = false;
   if (glowOn) try {
     focusing = readTimers(window.localStorage, nowMs).some((t) => t.label.startsWith("Focus") && (t.endsAt ?? 0) > nowMs);
@@ -83,8 +88,6 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
   // 7:00 to midnight, earlier when the day starts earlier.
   const from = Math.min(dayStart + 7 * HOUR, today[0]?.start ?? Infinity, nowMs - HOUR);
   const to = dayEnd;
-  const pct = (ms: number) => Math.min(100, Math.max(0, ((ms - from) / (to - from)) * 100));
-
   // Free stretches from now on, between the events, until 23:00.
   const gaps: [number, number][] = [];
   let cursor = nowMs;
@@ -101,30 +104,111 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
         <div className="lb-edge-glow" data-glow={glow.kind} />
       </div>
     )}
-    <div aria-hidden={presenting || undefined} className="lb-edge pointer-events-none absolute inset-x-0" data-edge={position === "bottom" ? "top" : "bottom"}>
-      {timelineOn && (
-        <div className="lb-timeline" data-testid="bar-timeline">
+    {timelineOn && (
+      <DayTimeline edge={position === "bottom" ? "top" : "bottom"} today={today} gaps={gaps} from={from} to={to} nowMs={nowMs} presenting={presenting} />
+    )}
+    </>
+  );
+}
+
+type Slot = { e: CalendarEvent; start: number; end: number };
+
+function span(ms: number): string {
+  const m = Math.round(Math.abs(ms) / MIN);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+}
+
+/** What the hover card says about the moment `at`: the event under it, else the free stretch around it. */
+export function describe(at: number, today: Slot[], nowMs: number, dayEnd: number): { title: string; detail: string; event?: CalendarEvent } {
+  const hit = today.filter((x) => x.start <= at && at < x.end).sort((a, b) => b.start - a.start)[0];
+  if (hit) {
+    const when = `${timeOf(hit.start)} to ${timeOf(hit.end)}`;
+    const rel =
+      hit.end <= nowMs ? `ended ${span(nowMs - hit.end)} ago`
+      : hit.start <= nowMs ? `now, ${span(hit.end - nowMs)} left`
+      : `in ${span(hit.start - nowMs)}`;
+    return { title: hit.e.title || "Busy", detail: `${when} · ${rel}${hit.e.location ? ` · ${hit.e.location}` : ""}`, event: hit.e };
+  }
+  const before = today.filter((x) => x.end <= at).reduce((m, x) => Math.max(m, x.end), -Infinity);
+  const after = today.filter((x) => x.start > at).reduce((m, x) => Math.min(m, x.start), Infinity);
+  if (at < nowMs) return { title: timeOf(at), detail: "Earlier today, nothing booked" };
+  const start = Math.max(before, nowMs);
+  const end = Math.min(after, dayEnd);
+  const title = after === Infinity ? "Free for the rest of the day" : `Free until ${timeOf(after)}`;
+  return { title, detail: `${start === nowMs ? "From now" : `From ${timeOf(start)}`} · ${span(end - start)} open` };
+}
+
+function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [number, number][]; from: number; to: number; nowMs: number; presenting: boolean }) {
+  const { edge, today, gaps, from, to, nowMs, presenting } = props;
+  const [hover, setHover] = useState<{ x: number; width: number; left: number } | null>(null);
+  const pct = (ms: number) => Math.min(100, Math.max(0, ((ms - from) / (to - from)) * 100));
+  // Hour notches every three hours (noon a little stronger).
+  const ticks: number[] = [];
+  const firstTick = new Date(from);
+  firstTick.setMinutes(0, 0, 0);
+  for (let t = firstTick.getTime() + HOUR; t < to; t += HOUR) if (new Date(t).getHours() % 3 === 0) ticks.push(t);
+  const next = today.find((x) => x.start > nowMs);
+  const soon = next && next.start - nowMs <= HOUR ? next : null;
+
+  const at = hover ? from + ((hover.x - hover.left) / hover.width) * (to - from) : 0;
+  const info = hover && !presenting ? describe(at, today, nowMs, to) : null;
+  const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setHover({ x: e.clientX, width: r.width, left: r.left });
+  };
+  const open = () => {
+    if (!info?.event || presenting) return;
+    void ipc.openTarget(info.event.url ?? "calendar-app").catch(() => undefined);
+  };
+
+  return (
+    <div aria-hidden={presenting || undefined} className="lb-edge pointer-events-none absolute inset-x-0" data-edge={edge}>
+      <div
+        className="lb-timeline pointer-events-auto"
+        data-testid="bar-timeline"
+        data-hover={hover ? "" : undefined}
+        onPointerMove={onMove}
+        onPointerLeave={() => setHover(null)}
+        onClick={open}
+        style={{ cursor: info?.event ? "pointer" : undefined }}
+      >
+        <div className="lb-timeline-track">
           <div className="lb-timeline-past" style={{ width: `${pct(nowMs)}%` }} />
           {gaps.map(([a, b]) => (
             <div key={a} className="lb-timeline-gap" style={{ left: `${pct(a)}%`, width: `${pct(b) - pct(a)}%` }} />
           ))}
+          {soon && <div className="lb-timeline-leadin" style={{ left: `${pct(nowMs)}%`, width: `${pct(soon.start) - pct(nowMs)}%` }} />}
           {today.map((x) => {
             const live = x.start <= nowMs && nowMs < x.end;
+            const done = live ? ((nowMs - x.start) / (x.end - x.start)) * 100 : 0;
             return (
               <div
                 key={`${x.e.uid}:${x.start}`}
-                className="lb-timeline-event pointer-events-auto"
+                className="lb-timeline-event"
                 data-live={live ? "" : undefined}
                 data-past={x.end <= nowMs ? "" : undefined}
-                title={presenting ? undefined : `${x.e.title}, ${timeOf(x.start)} to ${timeOf(x.end)}${x.e.location ? `, ${x.e.location}` : ""}`}
-                style={{ left: `${pct(x.start)}%`, width: `max(3px, ${pct(x.end) - pct(x.start)}%)` }}
+                data-next={x === soon ? "" : undefined}
+                style={{ left: `${pct(x.start)}%`, width: `max(4px, ${pct(x.end) - pct(x.start)}%)`, ["--done" as string]: `${done}%` }}
               />
             );
           })}
-          <div className="lb-timeline-now" style={{ left: `${pct(nowMs)}%` }} title={timeOf(nowMs)} />
+          {ticks.map((t) => (
+            <div key={t} className="lb-timeline-tick" data-noon={new Date(t).getHours() === 12 ? "" : undefined} style={{ left: `${pct(t)}%` }}>
+              <span>{new Date(t).toLocaleTimeString([], { hour: "numeric" }).replace(/\s?([AP])M/i, (_, m: string) => m.toLowerCase())}</span>
+            </div>
+          ))}
+          <div className="lb-timeline-now" style={{ left: `${pct(nowMs)}%` }} />
+          {hover && <div className="lb-timeline-cursor" style={{ left: `${((hover.x - hover.left) / hover.width) * 100}%` }} />}
+        </div>
+      </div>
+      {info && hover && (
+        <div className="lb-timeline-card" data-edge={edge} style={{ left: Math.min(Math.max(hover.x - hover.left, 130), hover.width - 130) }}>
+          <div className="lb-timeline-card-title">{info.title}</div>
+          <div className="lb-timeline-card-detail">{info.detail}</div>
         </div>
       )}
     </div>
-    </>
   );
 }

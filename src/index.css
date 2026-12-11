@@ -2239,18 +2239,56 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-edge { z-index: 3; height: 10px; }
 .lb-edge[data-edge="top"] { top: 0; }
 .lb-edge[data-edge="bottom"] { bottom: 0; }
-.lb-timeline { position: absolute; inset-inline: 0; height: 2px; background: color-mix(in srgb, var(--lb-text) 10%, transparent); }
+/* Day timeline (BarEdge): a 3 px rounded track at rest, 6 px with hour labels and a card while hovered. The hover band
+   is 8 px, mostly the bar's own padding, so the tiles keep their clicks. */
+.lb-timeline { position: absolute; inset-inline: 10px; height: 8px; }
 .lb-edge[data-edge="top"] .lb-timeline { top: 0; }
 .lb-edge[data-edge="bottom"] .lb-timeline { bottom: 0; }
-.lb-timeline-past { position: absolute; inset-block: 0; left: 0; background: color-mix(in srgb, var(--lb-text) 6%, transparent); }
+.lb-timeline-track {
+  position: absolute; inset-inline: 0; height: 3px; border-radius: 999px;
+  background: color-mix(in srgb, var(--lb-text) 12%, transparent);
+  transition: height 160ms ease, top 160ms ease, bottom 160ms ease;
+}
+.lb-edge[data-edge="top"] .lb-timeline-track { top: 2px; }
+.lb-edge[data-edge="bottom"] .lb-timeline-track { bottom: 2px; }
+.lb-timeline[data-hover] .lb-timeline-track { height: 6px; }
+.lb-timeline-past { position: absolute; inset-block: 0; left: 0; border-radius: 999px 0 0 999px; background: color-mix(in srgb, var(--lb-text) 6%, transparent); }
 /* Free stretches: a brighter neutral, so green on the edge only ever means « a Claude session finished » (2026-12-09). */
-.lb-timeline-gap { position: absolute; inset-block: 0; background: color-mix(in srgb, var(--lb-text) 26%, transparent); }
-.lb-timeline-event { position: absolute; inset-block: 0; border-radius: 1px; background: var(--lb-accent); opacity: 0.9; }
-/* A wider hover target than the 2 px line it draws. */
-.lb-timeline-event::after { content: ""; position: absolute; inset: -4px 0; }
-.lb-timeline-event[data-past] { opacity: 0.35; }
-.lb-timeline-event[data-live] { background: var(--lb-amber); opacity: 1; }
-.lb-timeline-now { position: absolute; top: -1px; bottom: -1px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--lb-text); box-shadow: 0 0 4px color-mix(in srgb, var(--lb-text) 50%, transparent); }
+.lb-timeline-gap { position: absolute; inset-block: 0; border-radius: 999px; background: color-mix(in srgb, var(--lb-text) 24%, transparent); }
+/* The run-up to a meeting within the hour: an accent ramp from now to its start. */
+.lb-timeline-leadin { position: absolute; inset-block: 0; background: linear-gradient(to right, transparent, color-mix(in srgb, var(--lb-amber) 55%, transparent)); }
+.lb-timeline-event { position: absolute; inset-block: 0; border-radius: 999px; background: var(--lb-accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--lb-surface, #000) 60%, transparent); }
+.lb-timeline-event[data-past] { opacity: 0.32; }
+.lb-timeline-event[data-next] { background: var(--lb-amber); }
+/* A live meeting fills as it goes: solid up to now, lighter after. */
+.lb-timeline-event[data-live] {
+  background: linear-gradient(to right, var(--lb-amber) var(--done), color-mix(in srgb, var(--lb-amber) 45%, transparent) var(--done));
+}
+.lb-timeline-tick { position: absolute; inset-block: 0; width: 1px; background: color-mix(in srgb, var(--lb-text) 22%, transparent); }
+.lb-timeline-tick[data-noon] { background: color-mix(in srgb, var(--lb-text) 40%, transparent); }
+.lb-timeline-tick > span {
+  position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap; pointer-events: none;
+  font-size: 9.5px; font-weight: 600; letter-spacing: 0.02em; font-variant-numeric: tabular-nums;
+  color: var(--lb-text); opacity: 0; transition: opacity 160ms ease;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.7), 0 0 1px rgb(0 0 0 / 0.6);
+}
+.lb-timeline[data-hover] .lb-timeline-tick > span { opacity: 0.85; }
+.lb-edge[data-edge="top"] .lb-timeline-tick > span { bottom: calc(100% + 5px); }
+.lb-edge[data-edge="bottom"] .lb-timeline-tick > span { top: calc(100% + 5px); }
+.lb-timeline-now {
+  position: absolute; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 999px;
+  background: var(--lb-text); box-shadow: 0 0 0 2px color-mix(in srgb, var(--lb-surface, #000) 70%, transparent), 0 0 6px color-mix(in srgb, var(--lb-text) 45%, transparent);
+}
+.lb-timeline-cursor { position: absolute; top: -3px; bottom: -3px; width: 1px; margin-left: -0.5px; background: var(--lb-text); opacity: 0.7; }
+.lb-timeline-card {
+  position: absolute; z-index: 5; transform: translateX(-50%); min-width: 150px; max-width: 260px; padding: 6px 10px;
+  border-radius: 8px; background: var(--lb-menu); color: var(--lb-text); box-shadow: var(--lb-shadow, 0 8px 28px rgb(0 0 0 / 0.35));
+  border: 1px solid color-mix(in srgb, var(--lb-text) 10%, transparent); pointer-events: none; white-space: nowrap;
+}
+.lb-timeline-card[data-edge="top"] { bottom: calc(100% + 22px); }
+.lb-timeline-card[data-edge="bottom"] { top: calc(100% + 22px); }
+.lb-timeline-card-title { font-size: 12px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
+.lb-timeline-card-detail { font-size: 11px; color: var(--lb-muted); overflow: hidden; text-overflow: ellipsis; }
 .lb-edge-glow { position: absolute; inset-inline: 0; height: 10px; --glow: var(--lb-accent); }
 .lb-edge[data-edge="top"] .lb-edge-glow { top: 0; background: linear-gradient(to bottom, color-mix(in srgb, var(--glow) 55%, transparent), transparent); }
 .lb-edge[data-edge="bottom"] .lb-edge-glow { bottom: 0; background: linear-gradient(to top, color-mix(in srgb, var(--glow) 55%, transparent), transparent); }
