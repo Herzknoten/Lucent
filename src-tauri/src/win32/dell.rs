@@ -29,26 +29,23 @@ pub fn installed() -> bool {
     std::path::Path::new(CLI).is_file()
 }
 
-/// Pure: the known settings' values out of `do-cli /get`'s text. The line naming a setting carries its value; the
-/// first accepted value after the name is taken, whatever the separators (« : », « = », table columns).
+/// Pure: the known settings' values out of `do-cli /get`'s text. It prints one block per setting (seen on Richard's
+/// laptop, 2026-12-10): an index line, then indented « Name: … », « Value: … », « Description: … » … lines, then a
+/// blank line. A name's value is the next « Value: » line in its block; only an accepted value counts.
 pub fn parse(text: &str) -> std::collections::BTreeMap<String, String> {
     let mut out = std::collections::BTreeMap::new();
-    for (name, allowed) in SETTINGS {
-        for line in text.lines() {
-            let Some(at) = line.find(name) else { continue };
-            let rest = &line[at + name.len()..];
-            // The name must end there (ThermalMode, not ThermalModeXyz).
-            if rest.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '.') {
-                continue;
+    let mut current: Option<(&str, &[&str])> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            current = None;
+        } else if let Some(name) = line.strip_prefix("Name:") {
+            current = SETTINGS.iter().find(|(n, _)| *n == name.trim()).map(|(n, v)| (*n, *v));
+        } else if let (Some(value), Some((name, allowed))) = (line.strip_prefix("Value:"), current) {
+            if let Some(v) = allowed.iter().find(|a| a.eq_ignore_ascii_case(value.trim())) {
+                out.insert(name.to_string(), v.to_string());
             }
-            let found = rest
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .find_map(|w| allowed.iter().find(|a| a.eq_ignore_ascii_case(w)));
-            if let Some(value) = found {
-                out.insert(name.to_string(), value.to_string());
-                break;
-            }
+            current = None;
         }
     }
     out
@@ -119,16 +116,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_values_whatever_the_layout() {
-        let text = "Name                                                         Value\n\
-            SystemPowerConfiguration.ThermalMode                          Ultra\n\
-            SystemPowerConfiguration.ThermalModeOptions : Optimized, Cool\n\
-            SystemPowerConfiguration.SyncThermalModeAndWindowsPowerSlider = True\n\
-            DynamicCharge.State: true\n";
+    fn reads_the_name_and_value_blocks() {
+        // do-cli /get, elevated, on Richard's laptop (2026-12-10), trimmed to three blocks.
+        let text = "10:\n   Name: SystemPowerConfiguration.SyncThermalModeAndWindowsPowerSlider\n   Value: False\n   Description: Sync ThermalMode And Windows Power Slider\n   SupportedValues: [ True, False ]\n   IsReadOnly: False\n\n\
+11:\n   Name: SystemPowerConfiguration.ThermalMode\n   Value: Ultra\n   Description: Thermal mode\n   SupportedValues: [ Optimized, Cool, Quiet, Ultra ]\n   IsReadOnly: False\n\n\
+12:\n   Name: Something.Else\n   Value: True\n\n\
+13:\n   Name: DynamicCharge.State\n   Value: true\n\nProgram exited with return code: 0\n";
         let v = parse(text);
         assert_eq!(v.get("SystemPowerConfiguration.ThermalMode").map(String::as_str), Some("Ultra"));
-        assert_eq!(v.get("SystemPowerConfiguration.SyncThermalModeAndWindowsPowerSlider").map(String::as_str), Some("True"));
+        assert_eq!(v.get("SystemPowerConfiguration.SyncThermalModeAndWindowsPowerSlider").map(String::as_str), Some("False"));
         assert_eq!(v.get("DynamicCharge.State").map(String::as_str), Some("True"));
         assert_eq!(v.get("BatteryExtender.State"), None);
+        assert_eq!(v.len(), 3);
     }
 }
