@@ -168,7 +168,11 @@ pub fn entry(meta: &Value, now_ms: i64, alive: impl Fn(u32, Option<i64>) -> bool
         .filter(|b| b.starts_with("session_") && b.len() > 8 && b[8..].bytes().all(|c| c.is_ascii_alphanumeric()));
     let url = bridge.map(|b| format!("https://claude.ai/code/{b}"));
     // The Claude app's own id for it (« local_<uuid> »), which its claude://code/<id> links open.
-    let desktop = ["hostSessionId", "sessionId", "bridgeSessionId"].iter().find_map(|k| meta.get(*k).and_then(Value::as_str).filter(|v| desktop_id(v)));
+    // Its local id first; else its cloud / Remote Control id, which the same link opens.
+    let desktop = ["hostSessionId", "sessionId", "bridgeSessionId"]
+        .iter()
+        .find_map(|k| meta.get(*k).and_then(Value::as_str).filter(|v| desktop_id(v)))
+        .or_else(|| ["bridgeSessionId", "cloudSessionId"].iter().find_map(|k| meta.get(*k).and_then(Value::as_str).filter(|v| cloud_id(v))));
     // A parent id given directly by the session file (Claude Desktop side sessions, if it writes one) wins.
     let parent = ["parentSessionId", "parentBridgeSessionId", "parentId"]
         .iter()
@@ -194,6 +198,13 @@ pub fn entry(meta: &Value, now_ms: i64, alive: impl Fn(u32, Option<i64>) -> bool
 /// A Claude app session id: « local_ » then a uuid (letters, digits and dashes only, so it is safe in a link).
 pub fn desktop_id(v: &str) -> bool {
     v.strip_prefix("local_").is_some_and(|r| (8..=64).contains(&r.len()) && r.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+}
+
+/// A cloud or Remote Control session id (« session_… », « cse_… »), which the Claude app's claude://code/<id> also
+/// opens (its handler's /^(cse|session)_[A-Za-z0-9_-]+$/; peer-read in app.asar 2026-12-12). Never for /needs-input.
+pub fn cloud_id(v: &str) -> bool {
+    let rest = v.strip_prefix("session_").or_else(|| v.strip_prefix("cse_"));
+    rest.is_some_and(|r| (1..=128).contains(&r.len()) && r.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'))
 }
 
 /// Every Claude config folder's `sessions`: `~/.claude` and the other accounts' `~/.claude-<name>` (each used through
@@ -352,6 +363,8 @@ mod tests {
         assert!(!desktop_id("local_"));
         assert!(!desktop_id("local_abc/../x?y=1"));
         assert!(!desktop_id("session_01L44FJDH"));
+        assert!(cloud_id("session_01L44FJDH") && cloud_id("cse_abc-1_2"));
+        assert!(!cloud_id("session_") && !cloud_id("session_a/b") && !cloud_id("draft_x") && !cloud_id("local_0b1c2d3e"));
         let remote = json!({"sessions": [{"id": "r", "state": "done", "idleS": 5}]});
         let local = vec![json!({"id": "l", "state": "working", "idleS": 1}), json!({"id": "r", "state": "idle", "idleS": 9})];
         let ids: Vec<_> = merge(Some(&remote), local).iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();

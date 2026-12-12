@@ -121,11 +121,19 @@ async function jump() {
   await openSession(target);
 }
 
+/** The id the Claude app's claude://code/<id> link opens: its local id, else its cloud / Remote Control id (from the
+ *  entry, its bridge id or its claude.ai/code URL). */
+export function appId(s: ClaudeSession): string | null {
+  const cloud = /^(session|cse)_[A-Za-z0-9_-]{1,128}$/;
+  const fromUrl = s.url?.match(/\/code\/((?:session|cse)_[A-Za-z0-9_-]+)/)?.[1];
+  return s.desktop ?? [s.bridge, fromUrl, s.id].find((v): v is string => !!v && cloud.test(v)) ?? null;
+}
+
 /** Brings up a session in the Claude app or its own window, never a browser. When only the app could be brought up,
  *  a toast names the session to pick there. */
 export async function openSession(s: ClaudeSession) {
   try {
-    const how = await ipc.focusClaudeSession(s.title, s.desktop ?? null, s.state === "waiting");
+    const how = await ipc.focusClaudeSession(s.title, appId(s), s.state === "waiting");
     markRead(s.id);
     if (how === "app") void ipc.pushToast({ id: `sessions-open-${Date.now()}`, kind: "system", title: `Couldn't find « ${s.title} » in Claude`, subtitle: "The Claude app is in front: pick it in the sidebar" }).catch(() => undefined);
   } catch (e) {

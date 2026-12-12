@@ -269,6 +269,29 @@ pub fn focus_claude_session(title: &str, desktop: Option<&str>, needs_input: boo
             return Ok("link");
         }
     }
+    // A cloud or Remote Control session: claude://code/session_… (2026-12-12). The app ignores it while it has no
+    // session host, so when its window has not switched to the session within 3 s, pick it in the sidebar.
+    if let Some(id) = desktop.filter(|d| crate::providers::claude_local::cloud_id(d)) {
+        if shell_open(&format!("claude://code/{id}"), None).is_ok() {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(250));
+                if let Some(h) = claude_app_window() {
+                    if claude_window_session(h).flatten().is_some_and(|t| same_session(&t, title)) {
+                        lit(h);
+                        return Ok("link");
+                    }
+                }
+            }
+            if let Some(h) = claude_app_window().or(app) {
+                restore_and_focus(h);
+                let picked = pick_in_claude_app(h, title);
+                lit(h);
+                // The link may well have worked even if the title never said so: no toast either way.
+                return Ok(if picked { "picked" } else { "link" });
+            }
+        }
+    }
     if let Some(h) = app {
         restore_and_focus(h);
         // No link for it (a cloud session, a CLI one): pick it in the app's own session list (Richard, 2026-12-12:
@@ -370,6 +393,14 @@ fn pick_in_claude_app(hwnd: HWND, title: &str) -> bool {
         }
         false
     }
+}
+
+/// The Claude app's main window (not a popped-out session, not a browser), if it is open.
+fn claude_app_window() -> Option<HWND> {
+    enumerate_windows().into_iter().find_map(|w| {
+        let exe = w.exe.rsplit(['\\', '/']).next().unwrap_or(&w.exe).to_ascii_lowercase();
+        (exe.trim_end_matches(".exe") == "claude" && claude_window_session(w.hwnd).is_some()).then_some(w.hwnd)
+    })
 }
 
 fn restore_and_focus(h: HWND) {
