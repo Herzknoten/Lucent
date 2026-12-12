@@ -10,6 +10,7 @@ pub mod dell;
 pub mod clipboard;
 pub mod compositor;
 pub mod apps_enum;
+pub mod audio_viz;
 pub mod audio;
 pub mod battery;
 pub mod dpapi;

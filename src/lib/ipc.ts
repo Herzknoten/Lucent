@@ -207,6 +207,7 @@ export const ipc = {
     invoke<void>("syncthing_edit_folder", { id, label: edit.label ?? null, kind: edit.kind ?? null, devices: edit.devices ?? null }),
   syncthingStart: () => invoke<void>("syncthing_start"),
   syncthingEdits: () => invoke<SyncthingEdit[]>("syncthing_edits"),
+  audioVizSubscribe: (on: boolean) => invoke<void>("audio_viz_subscribe", { on }),
   pickFolder: () => invoke<string | null>("pick_folder"),
   /** `null`: the files copied in Explorer (clipboard). */
   syncfitSend: (paths: string[] | null) => invoke<SyncfitSend>("syncfit_send", { paths }),
@@ -340,6 +341,8 @@ export interface AppEvents {
   "telemetry:sample": TelemetrySample;
   /** `coverKept`: the cover did not change and was left out (`thumbnail` is null); keep the current one. */
   "media:state": MediaState & { coverKept?: boolean };
+  /** The live spectrum (win32/audio_viz.rs): 16 band levels and the bass energy, 0..255, about 30 per second. */
+  "audio:spectrum": { b: number[]; bass: number };
   "clipboard:changed": ClipItem[];
   "audio:state": AudioState;
   "account:connected": AccountStatus;

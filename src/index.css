@@ -714,6 +714,10 @@ html[data-hidden="true"] *::after {
     transform: scale(1.08);
   }
 }
+/* The music visualizer's bass pulse (--lb-bass 0..1, set per frame on the card). */
+.lb-media-cover .lb-cover {
+  filter: brightness(calc(0.9 + var(--lb-bass, 0) * 0.32));
+}
 .lb-cover-scrim {
   position: absolute;
   inset: 0;

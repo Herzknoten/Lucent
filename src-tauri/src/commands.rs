@@ -739,6 +739,12 @@ pub fn media_state() -> MediaState {
     media_smtc::latest()
 }
 
+/// A window shows the music visualizer (`on`, repeated every few seconds while it does) or stopped (win32/audio_viz.rs).
+#[tauri::command]
+pub fn audio_viz_subscribe(app: AppHandle, window: tauri::WebviewWindow, on: bool) {
+    crate::win32::audio_viz::subscribe(&app, window.label(), on);
+}
+
 #[tauri::command]
 pub async fn media_command(action: String) -> Result<(), String> {
     let command = match action.as_str() {

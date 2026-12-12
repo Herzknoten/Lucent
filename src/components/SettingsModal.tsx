@@ -596,6 +596,9 @@ function GeneralTab({ s }: { s: Settings }) {
         <Row label="Sync my edits notices" hint="A short toast when Lucent sends a deck's edits through Syncthing (« Sync my edits »), and when they are synced.">
           <Toggle label="Sync my edits notices" checked={s.syncPauseToasts !== false} onChange={(v) => update((x) => ({ ...x, syncPauseToasts: v }))} />
         </Row>
+        <Row label="Music visualizer" hint="Live bars from what is playing in the music tile, its flyout and the floating player, and a pulse with the bass. Off in Mode économie.">
+          <Toggle label="Music visualizer" checked={s.musicVisualizer !== false} onChange={(v) => update((x) => ({ ...x, musicVisualizer: v }))} />
+        </Row>
         <Row label="Live window previews" hint="Hover previews show the window live (a DWM thumbnail). Off: a still picture.">
           <Toggle label="Live window previews" checked={s.liveThumbnails !== false} onChange={(v) => update((x) => ({ ...x, liveThumbnails: v }))} />
         </Row>

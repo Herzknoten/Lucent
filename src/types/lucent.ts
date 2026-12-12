@@ -136,8 +136,10 @@ export interface Settings {
   liveThumbnails: boolean;
   /** Amber ring around the window a session jump brings up (win32/highlight.rs). */
   highlightAfterJump: boolean;
-  /** Toasts when auto-pause pauses a Syncthing folder and when it is synced again. */
+  /** Toasts when « Sync my edits » sends a document's edits and when they are synced. */
   syncPauseToasts: boolean;
+  /** Live spectrum of what is playing (music tile, flyout, floating player). */
+  musicVisualizer: boolean;
   acrylicBackdrop: boolean;
   windowAnimationStyle: WindowAnimationStyle;
   windowAnimationSpeed: WindowAnimationSpeed;

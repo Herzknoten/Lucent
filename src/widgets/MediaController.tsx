@@ -15,7 +15,9 @@ import { useI18n } from "../i18n";
 import { clamp, formatClock } from "../lib/format";
 import { broadcast, errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useAmbientColors } from "../lib/useAmbient";
-import { useMedia, useNow, usePreview } from "../lib/hooks";
+import { useMedia, useNow, usePreview, useSettings } from "../lib/hooks";
+import { useSpectrumFeed, visualizerAllowed } from "../lib/spectrum";
+import { Spectrum } from "../components/Spectrum";
 import type { AppAudio, MediaState, WidgetProps } from "../types/lucent";
 import { wheelStep } from "./VolumeWidget";
 import { exeKey } from "../lib/dockApps";
@@ -144,14 +146,25 @@ export function MiniPlayer() {
   // Tinted by the cover: its blurred picture fills the pill (bright while playing, dimmed when paused) and
   // its dominant colour lights the rim.
   const [tint] = useAmbientColors(true);
+  // Live spectrum behind the pill and a rim that breathes with the bass (Richard, 2026-12-12).
+  const settings = useSettings();
+  const viz = visualizerAllowed(settings?.musicVisualizer, playing);
+  useSpectrumFeed(viz);
+  const pillRef = useRef<HTMLDivElement | null>(null);
+  const rim = tint ?? "rgb(255 255 255)";
   const ctrl = "relative flex shrink-0 items-center justify-center rounded-full border-none bg-transparent p-0 text-white disabled:opacity-30";
   return (
     <div
+      ref={pillRef}
       className="group relative flex h-[100dvh] w-full items-center gap-2.5 overflow-hidden rounded-[14px] ps-2.5 pe-3"
       style={{
         background: "rgb(22 22 26 / 0.94)",
         border: `1px solid ${tint ? `color-mix(in oklch, ${tint} 55%, transparent)` : "rgb(255 255 255 / 0.08)"}`,
-        boxShadow: tint && playing ? `inset 0 0 18px color-mix(in oklch, ${tint} 35%, transparent)` : "none",
+        boxShadow: viz
+          ? `inset 0 0 calc(12px + var(--lb-bass, 0) * 26px) color-mix(in oklch, ${rim} calc(20% + var(--lb-bass, 0) * 50%), transparent)`
+          : tint && playing
+            ? `inset 0 0 18px color-mix(in oklch, ${tint} 35%, transparent)`
+            : "none",
         color: "#fff",
         transition: "border-color 600ms ease, box-shadow 600ms ease",
       }}
@@ -169,6 +182,15 @@ export function MiniPlayer() {
           draggable={false}
           className="pointer-events-none absolute inset-0 h-full w-full scale-150 object-cover"
           style={{ filter: "blur(22px) saturate(1.6)", opacity: playing ? 0.85 : 0.35, transition: "opacity 600ms ease" }}
+        />
+      )}
+      {viz && (
+        <Spectrum
+          bars={28}
+          gap={2}
+          className="absolute inset-x-3 bottom-0 h-[62%]"
+          style={{ color: tint ?? "#fff", opacity: 0.38 }}
+          onBass={(b) => pillRef.current?.style.setProperty("--lb-bass", b.toFixed(3))}
         />
       )}
       {/* Keeps white text readable over any cover. */}
@@ -381,6 +403,11 @@ export function MediaController({ span }: WidgetProps) {
   const [open, setOpen] = useState(false);
   const toggle = preview ? undefined : () => setOpen((o) => !o);
   const [detached, setDetached] = useDetached();
+  // Live spectrum behind the tile, a bigger one in the flyout, and the cover brightening with the bass.
+  const settings = useSettings();
+  const viz = !preview && !detached && visualizerAllowed(settings?.musicVisualizer, playing);
+  useSpectrumFeed(viz);
+  const pulse = (b: number) => cardRef.current?.style.setProperty("--lb-bass", b.toFixed(3));
   const detach = () => {
     setOpen(false);
     setDetached(true);
@@ -526,9 +553,10 @@ export function MediaController({ span }: WidgetProps) {
 
   const flyout = (
     <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={280} testId="media-flyout">
-      <div className="mb-3 flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px]" style={{ background: "var(--lb-card-hover)" }}>
+      <div className={`${viz ? "mb-2" : "mb-3"} flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px]`} style={{ background: "var(--lb-card-hover)" }}>
         {media.thumbnail ? <img src={media.thumbnail} alt="" className="h-full w-full object-cover" draggable={false} /> : <Music size={48} className="lb-muted" />}
       </div>
+      {viz && open && <Spectrum bars={28} gap={3} className="mb-2 h-10 w-full" style={{ color: "var(--lb-accent)" }} />}
       <div className="truncate font-semibold">{media.title}</div>
       <div className="mb-3 truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>{secondLine}</div>
       <div dir="ltr" className="flex items-center justify-center gap-4">
@@ -559,6 +587,7 @@ export function MediaController({ span }: WidgetProps) {
       <WidgetCard span={span} title={title} onWheel={onWheel} onClick={toggle} cardRef={cardRef} padded={false} className="lb-media-cover cursor-pointer ps-3 pe-2">
         <CoverArt src={media.thumbnail} />
         <div aria-hidden className="lb-cover-scrim" />
+        {viz && <Spectrum bars={28} className="absolute inset-x-2 bottom-0 h-[70%]" style={{ color: "#fff", opacity: 0.26 }} onBass={pulse} />}
         {artOpensLiner && (
           <button
             className="lb-cover-hit lb-focus"
@@ -586,7 +615,8 @@ export function MediaController({ span }: WidgetProps) {
   return (
     <>
     <WidgetCard span={span} title={title} onWheel={onWheel} onClick={toggle} cardRef={cardRef} padded={false} className="cursor-pointer ps-1 pe-2">
-      <div className={`flex h-full w-full items-center gap-2${aboveSeek}`}>
+      {viz && <Spectrum bars={28} className="absolute inset-x-2 bottom-0 h-[70%]" style={{ color: "var(--lb-accent)", opacity: 0.2 }} />}
+      <div className={`relative flex h-full w-full items-center gap-2${aboveSeek}`}>
         {art}
         {meta}
         {transport}

@@ -271,6 +271,7 @@ pub fn run() {
             commands::account_status,
             commands::account_login,
             commands::media_state,
+            commands::audio_viz_subscribe,
             commands::media_command,
             commands::media_pause,
             commands::media_open_source,

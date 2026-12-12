@@ -229,13 +229,17 @@ pub struct Settings {
     pub glass_all_monitors: bool,
     /// macOS genie on dock minimize / restore; off = Windows' own window animation.
     pub macos_window_animation: bool,
-    /// Live DWM thumbnails in the hover previews (off: the still PNG only). A kill switch for bisecting dwm.exe
-    /// crashes in udwm.dll on Richard's laptop (2026-12-10); on by default.
     /// An amber ring around the window a session jump brings up, until he types, clicks or scrolls in it
     /// (win32/highlight.rs). Richard, 2026-12-10.
     pub highlight_after_jump: bool,
-    /// Toasts when auto-pause pauses a Syncthing folder and when it is synced again (win32/syncthing.rs).
+    /// Toasts when « Sync my edits » sends a document's edits through Syncthing and when they are synced
+    /// (win32/syncthing.rs).
     pub sync_pause_toasts: bool,
+    /// The live spectrum of what is playing in the music tile, its flyout and the floating player
+    /// (win32/audio_viz.rs). Richard, 2026-12-12; on by default.
+    pub music_visualizer: bool,
+    /// Live DWM thumbnails in the hover previews (off: the still PNG only). A kill switch for bisecting dwm.exe
+    /// crashes in udwm.dll on Richard's laptop (2026-12-10); on by default.
     pub live_thumbnails: bool,
     /// The « Windows 11 dark » theme's DWM acrylic behind the bar (off: the theme's flat surface). Same bisect switch.
     pub acrylic_backdrop: bool,
@@ -362,6 +366,7 @@ impl Default for Settings {
             live_thumbnails: true,
             highlight_after_jump: true,
             sync_pause_toasts: true,
+            music_visualizer: true,
             acrylic_backdrop: true,
             window_animation_style: "genie".into(),
             window_animation_speed: "normal".into(),
