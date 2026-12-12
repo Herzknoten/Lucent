@@ -8,7 +8,7 @@
 
 import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
 import { availableMonitors, getCurrentWindow, monitorFromPoint } from "@tauri-apps/api/window";
-import { Music, Pause, PictureInPicture2, Play, SkipBack, SkipForward, X } from "lucide-react";
+import { Music, Pause, PictureInPicture2, Pin, PinOff, Play, SkipBack, SkipForward, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Popover, useBarZone, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
@@ -31,6 +31,16 @@ const MINI_H = 60;
 /** Where the floating player opens next (screen physical px), e.g. under the cursor that tore it off the bar. */
 export function setMiniPlayerSpot(x: number, y: number): void {
   localStorage.setItem(POSITION_KEY, JSON.stringify({ x: Math.round(x), y: Math.round(y) }));
+}
+
+/** « Always on top » for the floating player (Richard, 2026-12-12): on unless he turned it off with its pin. */
+const ON_TOP_KEY = "winglass.miniPlayer.onTop";
+function readOnTop(): boolean {
+  try {
+    return localStorage.getItem(ON_TOP_KEY) !== "off";
+  } catch {
+    return true;
+  }
 }
 
 export function isMiniPlayerDetached(): boolean {
@@ -59,6 +69,16 @@ export function MiniPlayer() {
   const { t } = useI18n();
   const media = useMedia();
   const [, setDetached] = useDetached();
+  const [onTop, setOnTop] = useState(readOnTop);
+  useEffect(() => {
+    void getCurrentWindow().setAlwaysOnTop(onTop).catch(() => undefined);
+    try {
+      if (onTop) localStorage.removeItem(ON_TOP_KEY);
+      else localStorage.setItem(ON_TOP_KEY, "off");
+    } catch {
+      /* storage blocked: the choice lasts this session */
+    }
+  }, [onTop]);
   // Hoisted (function declaration) so the drop listener above can call it.
   function attach() {
     setDetached(false);
@@ -172,6 +192,17 @@ export function MiniPlayer() {
           <SkipForward size={15} fill="currentColor" />
         </button>
       </div>
+      <button
+        className={`absolute end-6 top-1 flex h-4 w-4 items-center justify-center rounded-full border-none p-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 ${onTop ? "opacity-0" : "opacity-60"}`}
+        style={{ background: onTop ? "rgb(255 255 255 / 0.85)" : "rgb(255 255 255 / 0.18)", color: onTop ? "#111" : "#fff" }}
+        onClick={() => setOnTop((v) => !v)}
+        aria-pressed={onTop}
+        aria-label={onTop ? "Always on top: on (click to turn off)" : "Always on top: off (click to keep it above other windows)"}
+        title={onTop ? "Always on top: on (click to turn off)" : "Always on top: off (click to keep it above other windows)"}
+        data-testid="mini-player-pin"
+      >
+        {onTop ? <Pin size={9} strokeWidth={2.8} /> : <PinOff size={9} strokeWidth={2.8} />}
+      </button>
       <button
         className="absolute end-1 top-1 flex h-4 w-4 items-center justify-center rounded-full border-none p-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
         style={{ background: "rgb(255 255 255 / 0.18)", color: "#fff" }}
