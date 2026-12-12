@@ -228,7 +228,8 @@ pub fn same_session(a: &str, b: &str) -> bool {
 /// 2026-12-10: « i dont ever want web they shodl all be accessible via winowed sessions »): the session's own window
 /// (popped out of the Claude app, or a terminal titled with it) first, then the app's claude://code link to it,
 /// else the Claude app's main window. Returns
-/// "window" when the session itself is in front, "link" when the app was asked to open it, "app" when only the Claude app could be brought up.
+/// "window" when the session itself is in front, "link" when the app was asked to open it, "picked" when it was
+/// clicked in the app's session list, "app" when only the Claude app could be brought up.
 pub fn focus_claude_session(title: &str, desktop: Option<&str>, needs_input: bool, ring: bool) -> Result<&'static str, String> {
     let lit = |h: HWND| {
         if ring {
@@ -270,10 +271,105 @@ pub fn focus_claude_session(title: &str, desktop: Option<&str>, needs_input: boo
     }
     if let Some(h) = app {
         restore_and_focus(h);
+        // No link for it (a cloud session, a CLI one): pick it in the app's own session list (Richard, 2026-12-12:
+        // « cant u just get me tyo that session »).
+        let picked = pick_in_claude_app(h, title);
         lit(h);
-        return Ok("app");
+        return Ok(if picked { "picked" } else { "app" });
     }
     Err("The Claude app is not open".into())
+}
+
+fn bstr(r: windows::core::Result<windows::core::BSTR>) -> String {
+    r.map(|b| b.to_string()).unwrap_or_default()
+}
+
+/// Pure: how well a list entry's accessible name names the session (0 = not it). Exact (spacing and case aside)
+/// beats a prefix, and a prefix only counts for a long enough title, so « Lucent » never picks « Lucent fork… ».
+pub fn session_name_score(name: &str, title: &str) -> u8 {
+    let norm = |s: &str| s.to_lowercase().replace('…', " ").split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches("...").trim().to_string();
+    let (n, t) = (norm(name), norm(title));
+    if n.is_empty() || t.is_empty() {
+        0
+    } else if n == t {
+        100
+    } else if t.chars().count() >= 12 && (n.starts_with(&t) || t.starts_with(&n) && n.chars().count() >= 12) {
+        60
+    } else {
+        0
+    }
+}
+
+/// Clicks the session's entry in the Claude app's sidebar through UI Automation (Invoke, Select, or the default
+/// action of it or its nearest ancestor). Only entries in the window's left part count (the sidebar, not the open
+/// chat's heading). Chromium builds its accessibility tree on the first ask, so it looks a few times.
+fn pick_in_claude_app(hwnd: HWND, title: &str) -> bool {
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+        IUIAutomationSelectionItemPattern, TreeScope_Descendants, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId, UIA_SelectionItemPatternId,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    unsafe {
+        let _ = CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return false };
+        let mut win = windows::Win32::Foundation::RECT::default();
+        if GetWindowRect(hwnd, &mut win).is_err() {
+            return false;
+        }
+        let sidebar_edge = win.left + (win.right - win.left) * 45 / 100;
+        let act = |el: &IUIAutomationElement| -> bool {
+            if let Ok(p) = el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+                if p.Invoke().is_ok() {
+                    return true;
+                }
+            }
+            if let Ok(p) = el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+                if p.Select().is_ok() {
+                    return true;
+                }
+            }
+            false
+        };
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(2_500) {
+            let Ok(root) = uia.ElementFromHandle(hwnd) else { return false };
+            let Ok(cond) = uia.CreateTrueCondition() else { return false };
+            if let Ok(all) = root.FindAll(TreeScope_Descendants, &cond) {
+                let n = all.Length().unwrap_or(0).min(20_000);
+                let mut best: Option<(u8, IUIAutomationElement)> = None;
+                for i in 0..n {
+                    let Ok(el) = all.GetElement(i) else { continue };
+                    let score = session_name_score(&bstr(el.CurrentName()), title);
+                    if score == 0 || best.as_ref().is_some_and(|(b, _)| *b >= score) {
+                        continue;
+                    }
+                    let r = el.CurrentBoundingRectangle().unwrap_or_default();
+                    if r.right > r.left && r.left > sidebar_edge {
+                        continue; // the chat's own heading, not a sidebar entry
+                    }
+                    best = Some((score, el));
+                }
+                if let Some((_, el)) = best {
+                    // It, or the nearest of up to four ancestors, that can be clicked.
+                    let walker = uia.ControlViewWalker().ok();
+                    let mut cur = Some(el.clone());
+                    for _ in 0..5 {
+                        let Some(e) = cur.take() else { break };
+                        if act(&e) {
+                            return true;
+                        }
+                        cur = walker.as_ref().and_then(|w| w.GetParentElement(&e).ok());
+                    }
+                    if let Ok(p) = el.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) {
+                        return p.DoDefaultAction().is_ok();
+                    }
+                    return false;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        false
+    }
 }
 
 fn restore_and_focus(h: HWND) {
@@ -1620,6 +1716,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_sidebar_entry_names_the_session_exactly_or_by_a_long_prefix() {
+        assert_eq!(session_name_score("Lucent fork with widgets and design", "lucent fork with  widgets and design"), 100);
+        assert_eq!(session_name_score("Lucent fork with widgets…", "Lucent fork with widgets and design"), 60);
+        assert_eq!(session_name_score("Lucent", "Lucent fork with widgets and design"), 0, "too short to be a prefix match");
+        assert_eq!(session_name_score("Installation message", "Lucent fork with widgets and design"), 0);
+        assert_eq!(session_name_score("", "x"), 0);
+    }
 
     #[test]
     fn programs_start_in_their_own_folder() {

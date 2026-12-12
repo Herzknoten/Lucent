@@ -204,9 +204,7 @@ pub fn layout_windows(app: &AppHandle) -> Option<DockLayout> {
     bands.extend(sync_extra_docks(app, &settings, &monitor, edge, dock_h));
     appbar::set_bands(if settings.reserves_space() { bands } else { Vec::new() });
 
-    if let Some(toast) = app.get_webview_window("toast") {
-        place(&toast, toast_geometry(monitor_rect, scale, dock_h, margin, edge));
-    }
+    place_toast(app, &monitor, dock_h, margin, edge);
 
     Some(DockLayout {
         position: edge.as_str(),
@@ -504,10 +502,62 @@ pub fn dock_in_use() -> bool {
     HIT_REGIONS.lock().values().any(|e| e.hold || e.interactive == Some(true))
 }
 
+/// The monitor (its top-left corner) toasts show on: the one with the window he is working in when a toast comes
+/// (Richard, 2026-12-12: popups « only show up in the main monitor when the window isnt even there »).
+static TOAST_MONITOR: Lazy<Mutex<Option<(i32, i32)>>> = Lazy::new(|| Mutex::new(None));
+
+/// Top-left of the monitor holding the foreground window (or the cursor, with none).
+fn working_monitor() -> Option<(i32, i32)> {
+    unsafe {
+        let fg = GetForegroundWindow();
+        let hmon = if !fg.0.is_null() {
+            MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST)
+        } else {
+            let mut p = POINT::default();
+            GetCursorPos(&mut p).ok()?;
+            MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)
+        };
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(hmon, &mut info).as_bool().then_some((info.rcMonitor.left, info.rcMonitor.top))
+    }
+}
+
+/// Puts the toast window above the bar of the monitor chosen at the last push (the dock's own monitor otherwise,
+/// or when that monitor is gone).
+fn place_toast(app: &AppHandle, dock_monitor: &Monitor, dock_h: f64, margin: f64, edge: DockEdge) {
+    let Some(toast) = app.get_webview_window("toast") else { return };
+    let wanted = *TOAST_MONITOR.lock();
+    let monitor = wanted
+        .and_then(|(x, y)| app.available_monitors().unwrap_or_default().into_iter().find(|m| m.position().x == x && m.position().y == y))
+        .unwrap_or_else(|| dock_monitor.clone());
+    let (pos, size) = (monitor.position(), monitor.size());
+    let rect = MonitorRect { x: pos.x, y: pos.y, width: size.width, height: size.height };
+    place(&toast, toast_geometry(rect, monitor.scale_factor(), dock_h, margin, edge));
+}
+
+/// The toast window alone, moved to the chosen monitor (no dock or appbar work).
+fn relocate_toast(app: &AppHandle) {
+    let settings = app.state::<AppState>().settings.read().clone();
+    if let Some(monitor) = pick_monitor(app, settings.monitor.as_deref()) {
+        place_toast(app, &monitor, settings.bar_height(), settings.edge_offset(), DockEdge::parse(&settings.position));
+    }
+}
+
 pub fn push_toast(app: &AppHandle, spec: serde_json::Value) {
+    let target = working_monitor();
+    let moved = {
+        let mut m = TOAST_MONITOR.lock();
+        let moved = *m != target;
+        *m = target;
+        moved
+    };
     {
         let mut slot = TOAST.lock();
         if slot.live {
+            if moved {
+                let h = app.clone();
+                let _ = app.run_on_main_thread(move || relocate_toast(&h));
+            }
             let _ = app.emit("toast:push", spec);
             return;
         }

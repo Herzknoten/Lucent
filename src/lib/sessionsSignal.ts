@@ -127,7 +127,7 @@ export async function openSession(s: ClaudeSession) {
   try {
     const how = await ipc.focusClaudeSession(s.title, s.desktop ?? null, s.state === "waiting");
     markRead(s.id);
-    if (how === "app") void ipc.pushToast({ id: `sessions-open-${Date.now()}`, kind: "system", title: `Open « ${s.title} » in Claude`, subtitle: "It has no window of its own" }).catch(() => undefined);
+    if (how === "app") void ipc.pushToast({ id: `sessions-open-${Date.now()}`, kind: "system", title: `Couldn't find « ${s.title} » in Claude`, subtitle: "The Claude app is in front: pick it in the sidebar" }).catch(() => undefined);
   } catch (e) {
     void ipc.pushToast({ id: `sessions-open-${Date.now()}`, kind: "system", title: s.title, subtitle: String(e) }).catch(() => undefined);
   }
