@@ -57,9 +57,10 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongW,
+    AllowSetForegroundWindow, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongW, SetForegroundWindow,
     GetWindowRect, GetWindowTextLengthW, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, SW_SHOW, ShowWindow, WM_APP, WM_CLOSE,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_USER, WS_CAPTION, WS_EX_TOOLWINDOW,
+    WM_CONTEXTMENU, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WS_CAPTION, WS_EX_TOOLWINDOW,
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
 };
 use windows::core::{BOOL, GUID, PCWSTR, PWSTR, w};
 
@@ -98,6 +99,8 @@ pub enum Action {
     /// The app's main window to the front (lucent's own Settings are opened by the dock).
     Settings,
     Quit,
+    /// The app's own tray menu (its right click), as the shell would deliver it.
+    Menu,
 }
 
 impl Action {
@@ -106,6 +109,7 @@ impl Action {
             "open" => Some(Action::Open),
             "settings" => Some(Action::Settings),
             "quit" => Some(Action::Quit),
+            "menu" => Some(Action::Menu),
             _ => None,
         }
     }
@@ -701,6 +705,9 @@ pub enum TrayHost {
     /// Electron `Tray` (O+Connect and other Electron apps): `WM_APP + 1`, wParam = icon id, lParam = mouse message; the
     /// click fires on the button down.
     Electron,
+    /// PowerToys Awake's own Shell_NotifyIcon window (Awake/Core/TrayHelper.cs): `WM_USER`, wParam = icon id 1000,
+    /// lParam = mouse message; either button down opens its menu.
+    Awake,
 }
 
 /// The host a hidden, untitled top-level window stands for, from its class name.
@@ -712,8 +719,10 @@ pub fn tray_host(class: &str) -> Option<TrayHost> {
         Some(TrayHost::Wpf)
     } else if class == "QTrayIconMessageWindowClass" {
         Some(TrayHost::Qt)
-    } else if class == "Electron_NotifyIconHostWindow" {
+    } else if class == "Electron_NotifyIconHostWindow" || class == "Chrome_StatusTrayWindow" {
         Some(TrayHost::Electron)
+    } else if class == "Awake.MessageWindow" {
+        Some(TrayHost::Awake)
     } else {
         None
     }
@@ -731,6 +740,26 @@ pub fn tray_click_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, i
         // shortcut: 3 = the first Tray an Electron app creates (ids start at 2 + 1); an app that rebuilt its icon has a
         // later id, the click is then ignored and open_target falls through to relaunching the exe.
         TrayHost::Electron => vec![(WM_APP + 1, 3, down)],
+        // Awake has no window: a left click opens the same menu, as in the Windows tray.
+        TrayHost::Awake => vec![(WM_USER, 1000, down)],
+    }
+}
+
+/// Messages of one right click on that host's icon: the app opens its own context menu at the cursor.
+pub fn tray_menu_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, isize)> {
+    let (down, up) = (WM_RBUTTONDOWN as isize, WM_RBUTTONUP as isize);
+    match host {
+        // NotifyIcon shows its ContextMenuStrip on the button up.
+        TrayHost::WinForms => vec![(WM_USER + 1024, 0, down), (WM_USER + 1024, 0, up)],
+        // Hardcodet's default PopupActivation opens the ContextMenu on the right button up.
+        TrayHost::Wpf => vec![(WM_USER, 0, down), (WM_USER, 0, up)],
+        // Version 4 reports a right click as WM_CONTEXTMENU, anchor in wParam.
+        TrayHost::Qt => vec![(WM_APP + 101, ((y as u16 as usize) << 16) | x as u16 as usize, WM_CONTEXTMENU as isize)],
+        // Chromium's host (Electron, and Chromium browsers such as Vivaldi) treats the right button down as the context
+        // click, for the icon whose id is in wParam. Ids are 2 + a counter, so an app that made more than one icon, or
+        // rebuilt it, is not at 3: post to ids 1..=8, the host ignores ids it does not have.
+        TrayHost::Electron => (1..=8).map(|id| (WM_APP + 1, id, down)).collect(),
+        TrayHost::Awake => vec![(WM_USER, 1000, down)],
     }
 }
 
@@ -739,7 +768,7 @@ pub fn tray_click_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, i
 fn host_rank(host: TrayHost) -> u8 {
     match host {
         TrayHost::WinForms => 0,
-        TrayHost::Wpf | TrayHost::Qt | TrayHost::Electron => 1,
+        TrayHost::Wpf | TrayHost::Qt | TrayHost::Electron | TrayHost::Awake => 1,
     }
 }
 
@@ -747,7 +776,7 @@ fn host_rank(host: TrayHost) -> u8 {
 /// raise its window, `PostMessageW` only (a hung app never blocks Lucent). False when no known host exists or Windows
 /// refused the post (an elevated app: UIPI), and when nothing of the app showed within `CLICK_ANSWER` (wrong host
 /// guessed, or an app that opens on double-click only): the caller then tries its next way.
-fn post_tray_click(pids: &HashSet<u32>) -> bool {
+fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> Option<Vec<isize>> {
     const CLICK_ANSWER: Duration = Duration::from_millis(900);
     struct Ctx<'a> {
         pids: &'a HashSet<u32>,
@@ -771,30 +800,101 @@ fn post_tray_click(pids: &HashSet<u32>) -> bool {
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
     }
-    let Some((hwnd, pid, host)) = ctx.found else { return false };
+    let Some((hwnd, pid, host)) = ctx.found else { return None };
     let shown_before: HashSet<isize> = windows_of(pids).iter().filter(|w| w.visible).map(|w| w.hwnd.0 as isize).collect();
     let fg_before = unsafe { GetForegroundWindow() };
     let mut cursor = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut cursor);
         let _ = AllowSetForegroundWindow(pid);
+        // A menu needs its app in front or it opens behind / closes at once: hand the foreground over
+        // while the dock still holds it from the click (apps do the same before TrackPopupMenu).
+        if menu {
+            let _ = SetForegroundWindow(hwnd);
+        }
     }
-    let posted = tray_click_messages(host, cursor.x, cursor.y)
+    let messages = if menu { tray_menu_messages(host, cursor.x, cursor.y) } else { tray_click_messages(host, cursor.x, cursor.y) };
+    let posted = messages
         .into_iter()
         .all(|(msg, w, l)| unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), LPARAM(l)) }.is_ok());
     if !posted {
-        return false;
+        return None;
     }
     // PostMessage succeeds whether or not the app reacts: wait for a window (panel, menu) of the app to appear.
     let start = Instant::now();
     while start.elapsed() < CLICK_ANSWER {
         std::thread::sleep(Duration::from_millis(50));
         let fg = unsafe { GetForegroundWindow() };
-        if (fg != fg_before && pids.contains(&apps_enum::window_pid(fg))) || windows_of(pids).iter().any(|w| w.visible && !shown_before.contains(&(w.hwnd.0 as isize))) {
-            return true;
+        let fresh: Vec<isize> = windows_of(pids).iter().filter(|w| w.visible && !shown_before.contains(&(w.hwnd.0 as isize))).map(|w| w.hwnd.0 as isize).collect();
+        if !fresh.is_empty() {
+            return Some(fresh);
+        }
+        if fg != fg_before && fg != hwnd && pids.contains(&apps_enum::window_pid(fg)) {
+            return Some(vec![fg.0 as isize]);
         }
     }
-    false
+    None
+}
+
+/// Wait (at most `max`) until every window in `shown` is hidden or gone: the app's menu was dismissed.
+pub fn wait_closed(shown: &[isize], max: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < max {
+        let open = shown.iter().any(|&h| unsafe { IsWindowVisible(HWND(h as *mut _)).as_bool() });
+        if !open {
+            return;
+        }
+        // The expanded tray card is a topmost Lucent window that is re-raised when it updates, so a
+        // menu opened from it can land behind it. Keep the menu on top while it is open.
+        raise_menus(shown);
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+/// Bring the app's menu windows to the top of the topmost band, above Lucent's own windows. Only
+/// windows that are already topmost (menus are: class #32768, and Qt / Electron popup menus) are
+/// touched: a normal window is never made topmost by this.
+fn raise_menus(shown: &[isize]) {
+    for &h in shown {
+        let hwnd = HWND(h as *mut _);
+        unsafe {
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TOPMOST.0 != 0 && IsWindowVisible(hwnd).as_bool() {
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+}
+
+/// Open the app's own tray menu; Ok(the menu's windows) to wait on, Err("menu-unavailable") when the app
+/// has no known tray host or did not answer (the dock shows Lucent's menu instead).
+pub fn open_menu(id: &str) -> Result<Vec<isize>, String> {
+    let target = target_by_id(id)?;
+    if target.pids.is_empty() {
+        return Err("this app is no longer running".into());
+    }
+    let shown = post_tray_click(&target.pids, true);
+    if shown.is_none() {
+        // No known tray host answered: record the app's hidden window classes (names only) so a host can be added.
+        let mut classes: Vec<String> = windows_of(&target.pids)
+            .iter()
+            .filter(|w| !w.visible)
+            .map(|w| {
+                let mut buf = [0u16; 128];
+                let len = unsafe { GetClassNameW(w.hwnd, &mut buf) }.max(0) as usize;
+                from_wide(&buf[..len])
+            })
+            .collect();
+        classes.sort();
+        classes.dedup();
+        classes.truncate(24);
+        crate::win32::exit_log(&format!("tray menu: {} hidden classes: {}", target.exe, classes.join(", ")));
+    }
+    if let Some(windows) = &shown {
+        raise_menus(windows);
+    }
+    crate::win32::exit_log(&format!("tray menu: {} answered={}", target.exe, shown.as_ref().map_or(0, Vec::len)));
+    shown.ok_or_else(|| "menu-unavailable".into())
 }
 
 /// What an action needs to know about its target app.
@@ -818,7 +918,7 @@ fn open_target(t: &Target) -> Result<Outcome, String> {
         return Ok(Outcome::Invoked);
     }
     // The click the user meant: the app's own tray handler opens whatever it opens (G-Helper's panel).
-    if post_tray_click(&t.pids) {
+    if post_tray_click(&t.pids, false).is_some() {
         return Ok(Outcome::Invoked);
     }
     // Packaged apps (WindowsApps) cannot be started from their image path.
@@ -909,6 +1009,13 @@ pub fn act(id: &str, action: Action) -> Result<Outcome, String> {
     }
     match action {
         Action::Open | Action::Settings => open_target(&target),
+        // No known tray host (or the app ignored the click): the dock shows Lucent's own menu instead.
+        Action::Menu => {
+            if target.pids.is_empty() {
+                return Err("this app is no longer running".into());
+            }
+            if post_tray_click(&target.pids, true).is_some() { Ok(Outcome::Invoked) } else { Err("menu-unavailable".into()) }
+        }
         Action::Quit => {
             let out = quit_target(&target);
             *RUNNING.lock() = None;
@@ -941,6 +1048,8 @@ mod tests {
         assert_eq!(tray_host("WPFTaskbarIcon_6f2d0c1e-0000-0000-0000-000000000000"), Some(TrayHost::Wpf));
         assert_eq!(tray_host("QTrayIconMessageWindowClass"), Some(TrayHost::Qt));
         assert_eq!(tray_host("Electron_NotifyIconHostWindow"), Some(TrayHost::Electron));
+        assert_eq!(tray_menu_messages(TrayHost::WinForms, 0, 0), [(WM_USER + 1024, 0, WM_RBUTTONDOWN as isize), (WM_USER + 1024, 0, WM_RBUTTONUP as isize)]);
+        assert_eq!(tray_menu_messages(TrayHost::Qt, 10, 20), [(WM_APP + 101, (20 << 16) | 10, WM_CONTEXTMENU as isize)]);
         assert!(host_rank(TrayHost::Electron) > host_rank(TrayHost::WinForms));
         assert_eq!(tray_host("Chrome_WidgetWin_1"), None);
         // WinForms: legacy callback, button down then up (MouseClick fires on the up).
@@ -949,6 +1058,18 @@ mod tests {
         // Version 4: NIN_SELECT with icon id 0 in the high word, the cursor in wParam (negative x on a left screen).
         assert_eq!(tray_click_messages(TrayHost::Qt, -5, 20), vec![(0x8065, (20 << 16) | 0xFFFB, 0x400)]);
         assert_eq!(tray_click_messages(TrayHost::Electron, 10, 20), vec![(0x8001, 3, 0x201)]);
+        // Chromium browsers (Vivaldi, Chrome, Edge) host their tray icon in the same StatusTray code as Electron.
+        assert_eq!(tray_host("Chrome_StatusTrayWindow"), Some(TrayHost::Electron));
+        // The right click goes to every plausible icon id: only the icon that exists reacts, so an app that
+        // numbered its icon differently (Vivaldi) still opens its menu.
+        let menu = tray_menu_messages(TrayHost::Electron, 0, 0);
+        assert_eq!(menu.len(), 8);
+        // PowerToys Awake (hidden classes logged on 2.1.5-15: .NET-BroadcastEventWindow, Awake.MessageWindow, IME).
+        assert_eq!(tray_host("Awake.MessageWindow"), Some(TrayHost::Awake));
+        assert_eq!(tray_host(".NET-BroadcastEventWindow.3b3f729.0"), None);
+        assert_eq!(tray_menu_messages(TrayHost::Awake, 0, 0), [(0x400, 1000, 0x204)]);
+        assert!(menu.iter().all(|&(m, _, l)| m == WM_APP + 1 && l == WM_RBUTTONDOWN as isize));
+        assert_eq!(menu.iter().map(|&(_, w, _)| w).collect::<Vec<_>>(), (1..=8).collect::<Vec<usize>>());
     }
 
     #[test]

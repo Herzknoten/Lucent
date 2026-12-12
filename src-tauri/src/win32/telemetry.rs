@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
 use windows::Networking::Connectivity::NetworkInformation;
 use windows::Networking::NetworkOperators::{
@@ -25,7 +25,9 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, WM_INPUTLANGCHANGEREQUEST};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetClassNameW, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, GUITHREADINFO, WM_INPUTLANGCHANGEREQUEST,
+};
 use windows::core::w;
 
 use once_cell::sync::Lazy;
@@ -86,6 +88,27 @@ struct Adapter {
     up: bool,
     has_gateway: bool,
     name: String,
+    description: String,
+    ipv4: Option<std::net::Ipv4Addr>,
+    gateway: Option<std::net::Ipv4Addr>,
+    /// Receive link speed in bits per second (0 = unknown).
+    link_bps: u64,
+}
+
+/// An IPv4 address out of a SOCKET_ADDRESS (None for IPv6 or a null pointer).
+fn ipv4_of(sa: *const windows::Win32::Networking::WinSock::SOCKADDR) -> Option<std::net::Ipv4Addr> {
+    use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    if sa.is_null() {
+        return None;
+    }
+    unsafe {
+        if (*sa).sa_family != AF_INET {
+            return None;
+        }
+        let v4 = &*(sa as *const SOCKADDR_IN);
+        // S_addr is stored in network byte order: its in-memory bytes are the dotted quad.
+        Some(std::net::Ipv4Addr::from(v4.sin_addr.S_un.S_addr.to_ne_bytes()))
+    }
 }
 
 fn adapters() -> Vec<Adapter> {
@@ -112,6 +135,28 @@ fn adapters() -> Vec<Adapter> {
                 up: a.OperStatus == IfOperStatusUp,
                 has_gateway: !a.FirstGatewayAddress.is_null(),
                 name: unsafe { a.FriendlyName.to_string() }.unwrap_or_default(),
+                description: unsafe { a.Description.to_string() }.unwrap_or_default(),
+                ipv4: {
+                    let mut u = a.FirstUnicastAddress;
+                    let mut found = None;
+                    while !u.is_null() && found.is_none() {
+                        let ua = unsafe { &*u };
+                        found = ipv4_of(ua.Address.lpSockaddr);
+                        u = ua.Next;
+                    }
+                    found
+                },
+                gateway: {
+                    let mut g = a.FirstGatewayAddress;
+                    let mut found = None;
+                    while !g.is_null() && found.is_none() {
+                        let ga = unsafe { &*g };
+                        found = ipv4_of(ga.Address.lpSockaddr);
+                        g = ga.Next;
+                    }
+                    found
+                },
+                link_bps: if a.ReceiveLinkSpeed == u64::MAX { 0 } else { a.ReceiveLinkSpeed },
             });
             cur = a.Next;
         }
@@ -153,6 +198,37 @@ pub fn network_connection() -> (&'static str, Option<String>) {
     let mut index = 0u32;
     let best = (unsafe { GetBestInterface(dest, &mut index) } == 0).then_some(index);
     classify(best, &adapters())
+}
+
+/// The Network panel's details for the adapter the default route uses (fetched when the panel opens).
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDetails {
+    pub kind: String,
+    pub adapter: Option<String>,
+    pub description: Option<String>,
+    pub ipv4: Option<String>,
+    pub gateway: Option<String>,
+    pub link_mbps: Option<f64>,
+}
+
+pub fn network_details() -> NetworkDetails {
+    let dest = u32::from_ne_bytes([8, 8, 8, 8]);
+    let mut index = 0u32;
+    let best = (unsafe { GetBestInterface(dest, &mut index) } == 0).then_some(index);
+    let list = adapters();
+    let (kind, name) = classify(best, &list);
+    let Some(a) = name.as_ref().and_then(|n| list.iter().find(|a| &a.name == n && a.up)) else {
+        return NetworkDetails { kind: kind.into(), ..Default::default() };
+    };
+    NetworkDetails {
+        kind: kind.into(),
+        adapter: Some(a.name.clone()),
+        description: (!a.description.is_empty()).then(|| a.description.clone()),
+        ipv4: a.ipv4.map(|ip| ip.to_string()),
+        gateway: a.gateway.map(|ip| ip.to_string()),
+        link_mbps: (a.link_bps > 0).then(|| a.link_bps as f64 / 1e6),
+    }
 }
 
 fn ft_to_u64(ft: FILETIME) -> u64 {
@@ -290,12 +366,59 @@ fn iso_code(hkl: HKL) -> String {
     locale_text(langid, LOCALE_SISO639LANGNAME2).map(|s| s.to_uppercase()).unwrap_or_else(|| format!("{langid:04X}"))
 }
 
-fn foreground_layout() -> HKL {
+/// The thread that takes the foreground app's typing, which holds its input language. Not always the thread owning the
+/// top-level window (Richard, 2026-12-09: the tile did not follow a language switch):
+///   * the window with keyboard focus can belong to another thread (GetGUIThreadInfo names it);
+///   * a Store / UWP app's top window is ApplicationFrameHost's frame; the app types in its CoreWindow child.
+fn input_thread(fg: HWND) -> u32 {
     unsafe {
-        let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
-        let thread = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
-        GetKeyboardLayout(thread)
+        let mut thread = GetWindowThreadProcessId(fg, None);
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(fg, &mut class).max(0) as usize;
+        if String::from_utf16_lossy(&class[..n]) == "ApplicationFrameWindow" {
+            if let Ok(core) = FindWindowExW(Some(fg), None, windows::core::w!("Windows.UI.Core.CoreWindow"), None) {
+                if !core.is_invalid() {
+                    thread = GetWindowThreadProcessId(core, None);
+                }
+            }
+        }
+        let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(thread, &mut gui).is_ok() && !gui.hwndFocus.is_invalid() {
+            let focus_thread = GetWindowThreadProcessId(gui.hwndFocus, None);
+            if focus_thread != 0 {
+                thread = focus_thread;
+            }
+        }
+        thread
     }
+}
+
+/// The window the user types in: the foreground window as Windows has it right now, unless it is one of Lucent's own
+/// (a click on the bar), then the last one that was not. Read at the moment, not from the foreground hook's store:
+/// on 2.1.5-40..42 the stored window could be stale after Alt+Tab into WeChat (Richard, 2026-12-09), and a stale or
+/// closed window has no thread, which made GetKeyboardLayout(0) answer with Lucent's own keyboard: ENG.
+fn typing_window() -> HWND {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let now = unsafe { GetForegroundWindow() };
+    let ours = |h: HWND| super::apps_enum::window_pid(h) == std::process::id();
+    if !now.is_invalid() && !ours(now) {
+        return now;
+    }
+    HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void)
+}
+
+/// The typing window's keyboard; None when there is no such window or its thread is gone (never Lucent's own).
+fn foreground_hkl() -> Option<HKL> {
+    let fg = typing_window();
+    if fg.is_invalid() {
+        return None;
+    }
+    let thread = input_thread(fg);
+    (thread != 0).then(|| unsafe { GetKeyboardLayout(thread) })
+}
+
+fn foreground_layout() -> HKL {
+    foreground_hkl().unwrap_or_default()
 }
 
 fn installed_layouts() -> Vec<HKL> {
@@ -307,9 +430,86 @@ fn installed_layouts() -> Vec<HKL> {
     }
 }
 
-/// ISO 639-2 code of the foreground window's input language, uppercased ("ENG", "FRA").
+/// What the Keyboard tile shows for the foreground window's input language: Windows' own short marks for the CJK
+/// languages, following the IME's mode (中 / 英 for Chinese, あ / A for Japanese, 한 / A for Korean: Richard,
+/// 2026-12-09, « instead of ZHO show 中 »), else the ISO 639-2 code ("ENG", "FRA"). The mode is a mirror of Windows'
+/// IME's own answer (WM_IME_CONTROL to its IME window), read on the events the sentinel watches.
 pub fn keyboard_layout() -> String {
-    iso_code(foreground_layout())
+    let Some(hkl) = foreground_hkl() else {
+        // Nothing to read (no window, or it closed): keep what the tile shows.
+        let last = sentinel::keyboard_label_cached();
+        return if last.is_empty() { "–".into() } else { last };
+    };
+    let langid = (hkl.0 as usize & 0xFFFF) as u16;
+    // Asked fresh every time, never cached or guessed (Richard, 2026-12-09: « there should be a way to read it in the
+    // backend »): two 30 ms-capped messages to the app's IME window, only on events (sentinel.rs).
+    let fg = typing_window();
+    let native = if cjk(langid) && !fg.is_invalid() { ime_native_mode(fg) } else { None };
+    layout_label(langid, native).unwrap_or_else(|| iso_code(hkl))
+}
+
+/// One line for the diagnostics log: the window read, its input thread and HKL, and the label shown.
+pub fn keyboard_probe(label: &str) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let fg = typing_window();
+    let thread = if fg.is_invalid() { 0 } else { input_thread(fg) };
+    let hkl = foreground_hkl().map(|h| h.0 as usize).unwrap_or(0);
+    let line = format!(
+        "{} read hwnd={:#x} thread={thread} hkl={hkl:#x} label={label} | GetForegroundWindow={:#x} stored={:#x}",
+        chrono::Utc::now().format("%H:%M:%S"),
+        fg.0 as usize,
+        unsafe { GetForegroundWindow() }.0 as usize,
+        sentinel::last_external_foreground() as usize,
+    );
+    // The last read, for checking from outside without a bug report (overwritten each time, one line).
+    let _ = std::fs::write(std::env::temp_dir().join("lucent-keyboard-probe.txt"), &line);
+    line
+}
+
+/// Primary language of a LANGID: Chinese, Japanese, Korean.
+fn cjk(langid: u16) -> bool {
+    matches!(langid & 0x3FF, 0x04 | 0x11 | 0x12)
+}
+
+/// The CJK marks; `native`: the IME types the language's own script (Some(false): it is in its English / Latin mode,
+/// None: unknown, shown as native). Other languages: None, the ISO code is used.
+pub fn layout_label(langid: u16, native: Option<bool>) -> Option<String> {
+    let on = native.unwrap_or(true);
+    let mark = match langid & 0x3FF {
+        0x04 => if on { "中" } else { "英" },
+        0x11 => if on { "あ" } else { "A" },
+        0x12 => if on { "한" } else { "A" },
+        _ => return None,
+    };
+    Some(mark.to_string())
+}
+
+/// The IME's mode in the window with keyboard focus, asked the way Windows' own indicator does (the IME window's
+/// WM_IME_CONTROL): closed or not in native mode = typing Latin. 30 ms at most, never waits on a hung app.
+fn ime_native_mode(fg: HWND) -> Option<bool> {
+    use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG};
+    const WM_IME_CONTROL: u32 = 0x0283;
+    const IMC_GETCONVERSIONMODE: usize = 0x0001;
+    const IMC_GETOPENSTATUS: usize = 0x0005;
+    const IME_CMODE_NATIVE: usize = 0x0001;
+    unsafe {
+        let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let focus = if GetGUIThreadInfo(input_thread(fg), &mut gui).is_ok() && !gui.hwndFocus.is_invalid() { gui.hwndFocus } else { fg };
+        let ime = ImmGetDefaultIMEWnd(focus);
+        if ime.is_invalid() {
+            return None;
+        }
+        let ask = |what: usize| -> Option<usize> {
+            let mut out = 0usize;
+            let ok = SendMessageTimeoutW(ime, WM_IME_CONTROL, WPARAM(what), LPARAM(0), SMTO_ABORTIFHUNG, 30, Some(&mut out));
+            (ok.0 != 0).then_some(out)
+        };
+        if ask(IMC_GETOPENSTATUS)? == 0 {
+            return Some(false);
+        }
+        Some(ask(IMC_GETCONVERSIONMODE)? & IME_CMODE_NATIVE != 0)
+    }
 }
 
 /// Installed keyboards in Windows' order. shortcut: a row names the language only, so two layouts of one language look
@@ -333,11 +533,20 @@ pub fn keyboard_layouts() -> Vec<KeyboardLayoutEntry> {
 /// language for all). Only a keyboard Windows lists is posted.
 pub fn set_keyboard_layout(hkl: i64) -> Result<(), String> {
     let hkl = installed_layouts().into_iter().find(|h| h.0 as isize as i64 == hkl).ok_or_else(|| "this keyboard is not installed".to_string())?;
-    let fg = HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void);
+    let fg = typing_window();
     if fg.is_invalid() {
         return Err("no foreground window to switch".into());
     }
-    unsafe { PostMessageW(Some(fg), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl.0 as isize)) }.map_err(|e| e.to_string())
+    // The window with keyboard focus too: an app whose typing thread is not its top window's (Qt and Chromium based
+    // apps such as WeChat can be) switched only the top thread, so the box you type in stayed on the old keyboard.
+    let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    let focus = unsafe { GetGUIThreadInfo(input_thread(fg), &mut gui) }.is_ok().then_some(gui.hwndFocus).filter(|h| !h.is_invalid() && *h != fg);
+    unsafe { PostMessageW(Some(fg), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl.0 as isize)) }.map_err(|e| e.to_string())?;
+    if let Some(focus) = focus {
+        let _ = unsafe { PostMessageW(Some(focus), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl.0 as isize)) };
+    }
+    sentinel::keyboard_nudge();
+    Ok(())
 }
 
 /// Hottest thermal zone in °C (CPU temperature tile). Per zone the tenths-of-kelvin reading, else the
@@ -433,6 +642,25 @@ pub fn set_hotspot(on: bool) -> Result<(), String> {
 static DOCK_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static THREAD: once_cell::sync::OnceCell<std::thread::Thread> = once_cell::sync::OnceCell::new();
 const VISIBLE_EVERY: Duration = Duration::from_secs(1);
+const HISTORY_EVERY: Duration = Duration::from_secs(10);
+
+/// The metrics every graph can show over time (names shared with the UI's `metricHistory`).
+fn record_history(s: &TelemetrySample) {
+    use crate::history::record;
+    record("cpu", s.cpu_percent);
+    record("ram", s.ram_percent);
+    record("net_up", s.net_up_bps);
+    record("net_down", s.net_down_bps);
+    if let Some(v) = s.gpu_percent {
+        record("gpu", v);
+    }
+    if let Some(v) = s.cpu_temp_c {
+        record("temp", v);
+    }
+    if let (true, Some(v)) = (s.has_battery, s.battery_percent) {
+        record("battery", f64::from(v));
+    }
+}
 const HIDDEN_EVERY: Duration = Duration::from_secs(5);
 /// « Mode économie »: one sample every 2 s while the dock is shown.
 const ECO_EVERY: Duration = Duration::from_secs(2);
@@ -457,6 +685,24 @@ pub fn set_demand(label: &str, wanted: bool) {
             thread.unpark();
         }
     }
+}
+
+/// Windows showing a GPU reading right now (the GPU tile, the system monitor): the GPU counters are collected every
+/// sample only while one does.
+static GPU_DEMAND: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
+pub fn set_gpu_demand(label: &str, wanted: bool) {
+    let mut d = GPU_DEMAND.lock();
+    d.retain(|l| l != label);
+    if wanted {
+        d.push(label.to_string());
+    }
+}
+
+/// Collect the costly GPU counters this sample? Always while shown, at every history-only sample (10 s apart), and
+/// otherwise every 10th sample, so the long GPU history keeps its points.
+pub fn gpu_due(shown: bool, history_only: bool, tick: u64) -> bool {
+    shown || history_only || tick % 10 == 0
 }
 
 /// One sample every 5 s instead of every second while the dock is away, and a fresh one the moment
@@ -492,7 +738,9 @@ pub fn start(app: AppHandle) {
                 if tick % 60 == 0 {
                     pdh = Pdh::open();
                 }
-                let (gpu_percent, vram_used, cores, temp) = pdh.as_ref().map(Pdh::sample).unwrap_or_default();
+                let history_only = DEMAND.lock().iter().all(|l| l == "history");
+                let with_gpu = gpu_due(!GPU_DEMAND.lock().is_empty(), history_only, tick);
+                let (gpu_percent, vram_used, cores, temp) = pdh.as_ref().map(|p| p.sample(with_gpu, gpu.as_ref().is_some_and(|g| g.2))).unwrap_or_default();
                 *CORES.lock() = cores;
                 if tick % 5 == 0 {
                     let (wifi, bluetooth) = radio_states();
@@ -521,7 +769,7 @@ pub fn start(app: AppHandle) {
                     charging,
                     disk_free_gb: disk_cache.0,
                     disk_total_gb: disk_cache.1,
-                    keyboard_layout: keyboard_layout(),
+                    keyboard_layout: sentinel::keyboard_label(),
                     radios: radios.clone(),
                     network_type: connection.0,
                     network_adapter: connection.1.clone(),
@@ -529,10 +777,27 @@ pub fn start(app: AppHandle) {
                     vram_used_gb: vram_used.map(|b| b / GIB),
                     vram_total_gb: gpu.as_ref().map(|g| g.1 / GIB),
                 };
-                let _ = app.emit("telemetry:sample", &sample);
+                // Perf: history-only samples (every 10 s, no tile showing telemetry) are recorded, not broadcast.
+                if !DEMAND.lock().iter().all(|l| l == "history") {
+                    let _ = app.emit("telemetry:sample", &sample);
+                }
+                record_history(&sample);
+                if tick % 300 == 0 && tick > 0 {
+                    crate::history::save(&app.state::<crate::AppState>().db);
+                }
                 tick += 1;
                 let hidden = DOCK_HIDDEN.load(std::sync::atomic::Ordering::SeqCst);
-                std::thread::park_timeout(if hidden { HIDDEN_EVERY } else if super::os::eco() { ECO_EVERY } else { VISIBLE_EVERY });
+                // Only the history wants samples (no tile shows telemetry): one every 10 s is plenty for its ranges.
+                let history_only = DEMAND.lock().iter().all(|l| l == "history");
+                std::thread::park_timeout(if history_only {
+                    HISTORY_EVERY
+                } else if hidden {
+                    HIDDEN_EVERY
+                } else if super::os::eco() {
+                    ECO_EVERY
+                } else {
+                    VISIBLE_EVERY
+                });
                 // No tile shows telemetry: sleep until one does (`set_demand` unparks).
                 while DEMAND.lock().is_empty() {
                     std::thread::park();
@@ -554,11 +819,16 @@ const DRIVE_FIXED: u32 = 3;
 
 static CORES: Lazy<Mutex<Vec<f64>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
-/// One PDH query owned by the telemetry thread (rate counters need the previous sample).
+/// PDH queries owned by the telemetry thread (rate counters need the previous sample). Two of them (perf,
+/// 2026-12-09): the GPU engine wildcard has hundreds of instances and made every 1 Hz collection costly, so it has its
+/// own query, collected only when `gpu_due` says so.
 struct Pdh {
     query: PDH_HQUERY,
+    gpu_query: PDH_HQUERY,
     gpu: Option<PDH_HCOUNTER>,
     vram: Option<PDH_HCOUNTER>,
+    /// Shared (system) memory the GPU uses: what an integrated GPU mostly lives on.
+    vram_shared: Option<PDH_HCOUNTER>,
     cores: Option<PDH_HCOUNTER>,
     /// Thermal zones in tenths of a kelvin / whole kelvins. Same data as the WMI perf class it replaces,
     /// without a cross-process WmiPrvSE query every 2 s.
@@ -573,30 +843,42 @@ impl Pdh {
             if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
                 return None;
             }
-            let add = |path: PCWSTR| {
+            let mut gpu_query = PDH_HQUERY(std::ptr::null_mut());
+            if PdhOpenQueryW(PCWSTR::null(), 0, &mut gpu_query) != 0 {
+                let _ = PdhCloseQuery(query);
+                return None;
+            }
+            let add = |q: PDH_HQUERY, path: PCWSTR| {
                 let mut counter = PDH_HCOUNTER(std::ptr::null_mut());
-                (PdhAddEnglishCounterW(query, path, 0, &mut counter) == 0).then_some(counter)
+                (PdhAddEnglishCounterW(q, path, 0, &mut counter) == 0).then_some(counter)
             };
             let pdh = Pdh {
-                gpu: add(w!("\\GPU Engine(*)\\Utilization Percentage")),
-                vram: add(w!("\\GPU Adapter Memory(*)\\Dedicated Usage")),
-                cores: add(w!("\\Processor(*)\\% Processor Time")),
-                zone_tenths: add(w!("\\Thermal Zone Information(*)\\High Precision Temperature")),
-                zone_kelvin: add(w!("\\Thermal Zone Information(*)\\Temperature")),
+                gpu: add(gpu_query, w!("\\GPU Engine(*)\\Utilization Percentage")),
+                vram: add(gpu_query, w!("\\GPU Adapter Memory(*)\\Dedicated Usage")),
+                vram_shared: add(gpu_query, w!("\\GPU Adapter Memory(*)\\Shared Usage")),
+                cores: add(query, w!("\\Processor(*)\\% Processor Time")),
+                zone_tenths: add(query, w!("\\Thermal Zone Information(*)\\High Precision Temperature")),
+                zone_kelvin: add(query, w!("\\Thermal Zone Information(*)\\Temperature")),
                 query,
+                gpu_query,
             };
             let _ = PdhCollectQueryData(query);
+            let _ = PdhCollectQueryData(gpu_query);
             Some(pdh)
         }
     }
 
     /// (GPU %, dedicated VRAM bytes in use, per-core %, hottest thermal zone °C).
-    fn sample(&self) -> (Option<f64>, Option<f64>, Vec<f64>, Option<f64>) {
+    /// `with_gpu`: also collect the GPU query (else GPU % and VRAM are None for this sample).
+    /// `integrated`: the GPU memory is dedicated + shared use (Task Manager's « GPU memory »), else dedicated only.
+    fn sample(&self, with_gpu: bool, integrated: bool) -> (Option<f64>, Option<f64>, Vec<f64>, Option<f64>) {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return (None, None, Vec::new(), None);
         }
-        let gpu = self.gpu.map(|c| pdh_array(c, PDH_FMT_DOUBLE)).filter(|v| !v.is_empty()).map(|v| gpu_busy(&v));
-        let vram = self.vram.map(|c| pdh_array(c, FMT_DOUBLE_NOCAP)).and_then(|v| v.into_iter().map(|(_, b)| b).reduce(f64::max));
+        let gpu_ok = with_gpu && unsafe { PdhCollectQueryData(self.gpu_query) } == 0;
+        let gpu = self.gpu.filter(|_| gpu_ok).map(|c| pdh_array(c, PDH_FMT_DOUBLE)).filter(|v| !v.is_empty()).map(|v| gpu_busy(&v));
+        let read = |c: Option<PDH_HCOUNTER>| c.filter(|_| gpu_ok).map(|c| pdh_array(c, FMT_DOUBLE_NOCAP));
+        let vram = read(self.vram).and_then(|dedicated| adapter_memory(dedicated, if integrated { read(self.vram_shared).unwrap_or_default() } else { Vec::new() }));
         let cores = self.cores.map(|c| per_core(pdh_array(c, PDH_FMT_DOUBLE))).unwrap_or_default();
         let zones = |c: Option<PDH_HCOUNTER>| c.map(|c| pdh_array(c, FMT_DOUBLE_NOCAP)).unwrap_or_default();
         let temp = hottest_zone(&zones(self.zone_tenths), &zones(self.zone_kelvin));
@@ -608,6 +890,7 @@ impl Drop for Pdh {
     fn drop(&mut self) {
         unsafe {
             let _ = PdhCloseQuery(self.query);
+            let _ = PdhCloseQuery(self.gpu_query);
         }
     }
 }
@@ -652,11 +935,25 @@ fn per_core(instances: Vec<(String, f64)>) -> Vec<f64> {
     cores.into_iter().map(|c| c.1).collect()
 }
 
-/// Adapter with the most dedicated memory: (name, bytes). Software adapters skipped.
-pub(crate) fn gpu_adapter() -> Option<(String, f64)> {
+/// GPU memory in use for the busiest adapter instance: dedicated plus, for an integrated GPU, shared.
+fn adapter_memory(dedicated: Vec<(String, f64)>, shared: Vec<(String, f64)>) -> Option<f64> {
+    let mut per: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    for (name, bytes) in dedicated.into_iter().chain(shared) {
+        *per.entry(name).or_default() += bytes;
+    }
+    per.into_values().reduce(f64::max)
+}
+
+/// Below this much dedicated memory the adapter is an integrated GPU (a BIOS carve-out of 128 MB or so): its real
+/// budget is shared system memory (2026-12-09: the Arc 140V read « 0 GB / 0.1 GB »).
+const INTEGRATED_BELOW: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// Adapter with the most dedicated memory: (name, bytes of GPU memory, integrated). An integrated GPU's bytes are
+/// dedicated + shared, as Task Manager shows them. Software adapters skipped.
+pub(crate) fn gpu_adapter() -> Option<(String, f64, bool)> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let mut best: Option<(String, f64)> = None;
+        let mut best: Option<(String, f64, f64)> = None;
         let mut i = 0;
         while let Ok(adapter) = factory.EnumAdapters1(i) {
             i += 1;
@@ -666,10 +963,13 @@ pub(crate) fn gpu_adapter() -> Option<(String, f64)> {
             }
             let bytes = desc.DedicatedVideoMemory as f64;
             if best.as_ref().is_none_or(|b| bytes > b.1) {
-                best = Some((from_wide(&desc.Description), bytes));
+                best = Some((from_wide(&desc.Description), bytes, desc.SharedSystemMemory as f64));
             }
         }
-        best.filter(|b| b.1 > 0.0)
+        best.filter(|b| b.1 + b.2 > 0.0).map(|(name, dedicated, shared)| {
+            let integrated = dedicated < INTEGRATED_BELOW;
+            (name, if integrated { dedicated + shared } else { dedicated }, integrated)
+        })
     }
 }
 
@@ -862,6 +1162,34 @@ mod monitor_tests {
     }
 
     #[test]
+    fn an_integrated_gpu_counts_shared_memory_per_adapter() {
+        let mb = |n: f64| n * 1024.0 * 1024.0;
+        let dedicated = vec![("luid_a_phys_0".to_string(), mb(90.0)), ("luid_b_phys_0".to_string(), mb(5.0))];
+        let shared = vec![("luid_a_phys_0".to_string(), mb(1910.0)), ("luid_b_phys_0".to_string(), mb(40.0))];
+        assert_eq!(adapter_memory(dedicated.clone(), shared), Some(mb(2000.0)));
+        assert_eq!(adapter_memory(dedicated, Vec::new()), Some(mb(90.0)));
+        assert_eq!(adapter_memory(Vec::new(), Vec::new()), None);
+    }
+
+    #[test]
+    fn gpu_counters_run_only_when_shown_or_for_the_history() {
+        assert!(gpu_due(true, false, 7), "a GPU tile is on screen");
+        assert!(gpu_due(false, true, 7), "history-only samples are 10 s apart already");
+        assert!(gpu_due(false, false, 20), "every 10th live sample feeds the history");
+        assert!(!gpu_due(false, false, 7), "a CPU tile alone does not pay for the GPU query");
+    }
+
+    #[test]
+    fn cjk_languages_show_windows_marks_and_follow_the_ime_mode() {
+        assert_eq!(layout_label(0x0804, Some(true)).as_deref(), Some("中")); // zh-CN, Pinyin in Chinese mode
+        assert_eq!(layout_label(0x0804, Some(false)).as_deref(), Some("英")); // Pinyin in English mode
+        assert_eq!(layout_label(0x0404, None).as_deref(), Some("中")); // zh-TW, mode unknown
+        assert_eq!(layout_label(0x0411, Some(true)).as_deref(), Some("あ"));
+        assert_eq!(layout_label(0x0412, Some(false)).as_deref(), Some("A"));
+        assert_eq!(layout_label(0x0409, Some(true)), None, "English keeps its ISO code");
+    }
+
+    #[test]
     fn an_unlisted_keyboard_is_refused() {
         // Checked against the installed list before anything is posted.
         assert_eq!(set_keyboard_layout(0x7777_7777), Err("this keyboard is not installed".to_string()));
@@ -883,7 +1211,7 @@ mod monitor_tests {
     fn live_pdh_sample() {
         let pdh = Pdh::open().expect("PDH query");
         std::thread::sleep(Duration::from_secs(1));
-        let (gpu, vram, cores, temp) = pdh.sample();
+        let (gpu, vram, cores, temp) = pdh.sample(true, gpu_adapter().is_some_and(|g| g.2));
         println!("gpu {gpu:?} vram {vram:?} cores {} temp {temp:?}", cores.len());
         println!("counters: gpu {} vram {} cores {} zone_tenths {} zone_kelvin {}", pdh.gpu.is_some(), pdh.vram.is_some(), pdh.cores.is_some(), pdh.zone_tenths.is_some(), pdh.zone_kelvin.is_some());
         assert!(!cores.is_empty());
@@ -894,8 +1222,18 @@ mod monitor_tests {
 mod network_tests {
     use super::*;
 
+    #[test]
+    fn ipv4_comes_out_in_dotted_order() {
+        use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, IN_ADDR, IN_ADDR_0, SOCKADDR, SOCKADDR_IN};
+        let v4 = SOCKADDR_IN { sin_family: AF_INET, sin_addr: IN_ADDR { S_un: IN_ADDR_0 { S_addr: u32::from_ne_bytes([192, 168, 1, 20]) } }, ..Default::default() };
+        assert_eq!(ipv4_of(&v4 as *const SOCKADDR_IN as *const SOCKADDR), Some(std::net::Ipv4Addr::new(192, 168, 1, 20)));
+        let v6 = SOCKADDR_IN { sin_family: AF_INET6, ..Default::default() };
+        assert_eq!(ipv4_of(&v6 as *const SOCKADDR_IN as *const SOCKADDR), None);
+        assert_eq!(ipv4_of(std::ptr::null()), None);
+    }
+
     fn adapter(index: u32, if_type: u32, up: bool, has_gateway: bool, name: &str) -> Adapter {
-        Adapter { index, if_type, up, has_gateway, name: name.into() }
+        Adapter { index, if_type, up, has_gateway, name: name.into(), description: String::new(), ipv4: None, gateway: None, link_bps: 0 }
     }
 
     #[test]

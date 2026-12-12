@@ -3,21 +3,26 @@
 // a dark frosted card floating 10px above it with every notification-area app, lucent included,
 // in a 5-column grid of crisp icons (name tooltip on hover).
 //
-// Left click opens / restores the app. Right click opens lucent's own glass menu (app icon + name,
-// Ouvrir · Paramètres · Quitter). Everything acts on the application itself (win32/tray_icons.rs):
-// the Windows taskbar, its tray and its overflow flyout are never shown or clicked. lucent's own
-// entry opens lucent's Settings modal or runs the restore-taskbar-and-quit path.
+// Left click opens / restores the app. Right click opens the app's OWN tray menu (its right click,
+// posted to its hidden tray window: win32/tray_icons.rs Action::Menu); when the app has no known tray
+// host, or with Shift held, lucent's glass menu opens instead (Open · Show on bar · Settings · Quit).
+// The Windows taskbar, its tray and its overflow flyout are never shown or clicked.
+//
+// Pinned icons (settings.trayPinned) sit on the bar right of the chevron, like Windows' visible tray:
+// drag an icon out of the card onto the bar to pin it, drag a pinned one back onto the chevron or the
+// card to unpin it, or along the strip to reorder. Pointer events, not HTML5 drag and drop (Tauri's
+// native drop handler swallows that).
 
-import { AppWindow, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, Power, Settings, type LucideIcon } from "lucide-react";
+import { AppWindow, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, Pin, PinOff, Power, Settings, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { Popover, placeBeside } from "../components/ui";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { PanelHeader, Popover, placeBeside } from "../components/ui";
 import { UsbDriveRows, useUsbDrives } from "./UsbEjectWidget";
 import { getHub, useHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { useCapture } from "../lib/hitRegions";
-import { errorMessage, ipc } from "../lib/ipc";
-import { usePreview } from "../lib/hooks";
+import { errorMessage, ipc, subscribe } from "../lib/ipc";
+import { patchSettings, usePreview, useSettings } from "../lib/hooks";
 import type { TrayAction, TrayIcon, WidgetProps } from "../types/lucent";
 
 const SAMPLE: TrayIcon[] = [
@@ -28,31 +33,53 @@ const SAMPLE: TrayIcon[] = [
 ];
 
 /** Card geometry: 5 columns of 24px icons, 8px gaps, 10px padding (about half the first 30 / 22 / 22 card). */
-const COLUMNS = 5;
-const ICON = 24;
-const GAP = 8;
-const PAD = 10;
-const CARD_WIDTH = COLUMNS * ICON + (COLUMNS - 1) * GAP + 2 * PAD + 2;
+// Windows 11's overflow flyout metrics: 16 px glyphs in 36 px hover tiles.
+const COLUMNS = 7;
+const ICON = 16;
+const TILE = 36;
+const GAP = 2;
+const PAD = 12;
+const CARD_WIDTH = COLUMNS * TILE + (COLUMNS - 1) * GAP + 2 * PAD + 2;
 /** While the card is open the list is refreshed this often. */
 const REFRESH_MS = 3000;
 
-const CARD_SURFACE: CSSProperties = {
-  borderRadius: 16,
-  // The theme's popover finish (clear glossy sheen on the liquid-glass themes).
-  background: "var(--lb-menu)",
-  backdropFilter: "blur(30px) saturate(160%)",
-  WebkitBackdropFilter: "blur(30px) saturate(160%)",
-  border: "var(--lb-border)",
-  boxShadow: "0 18px 50px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgb(255 255 255 / 0.14)",
-  padding: PAD,
-};
+
+/** While icons are pinned on the bar (card closed) the list is refreshed this often, so a pinned app
+ * appears when it starts and disappears when it quits. */
+const PINNED_REFRESH_MS = 10_000;
+/** Pointer travel before a press becomes a drag. */
+const DRAG_SLOP = 5;
 
 /** Last list, so reopening the card is instant. */
 let lastIcons: TrayIcon[] = [];
 
+/** The key an icon is pinned under: its exe path survives restarts, ids do not. */
+export function trayKey(icon: TrayIcon): string {
+  return icon.exe ? icon.exe.toLowerCase() : `name:${icon.name}`;
+}
+
+/** `pinned` after dropping `key` at `index` (a move when it is already pinned). */
+export function pinAt(pinned: string[], key: string, index: number): string[] {
+  const rest = pinned.filter((k) => k !== key);
+  const at = Math.max(0, Math.min(index, rest.length));
+  return [...rest.slice(0, at), key, ...rest.slice(at)];
+}
+
+const setPinned = (next: (p: string[]) => string[]) => void patchSettings((s) => ({ ...s, trayPinned: next(s.trayPinned ?? []) }));
+
+interface DragState {
+  icon: TrayIcon;
+  from: "card" | "bar";
+  x0: number;
+  y0: number;
+  x: number;
+  y: number;
+  active: boolean;
+}
+
 function TrayGlyph({ icon, size }: { icon: TrayIcon; size: number }) {
   return icon.iconPng ? (
-    <img src={icon.iconPng} alt="" draggable={false} style={{ width: size, height: size }} />
+    <img src={icon.iconPng} alt="" draggable={false} className="lb-tray-glyph" style={{ width: size, height: size }} />
   ) : (
     <AppWindow size={size - 2} color="rgba(255, 255, 255, 0.72)" />
   );
@@ -64,8 +91,8 @@ interface MenuState {
   rect: DOMRect;
 }
 
-function TrayMenu(props: { menu: MenuState; onAction: (icon: TrayIcon, action: TrayAction) => void; onClose: () => void }) {
-  const { menu, onAction, onClose } = props;
+function TrayMenu(props: { menu: MenuState; pinned: boolean; onTogglePin: (icon: TrayIcon) => void; onAction: (icon: TrayIcon, action: TrayAction) => void; onClose: () => void }) {
+  const { menu, pinned, onTogglePin, onAction, onClose } = props;
   const { t } = useI18n();
   const position = useHub((s) => s.position);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -120,7 +147,7 @@ function TrayMenu(props: { menu: MenuState; onAction: (icon: TrayIcon, action: T
       role="menu"
       data-testid="tray-menu"
       className="lb-menu lb-pop fixed z-[100] p-1.5"
-      style={{ ...style, borderRadius: 14, color: "var(--lb-text)" }}
+      style={{ ...style, borderRadius: "var(--lb-menu-radius)", color: "var(--lb-text)" }}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => e.stopPropagation()}
     >
@@ -133,6 +160,18 @@ function TrayMenu(props: { menu: MenuState; onAction: (icon: TrayIcon, action: T
         </span>
       </div>
       <div className="mx-2 mb-1 h-px" style={{ background: "var(--lb-track)" }} />
+      <button
+        role="menuitem"
+        data-testid="tray-menu-pin"
+        className="lb-menu-row flex h-[30px] w-full items-center gap-2.5 rounded-[8px] border-none bg-transparent px-2.5 text-start"
+        onClick={() => {
+          onClose();
+          onTogglePin(menu.icon);
+        }}
+      >
+        {pinned ? <PinOff size={14} className="shrink-0 opacity-80" /> : <Pin size={14} className="shrink-0 opacity-80" />}
+        <span className="flex-1 truncate">{pinned ? "Hide from bar" : "Show on bar"}</span>
+      </button>
       {items.map((item) => (
         <button
           key={item.action}
@@ -158,8 +197,11 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
   const { t } = useI18n();
   const preview = usePreview() || Boolean(previewProp);
   const position = useHub((s) => s.position);
+  const settings = useSettings();
+  const pinned = useMemo(() => settings?.trayPinned ?? [], [settings?.trayPinned]);
   const anchor = useRef<HTMLButtonElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
+  const stripRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [icons, setIcons] = useState<TrayIcon[]>(lastIcons);
   const [loaded, setLoaded] = useState(lastIcons.length > 0);
@@ -175,6 +217,11 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
     el.style.left = `${Math.min(max, Math.max(8, tip.x - el.offsetWidth / 2))}px`;
   }, [tip]);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+  /** A drag ends with a click on the pressed icon: swallow it. */
+  const suppressClick = useRef(false);
+  useCapture(Boolean(drag?.active));
 
   const load = useCallback(() => {
     if (getHub().fullscreen) return Promise.resolve();
@@ -188,17 +235,19 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
       .catch((e) => setError(errorMessage(e)));
   }, []);
 
-  // Warm once so the first open is instant, then refresh only while the card is open.
+  // Warm once so the first open is instant, then refresh quickly while the card is open, slowly while
+  // pinned icons are on the bar.
   useEffect(() => {
     if (preview) return;
     void load();
   }, [preview, load]);
+  const hasPinned = pinned.length > 0;
   useEffect(() => {
-    if (preview || !open) return;
-    void load();
-    const timer = window.setInterval(() => void load(), REFRESH_MS);
+    if (preview || (!open && !hasPinned)) return;
+    if (open) void load();
+    const timer = window.setInterval(() => void load(), open ? REFRESH_MS : PINNED_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [preview, open, load]);
+  }, [preview, open, hasPinned, load]);
 
   const closeCard = useCallback(() => {
     setOpen(false);
@@ -210,7 +259,15 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
   const holdOpenUntil = useRef(0);
   // USB drives live in this card too: listed under the icons while something is plugged in.
   const usb = useUsbDrives(preview);
-  const closeCardUnlessQuitting = useCallback(() => Date.now() > holdOpenUntil.current && closeCard(), [closeCard]);
+  useEffect(() => {
+    if (preview) return;
+    return subscribe("tray:menu-closed", () => {
+      if (holdOpenUntil.current !== Number.POSITIVE_INFINITY) return;
+      holdOpenUntil.current = 0;
+      closeCard();
+    });
+  }, [preview, closeCard]);
+  const closeCardUnlessQuitting = useCallback(() => Date.now() > holdOpenUntil.current && !dragRef.current?.active && closeCard(), [closeCard]);
 
   const run = (icon: TrayIcon, action: TrayAction) => {
     if (preview) return;
@@ -236,13 +293,120 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
       });
   };
 
+  /** Right click: the app's own tray menu; lucent's menu for lucent itself, with Shift, or when the app has none. */
+  const contextMenu = (icon: TrayIcon, rect: DOMRect, shift: boolean) => {
+    setTip(null);
+    if (preview) return;
+    if (icon.isSelf || shift) {
+      setMenu({ icon, rect });
+      return;
+    }
+    // The app's menu takes the focus, which would fold the card at once and leave the menu floating
+    // alone: hold the card open under it until the menu is dismissed (tray:menu-closed), as Windows does.
+    const fromCard = open;
+    if (fromCard) holdOpenUntil.current = Number.POSITIVE_INFINITY;
+    ipc.trayIconMenu(icon.id).catch(() => {
+      if (fromCard) holdOpenUntil.current = 0;
+      setMenu({ icon, rect });
+    });
+  };
+
+  const togglePin = (icon: TrayIcon) => {
+    const key = trayKey(icon);
+    setPinned((p) => (p.includes(key) ? p.filter((k) => k !== key) : [...p, key]));
+  };
+
   const list = preview ? SAMPLE : icons;
+  const byKey = useMemo(() => new Map(list.map((i) => [trayKey(i), i])), [list]);
+  // Pinned apps that are running, in pinned order; the card keeps the rest (like Windows' overflow).
+  const pinnedIcons = useMemo(() => pinned.map((k) => byKey.get(k)).filter((i): i is TrayIcon => Boolean(i)), [pinned, byKey]);
+  const pinnedSet = useMemo(() => new Set(pinned), [pinned]);
+  const cardIcons = list.filter((i) => !pinnedSet.has(trayKey(i)));
+  const vertical = position === "left" || position === "right";
+
+  /** Where along the strip a drop at (x, y) lands: the number of pinned icons before it. */
+  const dropIndex = (x: number, y: number, skip: string): number => {
+    const strip = stripRef.current;
+    if (!strip) return pinned.length;
+    let n = 0;
+    for (const el of Array.from(strip.querySelectorAll<HTMLElement>("[data-tray-key]"))) {
+      if (el.dataset.trayKey === skip) continue;
+      const r = el.getBoundingClientRect();
+      if (vertical ? y > r.top + r.height / 2 : x > r.left + r.width / 2) n += 1;
+    }
+    return n;
+  };
+  const inside = (el: Element | null, x: number, y: number, pad = 0) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+  };
+
+  const startDrag = (e: React.PointerEvent, icon: TrayIcon, from: DragState["from"]) => {
+    if (preview || e.button !== 0) return;
+    const d: DragState = { icon, from, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, active: false };
+    dragRef.current = d;
+    setDrag(d);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* the pointer is already gone */
+    }
+  };
+  const moveDrag = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const active = d.active || Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > DRAG_SLOP;
+    const next = { ...d, x: e.clientX, y: e.clientY, active };
+    if (active && !d.active) setTip(null);
+    dragRef.current = next;
+    setDrag(next);
+  };
+  const endDrag = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    setDrag(null);
+    if (!d?.active) return;
+    suppressClick.current = true;
+    window.setTimeout(() => (suppressClick.current = false), 0);
+    const { clientX: x, clientY: y } = e;
+    const key = trayKey(d.icon);
+    const card = document.querySelector('[data-testid="tray-card"]');
+    const overStrip = inside(stripRef.current, x, y, 12) || inside(anchor.current?.parentElement ?? null, x, y, 4);
+    if (d.from === "card") {
+      // Anywhere off the card pins it: onto the strip at the drop point, elsewhere at the end.
+      if (open && inside(card, x, y)) return;
+      setPinned((p) => pinAt(p, key, overStrip && !inside(anchor.current, x, y) ? dropIndex(x, y, key) : p.length));
+    } else if (inside(anchor.current, x, y, 2) || (open && inside(card, x, y))) {
+      setPinned((p) => p.filter((k) => k !== key));
+    } else if (overStrip) {
+      setPinned((p) => pinAt(p, key, dropIndex(x, y, key)));
+    }
+  };
+  const dragHandlers = (icon: TrayIcon, from: DragState["from"]) => ({
+    onPointerDown: (e: React.PointerEvent) => startDrag(e, icon, from),
+    onPointerMove: moveDrag,
+    onPointerUp: endDrag,
+    onPointerCancel: () => {
+      dragRef.current = null;
+      setDrag(null);
+    },
+  });
+
   // Points where the hidden icons open: toward the screen centre.
   const Chevron = { bottom: ChevronUp, top: ChevronDown, left: ChevronRight, right: ChevronLeft }[position];
   const label = t("tray.showHidden");
+  const showTip = (e: React.PointerEvent<HTMLElement>, icon: TrayIcon) => {
+    if (dragRef.current?.active) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    // Above the icon, unless the window's top edge is too close (36 px = the name + its 9 px gap).
+    const below = r.top < 36;
+    setTip({ name: icon.name, x: r.left + r.width / 2, y: below ? r.bottom : r.top, below });
+  };
+  const dragging = drag?.active ? trayKey(drag.icon) : null;
 
   return (
-    <div className="flex h-full shrink-0 items-center">
+    <div className={`flex h-full shrink-0 items-center gap-[var(--lb-gap,6px)] ${vertical ? "flex-col" : ""}`}>
       <button
         ref={anchor}
         data-testid="tray-chevron"
@@ -251,6 +415,7 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
         title={error ?? label}
         aria-label={label}
         aria-expanded={open}
+        data-drop={dragging && drag?.from === "bar" ? "" : undefined}
         onClick={(e) => {
           e.stopPropagation();
           if (preview) return;
@@ -261,43 +426,74 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
         <Chevron size={17} strokeWidth={2.2} className="lb-muted" />
         {error && <span className="absolute end-[5px] top-[6px] h-1.5 w-1.5 rounded-full" style={{ background: "var(--lb-amber)" }} aria-hidden />}
       </button>
-      <Popover anchor={anchor} open={open} onClose={closeCardUnlessQuitting} width={CARD_WIDTH} surface={CARD_SURFACE} testId="tray-card">
+      {(pinnedIcons.length > 0 || (dragging && drag?.from === "card")) && (
+        <div
+          ref={stripRef}
+          data-testid="tray-pinned"
+          data-no-drag
+          className={`lb-card lb-tray-strip flex h-full shrink-0 items-center gap-1 px-1.5 ${vertical ? "flex-col py-1.5" : ""}`}
+          data-drop={dragging && drag?.from === "card" ? "" : undefined}
+        >
+          {pinnedIcons.map((icon) => (
+            <button
+              key={icon.id}
+              data-testid="tray-pinned-icon"
+              data-tray-key={trayKey(icon)}
+              className="lb-tray-cell lb-focus flex items-center justify-center border-none bg-transparent p-0"
+              style={{ width: 28, height: 28, opacity: dragging === trayKey(icon) ? 0.35 : 1, touchAction: "none" }}
+              aria-label={icon.name}
+              onPointerEnter={(e) => showTip(e, icon)}
+              onPointerLeave={() => setTip(null)}
+              {...dragHandlers(icon, "bar")}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (suppressClick.current) return;
+                setTip(null);
+                run(icon, "open");
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                contextMenu(icon, e.currentTarget.getBoundingClientRect(), e.shiftKey);
+              }}
+            >
+              <TrayGlyph icon={icon} size={16} />
+            </button>
+          ))}
+          {pinnedIcons.length === 0 && <span className="lb-muted px-1 text-[11px]">Drop here</span>}
+        </div>
+      )}
+      <Popover anchor={anchor} open={open} onClose={closeCardUnlessQuitting} width={CARD_WIDTH} testId="tray-card">
         <div data-testid="tray-panel" className="relative">
-          {list.length > 0 ? (
+          <PanelHeader title={<span title="Right-click: the app's menu · Shift+right-click: Lucent's options">Background apps</span>} value={<span className="lb-muted text-[12px] font-normal">{cardIcons.length}</span>} />
+          {cardIcons.length > 0 ? (
             <div
               ref={gridRef}
               data-testid="tray-grid"
-              className="grid justify-items-center"
-              style={{ gridTemplateColumns: `repeat(${COLUMNS}, 1fr)`, gap: GAP }}
+              className="lb-tray-grid grid justify-items-center border-t pt-1.5"
+              style={{ gridTemplateColumns: `repeat(${COLUMNS}, ${TILE}px)`, gap: GAP, borderColor: "var(--lb-track)" }}
             >
-              {list.map((icon) => (
+              {cardIcons.map((icon) => (
                 <button
                   key={icon.id}
                   data-testid="tray-icon"
                   data-self={icon.isSelf ? "" : undefined}
-                  className="lb-tray-cell lb-focus flex items-center justify-center border-none bg-transparent p-0"
-                  style={{ width: ICON, height: ICON }}
+                  className="lb-tray-tile lb-focus flex items-center justify-center border-none bg-transparent p-0"
+                  style={{ width: TILE, height: TILE, opacity: dragging === trayKey(icon) ? 0.35 : 1, touchAction: "none" }}
                   aria-label={icon.name}
-                  onPointerEnter={(e) => {
-                    const r = e.currentTarget.getBoundingClientRect();
-                    // Above the icon, unless the window's top edge is too close (36 px = the name + its 9 px gap).
-                    const below = r.top < 36;
-                    setTip({ name: icon.name, x: r.left + r.width / 2, y: below ? r.bottom : r.top, below });
-                  }}
+                  onPointerEnter={(e) => showTip(e, icon)}
                   onPointerLeave={() => setTip(null)}
+                  {...dragHandlers(icon, "card")}
                   onClick={(e) => {
                     e.stopPropagation();
+                    if (suppressClick.current) return;
                     closeCard();
                     run(icon, "open");
                   }}
                   onContextMenu={(e) => {
-                    // lucent's own menu for the app, never the Windows tray.
                     e.preventDefault();
                     e.stopPropagation();
-                    // The card stays open under the menu: quitting several apps in a row.
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    setTip(null);
-                    setMenu({ icon, rect });
+                    contextMenu(icon, e.currentTarget.getBoundingClientRect(), e.shiftKey);
                   }}
                 >
                   <TrayGlyph icon={icon} size={ICON} />
@@ -305,8 +501,13 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
               ))}
             </div>
           ) : (
-            <div className="py-1 text-center" style={{ fontSize: "var(--lb-small)", color: "rgba(255, 255, 255, 0.6)" }}>
-              {loaded ? t("tray.none") : t("tray.loading")}
+            <div className="border-t py-3 text-center text-[12px] lb-muted" style={{ borderColor: "var(--lb-track)" }}>
+              {!loaded ? t("tray.loading") : list.length > 0 ? "All icons are on the bar" : t("tray.none")}
+            </div>
+          )}
+          {list.length > 0 && (
+            <div className="mt-1.5 border-t px-1 pt-1.5 text-[11px] lb-faint" style={{ borderColor: "var(--lb-track)" }}>
+              Drag an icon onto the bar to pin it
             </div>
           )}
           {tip &&
@@ -318,14 +519,21 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
             )}
         </div>
         {usb.drives && usb.drives.length > 0 && (
-          <div data-testid="tray-usb" className="mt-3">
-            <div className="mb-1.5 text-[11px] font-semibold" style={{ color: "rgba(255, 255, 255, 0.6)" }}>{t("widget.usb.name")}</div>
+          <div data-testid="tray-usb" className="mt-1.5 border-t px-1 pt-1.5" style={{ borderColor: "var(--lb-track)" }}>
+            <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-wide lb-faint">{t("widget.usb.name")}</div>
             {usb.error && <div className="mb-1.5 text-[11.5px]" style={{ color: "var(--lb-red)" }}>{usb.error}</div>}
             <UsbDriveRows drives={usb.drives} busy={usb.busy} onEject={usb.eject} />
           </div>
         )}
       </Popover>
-      {menu && <TrayMenu menu={menu} onAction={run} onClose={closeMenu} />}
+      {drag?.active &&
+        createPortal(
+          <div data-testid="tray-drag-ghost" className="pointer-events-none fixed z-[200]" style={{ left: drag.x - 12, top: drag.y - 12, filter: "drop-shadow(0 4px 10px rgba(0,0,0,.5))" }}>
+            <TrayGlyph icon={drag.icon} size={24} />
+          </div>,
+          document.body,
+        )}
+      {menu && <TrayMenu menu={menu} pinned={pinnedSet.has(trayKey(menu.icon))} onTogglePin={togglePin} onAction={run} onClose={closeMenu} />}
     </div>
   );
 }

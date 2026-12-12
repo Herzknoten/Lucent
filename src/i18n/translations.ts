@@ -1,18 +1,6 @@
 // Every user-facing string. English is the source of truth for the key set; French lives here, the
 // other eleven languages in ./locales/<lang>.ts. Every dictionary is typed against `en`, so a missing or
 // misspelled key is a compile error; `cargo test --lib i18n` also checks empty values and placeholders.
-import { es } from "./locales/es";
-import { de } from "./locales/de";
-import { tr } from "./locales/tr";
-import { ar } from "./locales/ar";
-import { ja } from "./locales/ja";
-import { pt } from "./locales/pt";
-import { it } from "./locales/it";
-import { ru } from "./locales/ru";
-import { ko } from "./locales/ko";
-import { zh } from "./locales/zh";
-import { nl } from "./locales/nl";
-import { fa } from "./locales/fa";
 
 // Placeholders use `{name}` and are filled by `translate()` in ./index.tsx.
 // Backend-side strings (tray menu, native toasts) live in src-tauri/src/i18n.rs.
@@ -258,6 +246,8 @@ const en = {
   "theme.black.desc": "Pitch black, hairline edge",
   "theme.transparent.name": "Fully transparent",
   "theme.transparent.desc": "No fill, hairline edge",
+  "theme.windows-dark.name": "Windows 11 dark",
+  "theme.windows-dark.desc": "The taskbar's blurred acrylic",
   "theme.obsidian.name": "Obsidian Black",
   "theme.obsidian.desc": "The Lucent icon's colours",
   "theme.cobalt.name": "Cobalt Blue",
@@ -284,15 +274,15 @@ const en = {
 
   // ------------------------------------------------------------ widget catalog
   "category.All": "All",
-  "category.Apps": "Apps",
+  "category.Taskbar": "Taskbar",
+  "category.Today": "Today",
+  "category.Monitor": "System monitor",
+  "category.Files": "Files & media",
+  "category.Business": "Business",
+  "settings.tab.bar": "Bar features",
   "category.AI": "AI",
-  "category.Media": "Media",
-  "category.Productivity": "Productivity",
-  "category.Revenue": "Revenue",
   "category.Social": "Social",
   "category.Developer": "Developer",
-  "category.System": "System",
-  "category.Utilities": "Utilities",
 
   "widget.apps.name": "Pinned & Running Apps",
   "widget.apps.desc": "Taskbar pins and open windows with focus dots",
@@ -432,6 +422,7 @@ const en = {
   "tier.five_hour": "Session",
   "tier.seven_day": "Weekly",
   "tier.seven_day_opus": "Opus",
+  "tier.seven_day_overage_included": "Fable",
   "tier.primary_window": "5h",
   "tier.secondary_window": "Weekly",
   "tier.pro": "Pro",
@@ -788,6 +779,9 @@ const en = {
   "sysmenu.sleepFull": "Put the PC to sleep",
   "sysmenu.restart": "Restart",
   "sysmenu.shutdown": "Shut down",
+  "sysmenu.updateRestart": "Update and restart",
+  "sysmenu.updateShutdown": "Update and shut down",
+  "sysmenu.updatePending": "Restart to finish installing Windows updates",
   "sysmenu.confirmRestart": "Restart now? Unsaved work may be lost.",
   "sysmenu.confirmShutdown": "Shut down now? Unsaved work may be lost.",
   "sysmenu.cancel": "Cancel",
@@ -968,7 +962,7 @@ const en = {
   "shelf.remove": "Remove {name} from the shelf",
   "shelf.copied": "Copied. Paste it in any folder.",
   "shelf.hint": "The shelf only remembers where files are: nothing is moved or deleted.",
-  "settings.tab.modules": "Modules & recipes",
+  "settings.tab.modules": "On, off & recipes",
   "settings.appsScope": "Apps shown",
   "settings.appsScopeHint": "Only the windows on the dock's screen, or every window",
   "settings.allMonitors": "Dock on every screen",
@@ -1290,6 +1284,8 @@ const fr: Dictionary = {
   "theme.black.desc": "Noir absolu, filet de 1 px",
   "theme.transparent.name": "Entièrement transparent",
   "theme.transparent.desc": "Aucun fond, filet de 1 px",
+  "theme.windows-dark.name": "Windows 11 sombre",
+  "theme.windows-dark.desc": "L'acrylique flou de la barre des tâches",
   "theme.obsidian.name": "Noir obsidienne",
   "theme.obsidian.desc": "Les couleurs de l'icône Lucent",
   "theme.cobalt.name": "Bleu cobalt",
@@ -1316,15 +1312,15 @@ const fr: Dictionary = {
 
   // ------------------------------------------------------------ widget catalog
   "category.All": "Tous",
-  "category.Apps": "Applications",
+  "category.Taskbar": "Barre des tâches",
+  "category.Today": "Aujourd'hui",
+  "category.Monitor": "Moniteur système",
+  "category.Files": "Fichiers et médias",
+  "category.Business": "Business",
+  "settings.tab.bar": "Fonctions de la barre",
   "category.AI": "IA",
-  "category.Media": "Média",
-  "category.Productivity": "Productivité",
-  "category.Revenue": "Revenus",
   "category.Social": "Social",
   "category.Developer": "Développeur",
-  "category.System": "Système",
-  "category.Utilities": "Utilitaires",
 
   "widget.apps.name": "Applications épinglées et ouvertes",
   "widget.apps.desc": "Épingles de la barre des tâches et fenêtres ouvertes, avec indicateurs d'activité",
@@ -1464,6 +1460,7 @@ const fr: Dictionary = {
   "tier.five_hour": "Session",
   "tier.seven_day": "Hebdo",
   "tier.seven_day_opus": "Opus",
+  "tier.seven_day_overage_included": "Fable",
   "tier.primary_window": "5 h",
   "tier.secondary_window": "Hebdo",
   "tier.pro": "Pro",
@@ -1820,6 +1817,9 @@ const fr: Dictionary = {
   "sysmenu.sleepFull": "Mettre en veille",
   "sysmenu.restart": "Redémarrer",
   "sysmenu.shutdown": "Éteindre",
+  "sysmenu.updateRestart": "Mettre à jour et redémarrer",
+  "sysmenu.updateShutdown": "Mettre à jour et arrêter",
+  "sysmenu.updatePending": "Redémarrez pour terminer l'installation des mises à jour Windows",
   "sysmenu.confirmRestart": "Redémarrer maintenant ? Le travail non enregistré peut être perdu.",
   "sysmenu.confirmShutdown": "Éteindre maintenant ? Le travail non enregistré peut être perdu.",
   "sysmenu.cancel": "Annuler",
@@ -2100,4 +2100,43 @@ const fr: Dictionary = {
   "island.usbRemoved": "Clé USB retirée",
 };
 
-export const TRANSLATIONS: Record<Lang, Dictionary> = { en, fr, es, de, tr, ar, ja, pt, it, ru, ko, zh, nl, fa };
+/** English (the fallback) and French (the default) ship in the main chunk; every other language is its
+ * own chunk, fetched by `loadLang` when chosen, so each WebView2 window stops parsing ~650 KB of
+ * dictionaries it never shows. Until a chunk arrives, `translate()` falls back to English. */
+export const TRANSLATIONS: Partial<Record<Lang, Dictionary>> & Record<"en" | "fr", Dictionary> = { en, fr };
+
+const LOADERS: Record<Exclude<Lang, "en" | "fr">, () => Promise<Dictionary>> = {
+  es: () => import("./locales/es").then((m) => m.es),
+  de: () => import("./locales/de").then((m) => m.de),
+  tr: () => import("./locales/tr").then((m) => m.tr),
+  ar: () => import("./locales/ar").then((m) => m.ar),
+  ja: () => import("./locales/ja").then((m) => m.ja),
+  pt: () => import("./locales/pt").then((m) => m.pt),
+  it: () => import("./locales/it").then((m) => m.it),
+  ru: () => import("./locales/ru").then((m) => m.ru),
+  ko: () => import("./locales/ko").then((m) => m.ko),
+  zh: () => import("./locales/zh").then((m) => m.zh),
+  nl: () => import("./locales/nl").then((m) => m.nl),
+  fa: () => import("./locales/fa").then((m) => m.fa),
+};
+
+export function isLangLoaded(lang: Lang): boolean {
+  return TRANSLATIONS[lang] !== undefined;
+}
+
+const pending = new Map<Lang, Promise<void>>();
+
+/** Fetch a language's dictionary once; resolves immediately for loaded ones. */
+export function loadLang(lang: Lang): Promise<void> {
+  if (isLangLoaded(lang)) return Promise.resolve();
+  let p = pending.get(lang);
+  if (!p) {
+    p = LOADERS[lang as keyof typeof LOADERS]()
+      .then((dict) => {
+        TRANSLATIONS[lang] = dict;
+      })
+      .finally(() => pending.delete(lang));
+    pending.set(lang, p);
+  }
+  return p;
+}

@@ -37,7 +37,7 @@ function MenuList(props: { items: MenuItem[]; onClose: () => void; style: CSSPro
     if (!row || !item.submenu) return;
     const r = row.getBoundingClientRect();
     const width = menuWidth(item.submenu, 190);
-    const height = item.submenu.length * 30 + 12;
+    const height = item.submenu.length * 30 + item.submenu.filter((i) => i.separatorBefore).length * 9 + 12;
     // Opens toward the reading end (left in RTL), on the other side when it would leave the screen.
     const after = isRtl() ? r.left - width - 4 : r.right + 4;
     const before = isRtl() ? r.right + 4 : r.left - width - 4;

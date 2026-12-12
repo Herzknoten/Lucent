@@ -2,6 +2,10 @@
 // no data yet (unconfigured). Shapes match the backend exactly.
 
 import type {
+  GithubPrsData,
+  NtfyData,
+  StackFeedsData,
+  TodoistData,
   AiUsageData,
   ApiCounterData,
   CalendarData,
@@ -92,6 +96,48 @@ export const SAMPLE_PROVIDER_DATA: Partial<Record<ProviderId, unknown>> = {
   } satisfies GithubData,
   leetcode: { username: "lucent", solved: 412, easy: 160, medium: 210, hard: 42, streak: 14, maxStreak: 61 } satisfies LeetcodeData,
   api_counter: { value: 128_400, deltaToday: 2314, label: "API calls" } satisfies ApiCounterData,
+  todoist: {
+    total: 3,
+    overdue: 1,
+    tasks: [
+      { id: "1", content: "Send follow-up to recruiter", due: "2026-01-01", overdue: true, priority: 4, url: "https://app.todoist.com", section: "Due now" },
+      { id: "2", content: "Problem set 6", due: "2026-01-01", deadline: "2099-01-02", overdue: false, priority: 3, url: "https://app.todoist.com", section: "Started, due later" },
+      { id: "3", content: "Book flight home", due: null, overdue: false, priority: 1, url: "https://app.todoist.com", section: "Undated" },
+    ],
+  } satisfies TodoistData,
+  github_prs: {
+    open: 4,
+    failing: 1,
+    running: 1,
+    reviewRequested: 2,
+    prs: [
+      { number: 412, title: "Stack widgets", url: "https://github.com", repo: "you/app", draft: false, review: "approved", ci: "pass" },
+      { number: 409, title: "Fix flaky sync test", url: "https://github.com", repo: "you/app", draft: false, review: null, ci: "fail" },
+      { number: 401, title: "Lazy-load locales", url: "https://github.com", repo: "you/web", draft: true, review: null, ci: "running" },
+    ],
+  } satisfies GithubPrsData,
+  ntfy: {
+    messages: [
+      { id: "a", time: Math.floor(Date.now() / 1000) - 600, title: "Disk 85% on build box", message: "/ is at 85%", priority: 4, tags: [], url: null },
+      { id: "b", time: Math.floor(Date.now() / 1000) - 7200, title: "Backup finished", message: "Nightly backup OK", priority: 2, tags: [], url: null },
+    ],
+  } satisfies NtfyData,
+  stack_feeds: {
+    feeds: [
+      {
+        id: "sample",
+        name: "Backlog",
+        error: null,
+        data: {
+          title: "Backlog", value: "7", unit: "open", status: "warn", detail: "2 due today", url: null, totalItems: 2,
+          items: [
+            { title: "Reply to Jane", detail: "due today", status: "warn", url: null },
+            { title: "Update tracker", detail: null, status: "ok", url: null },
+          ],
+        },
+      },
+    ],
+  } satisfies StackFeedsData,
   weather: {
     city: "New York",
     unit: "F",

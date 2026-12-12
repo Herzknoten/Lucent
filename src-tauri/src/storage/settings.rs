@@ -94,12 +94,29 @@ pub struct ProviderConfig {
     pub weather_longitude: f64,
     pub weather_city: String,
     pub weather_fahrenheit: bool,
+    /// Follow the approximate location of the internet connection (IP lookup, weather only) instead of `weather_city`,
+    /// which stays the fallback.
+    pub weather_auto_location: bool,
     pub revenue_goal: f64,
     pub deepseek_budget: f64,
     pub grok_budget: f64,
     /// Read Gemini CLI / Codex CLI credentials from the user's profile when no token is set.
     pub use_local_cli_credentials: bool,
     pub poll_minutes: u32,
+    /// Todoist filter query for the Tasks widget.
+    pub todoist_filter: String,
+    /// ntfy server for the Alerts widget (topics and token are secrets).
+    pub ntfy_server: String,
+    /// « Stack feeds »: JSON endpoints in the Stack feed format (headers are a secret).
+    pub stack_feeds: Vec<crate::providers::stack::StackFeed>,
+    /// Claude sessions widget: the status endpoint (an https URL, e.g. one published with `tailscale serve`).
+    pub claude_sessions_url: String,
+    /// Drop verbs « Send to folder »: a local or network folder files dropped on the bar are copied into.
+    pub drop_folder: String,
+    /// A label for that folder on the verb ("rec-dev", "NAS"); empty shows the folder's own name.
+    pub drop_folder_label: String,
+    /// Drop verbs « Send to phone »: the Tailscale device name Taildrop sends to.
+    pub taildrop_device: String,
 }
 impl Default for ProviderConfig {
     fn default() -> Self {
@@ -118,11 +135,19 @@ impl Default for ProviderConfig {
             weather_longitude: -74.0060,
             weather_city: "New York".into(),
             weather_fahrenheit: true,
+            weather_auto_location: true,
             revenue_goal: 15000.0,
             deepseek_budget: 50.0,
             grok_budget: 50.0,
             use_local_cli_credentials: false,
             poll_minutes: 5,
+            todoist_filter: "Now".into(),
+            ntfy_server: "https://ntfy.sh".into(),
+            stack_feeds: Vec::new(),
+            claude_sessions_url: String::new(),
+            drop_folder: String::new(),
+            drop_folder_label: String::new(),
+            taildrop_device: String::new(),
         }
     }
 }
@@ -204,6 +229,20 @@ pub struct Settings {
     pub glass_all_monitors: bool,
     /// macOS genie on dock minimize / restore; off = Windows' own window animation.
     pub macos_window_animation: bool,
+    /// An amber ring around the window a session jump brings up, until he types, clicks or scrolls in it
+    /// (win32/highlight.rs). Richard, 2026-12-10.
+    pub highlight_after_jump: bool,
+    /// Toasts when « Sync my edits » sends a document's edits through Syncthing and when they are synced
+    /// (win32/syncthing.rs).
+    pub sync_pause_toasts: bool,
+    /// The live spectrum of what is playing in the music tile, its flyout and the floating player
+    /// (win32/audio_viz.rs). Richard, 2026-12-12; on by default.
+    pub music_visualizer: bool,
+    /// Live DWM thumbnails in the hover previews (off: the still PNG only). A kill switch for bisecting dwm.exe
+    /// crashes in udwm.dll on Richard's laptop (2026-12-10); on by default.
+    pub live_thumbnails: bool,
+    /// The « Windows 11 dark » theme's DWM acrylic behind the bar (off: the theme's flat surface). Same bisect switch.
+    pub acrylic_backdrop: bool,
     /// Motion used while `macos_window_animation` is on: "genie" | "pop" | "glide" | "windows" | "none" (old "warp" = genie).
     pub window_animation_style: String,
     /// Genie length preset: "fast" (190 ms) | "normal" (260 ms) | "smooth" (340 ms).
@@ -246,6 +285,8 @@ pub struct Settings {
     pub win_key_search: bool,
     /// A lone Windows key press opens Lucent's Start menu instead of Windows' (on by default, Windows Start stays one more press away; wins over search).
     pub win_key_menu: bool,
+    /// Win+1 … Win+0 open the bar's apps, whether or not the lone Windows key opens Lucent's menu (on by default).
+    pub win_key_digits: bool,
     /// Alt+Space opens Lucent search (off by default: it is Windows' window menu and PowerToys Run's shortcut).
     pub search_hotkey: bool,
     /// "float": windows go under the dock (full-height work area); "reserve": the dock's band is taken off the
@@ -258,6 +299,17 @@ pub struct Settings {
     pub full_width: bool,
     /// « Contour » (every theme): the bar border, its inner lip, the tile rings and the glass rim. Off = no line at all.
     pub bar_outline: bool,
+    /// Full bar: the day as a hairline along its inner edge, calendar events as segments, a tick for now
+    /// (Richard, 2026-12-09: on by default, switchable from the bar's menu).
+    pub bar_timeline: bool,
+    /// Full bar: one quiet coloured glow along the inner edge for the most urgent signal (meeting soon, a failed check,
+    /// a focus session).
+    pub edge_glow: bool,
+    /// Contexts (Richard, 2026-12-09): tiles marked « at the desk » or « away » show only there. "auto" reads it from
+    /// the screens (two or more connected = at the desk); "desk" / "away" pin it.
+    pub bar_context: String,
+    /// Meeting mode: presenting mode switches itself on while a call holds the microphone, and off after.
+    pub private_in_calls: bool,
     /// Clock format: "auto" (the language decides) | "12h" | "24h" (any language).
     pub time_format: String,
     /// The dock's Start button picture: a `storage::media` file name (GIF / PNG / JPG / WebP in `widget_media`),
@@ -268,6 +320,11 @@ pub struct Settings {
     /// Settings › Avancé « CSS personnalisé »: the user's own stylesheet, applied to the docks only (#15).
     /// Capped at `MAX_CUSTOM_CSS` bytes.
     pub custom_css: String,
+    /// « Web panels »: the user's own web apps, opened from the dock in a pop-out window.
+    pub web_panels: Vec<crate::providers::stack::StackFeed>,
+    /// Tray apps shown on the bar beside the ^ chevron (dragged out of its card), in order: lower-case
+    /// exe path, or `name:<name>` for an icon without one.
+    pub tray_pinned: Vec<String>,
     /// How the picture fills the Start button: "cover" | "contain".
     pub start_button_fit: String,
     /// Dock corner radius in px (cards follow concentrically).
@@ -306,6 +363,11 @@ impl Default for Settings {
             dock_all_monitors: true,
             glass_all_monitors: false,
             macos_window_animation: true,
+            live_thumbnails: true,
+            highlight_after_jump: true,
+            sync_pause_toasts: true,
+            music_visualizer: true,
+            acrylic_backdrop: true,
             window_animation_style: "genie".into(),
             window_animation_speed: "normal".into(),
             glass_tint: "clear".into(),
@@ -329,15 +391,22 @@ impl Default for Settings {
             app_volume_step: 5,
             win_key_search: false,
             win_key_menu: true, // on by default (also for WinGlass users, whose settings never had the key)
+            win_key_digits: true,
             search_hotkey: false,
             window_overlap: "float".into(),
             dock_offset: DEFAULT_DOCK_OFFSET,
             full_width: false,
             bar_outline: true,
+            bar_timeline: true,
+            edge_glow: true,
+            bar_context: "auto".into(),
+            private_in_calls: true,
             time_format: "auto".into(),
             start_button_image_path: None,
             start_button_width: 1.0,
             custom_css: String::new(),
+            web_panels: Vec::new(),
+            tray_pinned: Vec::new(),
             start_button_fit: "cover".into(),
             dock_radius: 22.0,
             glass_refraction: 1.0,
@@ -358,12 +427,20 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(db: &Db) -> Settings {
-        let Some(json) = db.kv_get("settings") else { return Settings::default() };
+        // First run: the interface follows the Windows display language (upstream defaulted to French).
+        let Some(json) = db.kv_get("settings") else { return Settings { language: crate::i18n::windows_ui_language().into(), ..Settings::default() } };
         let (settings, migrated) = Settings::parse(&json);
         if migrated {
             let _ = settings.save(db);
         }
         settings
+    }
+
+    /// At most 32 pinned tray apps, each key at most 600 bytes, no duplicates.
+    pub fn cap_tray_pinned(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.tray_pinned.retain(|k| !k.is_empty() && k.len() <= 600 && seen.insert(k.clone()));
+        self.tray_pinned.truncate(32);
     }
 
     /// Parse a stored document, upgrading older revisions. Returns `(settings, changed)`.
@@ -465,11 +542,22 @@ impl Settings {
     }
 
     /// The dock's band comes off the work area: « Réserver l'espace » with a dock that stays on screen.
+    /// A full-width bar reserves its band like the Windows taskbar does (maximized windows stop above it,
+    /// fullscreen ones cover it and hide it), except beside the native taskbar after a restore.
     pub fn reserves_space(&self) -> bool {
-        self.window_overlap == "reserve" && !self.auto_hide_dock
+        (self.window_overlap == "reserve" || (self.full_bar() && self.taskbar_mode != "native")) && !self.auto_hide_dock
     }
 
     /// A full-width bar: the setting on a top / bottom dock (side docks stay columns).
+/// The full bar's own strip for the day timeline, logical px (Richard, 2026-12-10: « claim a bigger space … on top of
+    /// the top limit of the bar … cuz rn it looks not evenly split »): the bar grows by it, the icons stay centred.
+    pub const TIMELINE_STRIP: f64 = 8.0;
+
+    /// The bar's height: the size preset, plus the timeline strip on a full horizontal bar that shows it.
+    pub fn bar_height(&self) -> f64 {
+        self.dock_height() + if self.full_bar() && self.bar_timeline { Self::TIMELINE_STRIP } else { 0.0 }
+    }
+
     pub fn full_bar(&self) -> bool {
         self.full_width && !matches!(self.position.as_str(), "left" | "right")
     }
@@ -531,10 +619,32 @@ mod tests {
         assert!(s.reserves_space());
         let (s, _) = Settings::parse(r#"{"schema":8,"windowOverlap":"reserve","autoHideDock":true}"#);
         assert!(!s.reserves_space(), "an auto-hiding dock never keeps a band of the screen");
+        let (s, _) = Settings::parse(r#"{"schema":8,"fullWidth":true,"position":"bottom","autoHideDock":false}"#);
+        assert!(s.reserves_space(), "a full-width bar reserves its band like the taskbar");
+        let (s, _) = Settings::parse(r#"{"schema":8,"fullWidth":true,"position":"left","autoHideDock":false}"#);
+        assert!(!s.reserves_space(), "a side column is not a full bar");
         let (s, _) = Settings::parse(r#"{"schema":8,"timeFormat":"24h"}"#);
         assert_eq!(s.time_format, "24h");
         let (s, _) = Settings::parse(r#"{"schema":8,"timeFormat":"25h"}"#);
         assert_eq!((s.time_format.as_str(), d.time_format.as_str()), ("auto", "auto"));
+    }
+
+    #[test]
+    fn the_full_bar_grows_by_the_timeline_strip_only_when_it_shows() {
+        let mut s = Settings::default();
+        s.size = "medium".into();
+        s.position = "bottom".into();
+        s.full_width = true;
+        s.bar_timeline = true;
+        assert_eq!(s.bar_height(), 56.0);
+        s.bar_timeline = false;
+        assert_eq!(s.bar_height(), 48.0);
+        s.bar_timeline = true;
+        s.full_width = false;
+        assert_eq!(s.bar_height(), 48.0, "the floating dock has no timeline");
+        s.full_width = true;
+        s.position = "left".into();
+        assert_eq!(s.bar_height(), 48.0, "nor does a side bar");
     }
 
     #[test]

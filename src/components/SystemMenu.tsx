@@ -38,10 +38,11 @@ import {
   SlidersHorizontal,
   User,
   Wifi,
+  Globe,
   WifiOff,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { AppIcon } from "./AppIcon";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -160,10 +161,11 @@ function OptionRow(props: { icon: LucideIcon; label: string; title: string; chec
 }
 
 /** Footer icon button (Lucent settings, native options, power). */
-function FooterButton({ icon: Icon, label, onClick, testId, expanded }: { icon: LucideIcon; label: string; onClick: () => void; testId: string; expanded?: boolean }) {
+function FooterButton({ icon: Icon, label, onClick, testId, expanded, dot }: { icon: LucideIcon; label: string; onClick: () => void; testId: string; expanded?: boolean; dot?: boolean }) {
   return (
-    <button data-testid={testId} title={label} aria-label={label} aria-expanded={expanded} className="lb-icon-btn lb-focus h-9 w-9" style={{ borderRadius: INNER }} onClick={onClick}>
+    <button data-testid={testId} title={label} aria-label={label} aria-expanded={expanded} className="lb-icon-btn lb-focus relative h-9 w-9" style={{ borderRadius: INNER }} onClick={onClick}>
       <Icon size={17} strokeWidth={STROKE} />
+      {dot && <span aria-hidden className="absolute end-1.5 top-1.5 h-2 w-2 rounded-full" style={{ background: "var(--lb-amber)" }} />}
     </button>
   );
 }
@@ -227,6 +229,11 @@ function SubHeader({ title, onBack, action, radio }: { title: string; onBack?: (
   );
 }
 
+/** Opening this in the browser lands on the network's sign-in page (what Windows itself opens). */
+const PORTAL_TRIGGER = "http://www.msftconnecttest.com/redirect";
+/** Windows' own network controls (open_target picks Quick Settings on 11, the flyout on 10). */
+const NATIVE_FLYOUT = "native-wifi";
+
 const signalIcon = (signal: number): LucideIcon => (signal >= 75 ? Wifi : signal >= 50 ? WifiHigh : signal >= 25 ? WifiLow : WifiZero);
 
 /** « Wi-Fi … »: visible networks, connect with a saved (or open) profile, disconnect. A secured network
@@ -237,6 +244,8 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  /** Set when the connected network shows a sign-in page instead of the internet. */
+  const [portal, setPortal] = useState(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -267,6 +276,60 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
     if (radioOn !== false) load(true);
   }, [load, radioOn]);
 
+  // Probe once per open while connected, and after each connect from here (a portal network opens its
+  // sign-in page right away, like Windows does).
+  const probe = useCallback(
+    (openIfPortal: boolean) =>
+      void ipc
+        .networkReach()
+        .then((reach) => {
+          if (!alive.current) return;
+          setPortal(reach === "portal");
+          if (reach === "portal" && openIfPortal) openPage(PORTAL_TRIGGER);
+        })
+        .catch(() => undefined),
+    [openPage],
+  );
+  const connectedSsid = nets?.find((n) => n.connected)?.ssid ?? null;
+  const probed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!connectedSsid || probed.current === connectedSsid) return;
+    probed.current = connectedSsid;
+    probe(false);
+  }, [connectedSsid, probe]);
+
+  // A secured network Windows has no profile for: its password is typed right here (Windows saves it, as its own
+  // menu does). Only a company sign-in network (802.1X) goes to the Windows Wi-Fi menu.
+  const [askKey, setAskKey] = useState<string | null>(null);
+  const [keyText, setKeyText] = useState("");
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const joined = (ssid: string) =>
+    window.setTimeout(() => {
+      if (!alive.current) return;
+      setBusy(null);
+      load(false);
+      probed.current = ssid;
+      probe(true);
+    }, 2500);
+  const join = (ssid: string) => {
+    setBusy(ssid);
+    setKeyError(null);
+    ipc
+      .wifiConnectWithKey(ssid, keyText)
+      .then(() => {
+        setAskKey(null);
+        setKeyText("");
+        joined(ssid);
+      })
+      .catch((e) => {
+        setBusy(null);
+        const m = errorMessage(e);
+        if (m === "enterprise") {
+          setAskKey(null);
+          openPage(NATIVE_FLYOUT);
+        } else setKeyError(m === "bad-key" ? "A Wi-Fi password is 8 to 63 characters." : m);
+      });
+  };
   const act = (net: WifiNetwork) => {
     setBusy(net.ssid);
     const call = net.connected ? ipc.wifiDisconnect() : ipc.wifiConnect(net.ssid);
@@ -276,12 +339,19 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
           if (!alive.current) return;
           setBusy(null);
           load(false);
+          if (!net.connected) {
+            probed.current = net.ssid;
+            probe(true);
+          } else setPortal(false);
         }, 2500),
       )
       .catch((e) => {
         setBusy(null);
-        if (errorMessage(e) === "password") openPage("ms-settings:network-wifi");
-        else setError(errorMessage(e));
+        if (errorMessage(e) === "password") {
+          setAskKey(net.ssid);
+          setKeyText("");
+          setKeyError(null);
+        } else setError(errorMessage(e));
       });
   };
 
@@ -300,6 +370,20 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
     <div role="dialog" aria-label={t("sysmenu.wifi")} data-testid="wifi-view">
       <SubHeader title={t("sysmenu.wifi")} onBack={onBack} radio={radio} action={radioOn === false ? undefined : { label: t("net.rescan"), icon: RefreshCw, onClick: () => load(true), spinning: scanning }} />
       <Separator />
+      {portal && connectedSsid && (
+        <button
+          data-testid="wifi-portal"
+          className="lb-focus mx-1.5 my-1.5 flex w-[calc(100%-12px)] items-center gap-2 border-none px-2.5 py-2 text-start text-[12px] font-semibold"
+          style={{ borderRadius: INNER, background: "var(--lb-accent)", color: "#fff" }}
+          onClick={() => openPage(PORTAL_TRIGGER)}
+        >
+          <Globe size={14} strokeWidth={2.2} className="shrink-0" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">Sign in to {connectedSsid}</span>
+            <span className="block text-[10.5px] font-normal opacity-85">This network needs you to accept or log in on its web page</span>
+          </span>
+        </button>
+      )}
       {radioOn === false ? (
         note(t("net.wifiOff"))
       ) : error === "location" ? (
@@ -316,7 +400,8 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
             const Icon = signalIcon(n.signal);
             const state = n.connected ? t("sysmenu.connected") : n.saved ? t("net.saved") : n.secured ? t("net.secured") : t("net.open");
             return (
-              <div key={n.ssid} role="listitem" data-testid="wifi-net" className="lb-row flex items-center gap-2.5 px-2 py-[5px]" style={{ borderRadius: INNER, opacity: busy && busy !== n.ssid ? 0.55 : 1 }}>
+              <Fragment key={n.ssid}>
+              <div role="listitem" data-testid="wifi-net" className="lb-row flex items-center gap-2.5 px-2 py-[5px]" style={{ borderRadius: INNER, opacity: busy && busy !== n.ssid ? 0.55 : 1 }}>
                 <Icon size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: n.connected ? "var(--lb-accent)" : "var(--lb-muted)" }} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12px] font-medium">{n.ssid}</span>
@@ -334,6 +419,38 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
                   {busy === n.ssid ? "…" : n.connected ? t("net.disconnect") : t("net.connect")}
                 </button>
               </div>
+              {askKey === n.ssid && (
+                <form
+                  className="flex flex-col gap-1.5 px-2 pb-2 pt-0.5"
+                  data-testid="wifi-key"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (busy === null && keyText) join(n.ssid);
+                  }}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="password"
+                      autoFocus
+                      autoComplete="off"
+                      placeholder="Network password"
+                      aria-label={`Password for ${n.ssid}`}
+                      className="lb-focus h-7 min-w-0 flex-1 rounded-[6px] border-none px-2 text-[12px]"
+                      style={{ background: "var(--lb-track)", color: "var(--lb-text)" }}
+                      value={keyText}
+                      onChange={(e) => setKeyText(e.target.value)}
+                    />
+                    <button type="submit" className="lb-focus h-7 shrink-0 rounded-[6px] border-none px-2.5 text-[11px] font-semibold" style={{ background: "var(--lb-accent)", color: "#fff" }} disabled={busy !== null || !keyText}>
+                      {busy === n.ssid ? "…" : "Join"}
+                    </button>
+                    <button type="button" className="lb-focus h-7 shrink-0 rounded-[6px] border-none bg-transparent px-1.5 text-[11px]" onClick={() => setAskKey(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                  {keyError && <div className="text-[11px]" style={{ color: "var(--lb-red)" }}>{keyError}</div>}
+                </form>
+              )}
+              </Fragment>
             );
           })}
         </div>
@@ -344,7 +461,7 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
         </div>
       )}
       <Separator />
-      <WinxRow testId="wifi-settings" label={t("sysmenu.openSettings", { label: t("sysmenu.wifi") })} chevron onClick={() => openPage("ms-settings:network-wifi")} />
+      <WinxRow testId="wifi-native" label="Windows Wi-Fi menu" chevron onClick={() => openPage(NATIVE_FLYOUT)} />
     </div>
   );
 }
@@ -524,6 +641,14 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
     onClose();
     void ipc.openTarget(uri).catch(() => undefined);
   };
+
+  // A Windows update waits for a restart: Start's « Update and restart / Update and shut down », and a dot on power.
+  const [updatePending, setUpdatePending] = useState(false);
+  useEffect(() => {
+    void ipc.updatePending().then(setUpdatePending).catch(() => undefined);
+  }, []);
+  const powerLabel = (kind: PowerKind) =>
+    updatePending && kind === "restart" ? t("sysmenu.updateRestart") : updatePending && kind === "shutdown" ? t("sysmenu.updateShutdown") : t(`sysmenu.${kind}`);
 
   const power = (kind: PowerKind) => {
     onClose();
@@ -705,7 +830,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
         <span className="flex-1" />
         <FooterButton testId="sysmenu-lucent-settings" icon={SlidersHorizontal} label={t("sysmenu.lucentSettings")} onClick={() => { onClose(); openSettings("general"); }} />
         <FooterButton testId="sysmenu-winx" icon={LayoutGrid} label={t("sysmenu.winx")} onClick={() => setView("winx")} />
-        <FooterButton testId="sysmenu-power" icon={Power} label={t("sysmenu.power")} expanded={powerMenu} onClick={() => { setPowerMenu((o) => !o); setConfirm(null); }} />
+        <FooterButton testId="sysmenu-power" icon={Power} label={updatePending ? `${t("sysmenu.power")} · ${t("sysmenu.updatePending")}` : t("sysmenu.power")} dot={updatePending} expanded={powerMenu} onClick={() => { setPowerMenu((o) => !o); setConfirm(null); }} />
       </div>
 
       {/* Power flyout above the power button, as on Start. */}
@@ -724,7 +849,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
                   style={{ borderRadius: 8, background: "var(--lb-red)", color: "#fff" }}
                   onClick={() => power(confirm)}
                 >
-                  {t(`sysmenu.${confirm}`)}
+                  {powerLabel(confirm)}
                 </button>
               </div>
             </div>
@@ -739,7 +864,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
                 onClick={() => (kind === "restart" || kind === "shutdown" ? setConfirm(kind) : power(kind))}
               >
                 <Icon size={16} strokeWidth={STROKE} />
-                <span className="text-[12.5px]">{kind === "sleep" ? t("sysmenu.sleepFull") : t(`sysmenu.${kind}`)}</span>
+                <span className="text-[12.5px]">{kind === "sleep" ? t("sysmenu.sleepFull") : powerLabel(kind)}</span>
               </button>
             ))
           )}
@@ -906,11 +1031,40 @@ export function WindowsButton() {
       >
         {!shown ? (
           // The mark keeps its square-tile size when the button is stretched.
-          <span className="flex aspect-square h-full shrink-0 items-center justify-center">
-            <BrandGlyph />
-          </span>
+          <>
+            <span className="lb-start-brand flex aspect-square h-full shrink-0 items-center justify-center">
+              <BrandGlyph />
+            </span>
+            {/* Full bar: a plain four-tile Start mark at app-icon size, like the taskbar's first button. */}
+            <span className="lb-start-grid shrink-0 items-center justify-center" aria-hidden>
+              <svg viewBox="0 0 20 20" style={{ width: "calc(var(--lb-icon) - 4px)", height: "calc(var(--lb-icon) - 4px)" }}>
+                {[
+                  [0, 0],
+                  [10.5, 0],
+                  [0, 10.5],
+                  [10.5, 10.5],
+                ].map(([x, y]) => (
+                  <rect key={`${x}-${y}`} x={x} y={y} width="9.5" height="9.5" rx="1.6" fill="var(--lb-accent)" />
+                ))}
+              </svg>
+            </span>
+          </>
         ) : !url ? (
-          <img src={appCapsuleUrl(iconTheme ?? undefined)} alt="" draggable={false} className="aspect-square h-full shrink-0" />
+          <>
+            <img src={appCapsuleUrl(iconTheme ?? undefined)} alt="" draggable={false} className="lb-start-brand aspect-square h-full shrink-0" />
+            <span className="lb-start-grid shrink-0 items-center justify-center" aria-hidden>
+              <svg viewBox="0 0 20 20" style={{ width: "calc(var(--lb-icon) - 4px)", height: "calc(var(--lb-icon) - 4px)" }}>
+                {[
+                  [0, 0],
+                  [10.5, 0],
+                  [0, 10.5],
+                  [10.5, 10.5],
+                ].map(([x, y]) => (
+                  <rect key={`${x}-${y}`} x={x} y={y} width="9.5" height="9.5" rx="1.6" fill="var(--lb-accent)" />
+                ))}
+              </svg>
+            </span>
+          </>
         ) : hidden ? null : eco && !hover && mayAnimate(shown) ? (
           // « Mode économie »: an animated picture plays only under the pointer, like the Image Frame.
           <StillFrame url={shown} fit={fit} ratio={ratio} />

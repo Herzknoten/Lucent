@@ -2,11 +2,14 @@ mod app_icon;
 mod commands;
 mod diagnostics;
 mod graphics;
+mod history;
 mod i18n;
 mod lru;
 mod providers;
 mod storage;
 mod updater;
+mod net_probe;
+mod web_panel;
 mod win32;
 
 use parking_lot::RwLock;
@@ -23,6 +26,10 @@ use win32::window_manager;
 
 pub use win32::guardian::GUARDIAN_FLAG;
 pub use win32::win_key::WINKEY_FLAG;
+pub use win32::dell::HELPER_FLAG as DELL_HELPER_FLAG;
+pub fn run_dell_helper() {
+    win32::dell::run_helper();
+}
 
 const TRAY_ID: &str = "lucent-tray";
 
@@ -132,12 +139,18 @@ pub fn run() {
             .iter()
             .any(|addr| std::net::TcpStream::connect_timeout(addr, std::time::Duration::from_millis(500)).is_ok());
         if !vite_up {
+            win32::exit_log("start refused: dev build without its Vite server");
             return;
         }
     }
 
+    // Every start and every refusal is logged (2026-12-10: after a reboot Lucent did not come up and left no trace, so
+    // a launch that never happened could not be told from one that quit at once).
+    let since_boot = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    win32::exit_log(&format!("start {} ({} s after boot)", env!("CARGO_PKG_VERSION"), since_boot));
     // Invariant 4: refuse to start (and touch nothing) when another instance is running.
     let Some(instance_guard) = win32::acquire_single_instance() else {
+        win32::exit_log("start refused: another Lucent holds the single-instance mutex");
         return;
     };
     // Before anything below opens %APPDATA%\lucent (taskbar state, db) or creates the WebView2 profile.
@@ -173,11 +186,19 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState { db, settings: RwLock::new(settings) })
         // Image-frame widget files (read-only, our own file names only).
-        .register_asynchronous_uri_scheme_protocol("wgmedia", |_ctx, request, responder| {
+        .register_asynchronous_uri_scheme_protocol("wgmedia", |ctx, request, responder| {
+            // The web panel shows remote pages: none of Lucent's own resources are served to it.
+            if ctx.webview_label() == web_panel::LABEL {
+                return responder.respond(web_panel::forbidden());
+            }
             let path = request.uri().path().to_string();
             std::thread::spawn(move || responder.respond(storage::media::response(&path)));
         })
-        .register_asynchronous_uri_scheme_protocol("glass", |_ctx, request, responder| {
+        .register_asynchronous_uri_scheme_protocol("glass", |ctx, request, responder| {
+            // Desktop captures never reach the remote pages of the web panel.
+            if ctx.webview_label() == web_panel::LABEL {
+                return responder.respond(web_panel::forbidden());
+            }
             let query = request.uri().query().unwrap_or("");
             let panel = query.split('&').any(|p| p == "panel=1");
             let dock = query.split('&').find_map(|p| p.strip_prefix("dock="));
@@ -185,6 +206,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
+            commands::set_bar_backdrop,
             commands::update_settings,
             commands::get_dock_layout,
             commands::set_hit_regions,
@@ -228,6 +250,20 @@ pub fn run() {
             commands::set_app_mute,
             commands::get_tray_icons,
             commands::tray_icon_action,
+            commands::tray_icon_menu,
+            commands::keep_awake_state,
+            commands::battery_details,
+            commands::power_mode,
+            commands::update_pending,
+            commands::set_power_mode,
+            commands::dell_settings,
+            commands::set_dell_setting,
+            commands::dell_installed,
+            commands::dell_helper,
+            commands::set_dell_helper,
+            commands::network_details,
+            commands::keep_awake_set,
+            commands::network_reach,
             commands::complete_path,
             commands::open_path,
             commands::get_brightness,
@@ -235,6 +271,7 @@ pub fn run() {
             commands::account_status,
             commands::account_login,
             commands::media_state,
+            commands::audio_viz_subscribe,
             commands::media_command,
             commands::media_pause,
             commands::media_open_source,
@@ -249,13 +286,34 @@ pub fn run() {
             commands::set_win_key_search,
             commands::winkey_ack,
             commands::check_for_update,
+            commands::keyboard_label,
+            commands::set_keyboard_watch,
+            commands::set_gpu_demand,
             commands::keyboard_layouts,
             commands::set_keyboard_layout,
             commands::get_providers,
             commands::refresh_provider,
             commands::set_secret,
             commands::get_secret_names,
+            commands::focus_claude_session,
+            commands::google_calendar_status,
+            commands::google_dashboard_client,
+            commands::import_google_client,
+            commands::google_calendar_login,
+            commands::google_calendar_logout,
+            commands::google_calendars,
+            commands::set_google_calendar_shown,
+            commands::todoist_close,
+            commands::todoist_views,
+            commands::todoist_view,
+            commands::todoist_quick_add,
+            commands::get_presenting,
+            commands::claude_sessions,
+            commands::set_presenting,
+            commands::toggle_web_panel,
             commands::geocode_city,
+            commands::metric_history,
+            commands::wifi_connect_with_key,
             commands::search_mawaqit_mosques,
             commands::fetch_mawaqit_timings,
             commands::notify_native,
@@ -280,6 +338,23 @@ pub fn run() {
             commands::clear_ram,
             commands::mic_state,
             commands::mic_set_mute,
+            commands::call_state,
+            commands::display_count,
+            commands::drop_copy_paths,
+            commands::drop_send_folder,
+            commands::drop_taildrop,
+            commands::syncfit_status,
+            commands::syncfit_send,
+            commands::syncthing_overview,
+            commands::syncthing_set_paused,
+            commands::syncthing_rescan,
+            commands::syncthing_set_auto_pause,
+            commands::syncthing_add_folder,
+            commands::syncthing_remove_folder,
+            commands::syncthing_edit_folder,
+            commands::syncthing_start,
+            commands::syncthing_edits,
+            commands::pick_folder,
             commands::top_processes,
             commands::recent_files,
             commands::open_recent,
@@ -325,13 +400,16 @@ pub fn run() {
                 // Picker / settings are created on demand and simply close (their webview is
                 // destroyed with them). Closing the dock or toast overlay (Alt+F4, `taskkill`)
                 // quits, restoring the taskbar first.
-                if window_manager::modal_spec(window.label(), Lang::Fr).is_none() {
+                if window.label() == web_panel::LABEL {
+                    // Alt+F4 on the web panel closes the panel, not Lucent.
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else if window_manager::modal_spec(window.label(), Lang::Fr).is_none() {
                     api.prevent_close();
                     restore_and_quit(window.app_handle(), &format!("close requested on the {} window (Alt+F4 / WM_CLOSE / taskkill)", window.label()));
                 }
             }
             // Settings refracts the desktop behind it: the capture follows the window.
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) if window.label() == "settings" => window_manager::track_panel(window),
             WindowEvent::Destroyed if window.label() == "toast" => window_manager::on_toast_destroyed(window.app_handle()),
             WindowEvent::Destroyed => {
                 if window_manager::modal_spec(window.label(), Lang::Fr).is_some() {
@@ -383,14 +461,29 @@ pub fn run() {
                     taskbar::reapply();
                     win32::appbar::explorer_restarted();
                 }
+                SentinelEvent::PresentingHotkey => {
+                    diagnostics::action("hotkey", "presenting mode");
+                    commands::toggle_presenting(&sentinel_handle);
+                }
                 SentinelEvent::BugReportHotkey => {
                     let h = sentinel_handle.clone();
                     std::thread::spawn(move || diagnostics::open_report(&h, "hotkey"));
+                }
+                SentinelEvent::SessionHotkey => {
+                    diagnostics::action("hotkey", "next Claude session");
+                    // One dock decides (each dock's page would otherwise jump once): the main dock.
+                    let _ = sentinel_handle.emit_to("dock", "sessions:jump", ());
                 }
                 SentinelEvent::SearchHotkey => {
                     diagnostics::action("hotkey", "search hotkey");
                     let h = sentinel_handle.clone();
                     std::thread::spawn(move || window_manager::summon_search(&h));
+                }
+                SentinelEvent::WindowsChanged => {
+                    let _ = window_manager::emit_to_docks(&sentinel_handle, "apps:windows", ());
+                }
+                SentinelEvent::KeyboardChanged => {
+                    let _ = window_manager::emit_to_docks(&sentinel_handle, "keyboard:layout", crate::win32::sentinel::keyboard_label());
                 }
                 SentinelEvent::DevicesChanged => {
                     let _ = window_manager::emit_to_docks(&sentinel_handle, "usb:changed", ());
@@ -398,10 +491,21 @@ pub fn run() {
                 SentinelEvent::BrightnessChanged(percent) => {
                     let _ = sentinel_handle.emit("brightness:changed", percent);
                 }
+                SentinelEvent::Flash(hwnd) => {
+                    let _ = window_manager::emit_to_docks(&sentinel_handle, "apps:flash", hwnd as i64);
+                }
                 SentinelEvent::ForegroundChanged(hwnd) => {
                     // Alt+Tab / Win key out of a fullscreen game: re-evaluate the dock right now.
                     window_manager::notify_foreground_changed();
                     let _ = window_manager::emit_to_docks(&sentinel_handle, "apps:foreground", hwnd as i64);
+                    // Every switch: whether a Claude window is in front now, and which session it shows (the green
+                    // "session finished" glow clears on it).
+                    let claude = win32::apps_enum::claude_window_session(windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void));
+                    let _ = window_manager::emit_to_docks(
+                        &sentinel_handle,
+                        "claude:foreground",
+                        serde_json::json!({ "claude": claude.is_some(), "session": claude.flatten() }),
+                    );
                 }
             }));
 
@@ -409,6 +513,16 @@ pub fn run() {
             win32::genie::set_title_bar_hook(settings.macos_window_animation);
             win32::os::set_eco_setting(settings.eco_mode);
             window_manager::start_hit_testing();
+            // Files dragged onto the bar: drop targets on the docks' webview windows once they exist.
+            win32::bar_drop::arm_after_startup(handle.clone());
+            // Win+digit runs without the dock asking (its lone-Win menu may be off): once the dock exists.
+            {
+                let app = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    win32::win_key::apply(&app);
+                });
+            }
             window_manager::start_fullscreen_watch(handle.clone());
             graphics::start(handle.clone());
             graphics::configure(&handle, settings.uses_glass_capture(), settings.capture_visible, settings.glass_all_monitors);
@@ -432,7 +546,14 @@ pub fn run() {
                 let _ = index_handle.emit("apps-index-updated", hits.len());
             });
             win32::screen_time::start(handle.clone());
+            win32::calls::start(handle.clone());
+            win32::syncfit::start(handle.clone());
+            win32::syncthing::start(handle.clone());
+            providers::claude_local::start(handle.clone());
+            history::load(&handle.state::<AppState>().db);
             win32::telemetry::start(handle.clone());
+            // History is recorded whether or not a tile shows telemetry (at the slow, history-only rate).
+            win32::telemetry::set_demand("history", true);
             providers::api_poller::start(handle.clone());
             build_tray(&handle, Lang::parse(&settings.language))?;
             app_icon::apply(&handle);
@@ -445,9 +566,11 @@ pub fn run() {
         if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event {
             if matches!(event, RunEvent::Exit) {
                 win32::exit_log("run loop exit");
+                history::save(&_app.state::<AppState>().db);
                 // Global hooks go before the process: each is removed on the thread that set it.
                 win32::genie::set_title_bar_hook(false);
                 win32::win_key::set_enabled(_app, None);
+                win32::window_previews::clear_live();
                 sentinel::stop();
             }
             taskbar::restore_for_exit();

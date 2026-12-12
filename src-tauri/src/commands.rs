@@ -43,6 +43,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 #[tauri::command]
 pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings: Settings) -> Result<Settings, String> {
     settings.cap_custom_css();
+    settings.cap_tray_pinned();
     let previous = state.settings.read().clone();
     settings.save(&state.db)?;
     *state.settings.write() = settings.clone();
@@ -57,6 +58,7 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
         || previous.dock_all_monitors != settings.dock_all_monitors
         || previous.dock_offset != settings.dock_offset
         || previous.full_width != settings.full_width
+        || previous.bar_timeline != settings.bar_timeline
         || previous.reserves_space() != settings.reserves_space()
     {
         window_manager::relayout_and_broadcast(&app);
@@ -76,7 +78,9 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
     crate::win32::genie::set_style(&settings.window_animation_style, &settings.window_animation_speed);
     crate::win32::genie::set_title_bar_hook(settings.macos_window_animation);
     if !settings.win_key_search && !settings.win_key_menu {
-        crate::win32::win_key::set_enabled(&app, None); // never wait on the dock to give Start back
+        crate::win32::win_key::set_lone_wanted(&app, false); // never wait on the dock to give Start back
+    } else if previous.win_key_digits != settings.win_key_digits {
+        crate::win32::win_key::apply(&app);
     }
     crate::win32::os::set_eco_setting(settings.eco_mode);
     if previous.theme != settings.theme || previous.clear_mode != settings.clear_mode || previous.capture_visible != settings.capture_visible
@@ -110,6 +114,13 @@ pub fn get_dock_layout(app: AppHandle) -> Result<DockLayout, String> {
 #[tauri::command]
 pub fn set_hit_regions(window: WebviewWindow, rects: Vec<HitRect>, capture_all: bool, hold: bool, css_width: f64) {
     window_manager::set_hit_regions(window, rects, capture_all, hold, css_width);
+}
+
+/// « Windows 11 dark »: the taskbar's acrylic under the bar (`rect` in CSS px of a page `css_width` wide), or none.
+#[tauri::command]
+pub fn set_bar_backdrop(app: AppHandle, window: WebviewWindow, rect: Option<[f64; 4]>, css_width: f64, radius: f64) {
+    let on = app.state::<AppState>().settings.read().acrylic_backdrop;
+    crate::win32::backdrop::set(&app, &window, rect.filter(|_| on), css_width, radius);
 }
 
 /// "off" | "on" | "taken": whether Alt+Space is Lucent's (`searchHotkey`), or another program holds it.
@@ -204,6 +215,12 @@ pub fn toast_take_pending() -> Vec<serde_json::Value> {
 #[tauri::command]
 pub fn set_telemetry_demand(window: WebviewWindow, wanted: bool) {
     telemetry::set_demand(window.label(), wanted);
+}
+
+/// The calling window shows a GPU reading (GPU tile, system monitor), or stopped showing one.
+#[tauri::command]
+pub fn set_gpu_demand(window: WebviewWindow, wanted: bool) {
+    telemetry::set_gpu_demand(window.label(), wanted);
 }
 
 /// The last toast faded: the toast window and its renderer go away.
@@ -354,8 +371,8 @@ pub fn unpin_app(state: State<'_, AppState>, target: String) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub async fn get_app_icon(key: String) -> Result<Option<String>, String> {
-    blocking(move || Ok(apps_enum::icon_data_url(&key))).await
+pub async fn get_app_icon(key: String, px: Option<u32>) -> Result<Option<String>, String> {
+    blocking(move || Ok(apps_enum::icon_data_url_at(&key, px.unwrap_or(64)))).await
 }
 
 /// The dock's app icons on screen, one entry per listed window (title-bar minimize genie target).
@@ -468,6 +485,23 @@ fn check_target(path: &str) -> Result<(), String> {
 }
 
 /// Quick folders, https links and a small allow-list of Windows URI schemes.
+/// A URL scheme some installed app handles (HKEY_CLASSES_ROOT\<scheme> with « URL Protocol »).
+fn protocol_registered(scheme: &str) -> bool {
+    use windows::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW};
+    use windows::core::PCWSTR;
+    let name = crate::win32::wide(scheme);
+    let value = crate::win32::wide("URL Protocol");
+    let mut key = HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(HKEY_CLASSES_ROOT, PCWSTR(name.as_ptr()), None, KEY_READ, &mut key).is_err() {
+            return false;
+        }
+        let ok = RegQueryValueExW(key, PCWSTR(value.as_ptr()), None, None, None, None).is_ok();
+        let _ = RegCloseKey(key);
+        ok
+    }
+}
+
 #[tauri::command]
 pub fn open_target(target: String) -> Result<(), String> {
     let shell = |arg: &str| apps_enum::shell_open("explorer.exe", Some(arg));
@@ -479,10 +513,38 @@ pub fn open_target(target: String) -> Result<(), String> {
         "documents" => shell("shell:Personal"),
         "desktop" => shell("shell:Desktop"),
         "calendar-app" => apps_enum::shell_open("outlookcal:", None),
+        // The Tasks flyout's « Todoist » (Richard, 2026-12-09: open the app, not the website). Only when the desktop
+        // app registered its todoist:// scheme: an unknown scheme makes Windows offer the Store instead.
+        "todoist-app" => {
+            if protocol_registered("todoist") {
+                apps_enum::shell_open("todoist://today", None)
+            } else {
+                apps_enum::shell_open("https://app.todoist.com/app/today", None)
+            }
+        }
         t if t.starts_with("https://") || t.starts_with("http://") => apps_enum::shell_open(t, None),
         t if t.starts_with("ms-settings:") => apps_enum::shell_open(t, None),
+        // Windows' own network controls (Wi-Fi list, password entry, its captive-portal prompt). With the
+        // taskbar hidden, Windows 11 does not show the taskbar-anchored network flyout
+        // (ms-availablenetworks:), so it opens Quick Settings on its Wi-Fi page instead.
+        "native-wifi" => {
+            if crate::win32::os::version().build >= 22000 {
+                apps_enum::shell_open("ms-actioncenter:controlcenter/&showFooter=true&allowPageNavigation=true", None)
+            } else {
+                apps_enum::shell_open("ms-availablenetworks:", None)
+            }
+        }
+        // The clock flyout's « Notifications » (Win+N): Windows' notification center, as the native clock opens it.
+        "notification-center" => apps_enum::shell_open("ms-actioncenter:", None),
         _ => Err(format!("target '{target}' is not allowed")),
     }
+}
+
+/// Win+Alt+C (and a session row): bring up the window showing that Claude session.
+#[tauri::command]
+pub async fn focus_claude_session(state: tauri::State<'_, AppState>, title: String, desktop: Option<String>, needs_input: bool) -> Result<String, String> {
+    let ring = state.settings.read().highlight_after_jump;
+    blocking(move || apps_enum::focus_claude_session(&title, desktop.as_deref(), needs_input, ring).map(String::from)).await
 }
 
 /// Integrated launcher: fuzzy/prefix search over Start Menu, Desktop and App Paths.
@@ -573,12 +635,99 @@ pub async fn get_tray_icons() -> Result<Vec<TrayIcon>, String> {
     blocking(|| Ok(tray_icons::list())).await
 }
 
-/// `action`: "open" | "settings" | "quit": acts on the app itself; the Windows tray and its
-/// overflow are never shown or clicked.
+/// `action`: "open" | "settings" | "quit" act on the app itself; "menu" posts the app's own right
+/// click to its tray host window (Err "menu-unavailable" when it has none or did not answer). The
+/// Windows tray and its overflow are never shown or clicked.
+/// The app's own tray menu. Resolves once the menu is open; `tray:menu-closed` follows when it is
+/// dismissed, so the dock keeps the ^ card open under it meanwhile.
+#[tauri::command]
+pub async fn tray_icon_menu(app: AppHandle, id: String) -> Result<(), String> {
+    let shown = blocking(move || tray_icons::open_menu(&id)).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        tray_icons::wait_closed(&shown, std::time::Duration::from_secs(120));
+        let _ = app.emit("tray:menu-closed", ());
+    });
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn tray_icon_action(id: String, action: String) -> Result<tray_icons::Outcome, String> {
     let action = tray_icons::Action::parse(&action).ok_or_else(|| format!("unknown action '{action}'"))?;
     blocking(move || tray_icons::act(&id, action)).await
+}
+
+/// The Network panel's details (default-route adapter, IPv4, gateway, link speed).
+#[tauri::command]
+pub async fn network_details() -> Result<crate::win32::telemetry::NetworkDetails, String> {
+    blocking(|| Ok(crate::win32::telemetry::network_details())).await
+}
+
+/// The Battery panel's details (driver capacity, cycles, rate), read when the panel opens.
+#[tauri::command]
+pub async fn battery_details() -> Result<crate::win32::battery::BatteryDetails, String> {
+    blocking(|| Ok(crate::win32::battery::details())).await
+}
+
+/// A Windows update waits for a restart.
+#[tauri::command]
+pub async fn update_pending() -> Result<bool, String> {
+    blocking(|| Ok(crate::win32::power::update_pending())).await
+}
+
+/// Windows' power mode for mains and battery, and whether Dell Optimizer is installed (Battery panel).
+#[tauri::command]
+pub async fn power_mode() -> Result<crate::win32::power_mode::PowerMode, String> {
+    blocking(|| Ok(crate::win32::power_mode::read())).await
+}
+
+/// Set the power mode ("efficiency" | "balanced" | "performance") for the source the PC is on now.
+#[tauri::command]
+pub async fn set_power_mode(mode: String) -> Result<crate::win32::power_mode::PowerMode, String> {
+    blocking(move || crate::win32::power_mode::set(&mode)).await
+}
+
+/// Dell Optimizer's power settings: one elevated `do-cli /get` (UAC prompt) per call, never polled.
+#[tauri::command]
+pub async fn dell_settings() -> Result<crate::win32::dell::DellSettings, String> {
+    blocking(crate::win32::dell::read).await
+}
+
+/// Change one Dell Optimizer setting (one UAC prompt), then read them back is left to the page.
+#[tauri::command]
+pub async fn set_dell_setting(name: String, value: String) -> Result<(), String> {
+    blocking(move || crate::win32::dell::set(&name, &value)).await
+}
+
+/// Whether the « Lucent Dell helper » task exists (Dell changes without a UAC prompt each time).
+#[tauri::command]
+pub async fn dell_helper() -> Result<bool, String> {
+    blocking(|| Ok(crate::win32::dell::helper_enabled())).await
+}
+
+/// Register (one UAC prompt, copies the exe into Program Files) or remove (one prompt) the helper task.
+#[tauri::command]
+pub async fn set_dell_helper(on: bool) -> Result<bool, String> {
+    blocking(move || {
+        if on { crate::win32::dell::enable_helper()? } else { crate::win32::dell::disable_helper()? }
+        Ok(crate::win32::dell::helper_enabled())
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn dell_installed() -> bool {
+    crate::win32::dell::installed()
+}
+
+#[tauri::command]
+pub fn keep_awake_state() -> crate::win32::keep_awake::KeepAwake {
+    crate::win32::keep_awake::current()
+}
+
+/// `minutes`: 0 turns it off, absent keeps awake until turned off, otherwise a timer (max a day).
+#[tauri::command]
+pub fn keep_awake_set(app: AppHandle, minutes: Option<u32>, display: bool) -> Result<crate::win32::keep_awake::KeepAwake, String> {
+    crate::win32::keep_awake::set(&app, minutes, display)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -588,6 +737,12 @@ pub async fn tray_icon_action(id: String, action: String) -> Result<tray_icons::
 #[tauri::command]
 pub fn media_state() -> MediaState {
     media_smtc::latest()
+}
+
+/// A window shows the music visualizer (`on`, repeated every few seconds while it does) or stopped (win32/audio_viz.rs).
+#[tauri::command]
+pub fn audio_viz_subscribe(app: AppHandle, window: tauri::WebviewWindow, on: bool) {
+    crate::win32::audio_viz::subscribe(&app, window.label(), on);
 }
 
 #[tauri::command]
@@ -722,8 +877,7 @@ pub fn set_win_key_search(app: AppHandle, window: WebviewWindow, enabled: bool) 
     if window.label() != "dock" {
         return Err("only the main dock owns the Windows key".into());
     }
-    let hwnd = if enabled { Some(window.hwnd().map_err(|e| e.to_string())?) } else { None };
-    crate::win32::win_key::set_enabled(&app, hwnd);
+    crate::win32::win_key::set_lone_wanted(&app, enabled);
     Ok(())
 }
 
@@ -738,6 +892,16 @@ pub fn winkey_ack(press: u64) {
 #[tauri::command]
 pub async fn check_for_update(app: AppHandle) -> Result<Option<String>, String> {
     crate::updater::check(&app).await
+}
+
+#[tauri::command]
+pub fn set_keyboard_watch(window: WebviewWindow, on: bool) {
+    crate::win32::sentinel::set_keyboard_watch(window.label(), on);
+}
+
+#[tauri::command]
+pub fn keyboard_label() -> String {
+    crate::win32::sentinel::keyboard_label()
 }
 
 #[tauri::command]
@@ -787,6 +951,268 @@ pub fn account_status(app: AppHandle, provider: String) -> Result<AccountStatus,
 #[tauri::command]
 pub fn account_login(app: AppHandle, provider: String) -> Result<(), String> {
     accounts::start_login(&app, &provider)
+}
+
+/// Claude sessions widget: this PC's own Claude Code sessions plus the configured status endpoint's (rec-dev),
+/// polled by the tile. Either source alone is enough; the endpoint's error is passed on only when it is the only one.
+#[tauri::command]
+pub async fn claude_sessions(app: AppHandle) -> Result<serde_json::Value, String> {
+    let url = app.state::<AppState>().settings.read().providers.claude_sessions_url.clone();
+    let local = tauri::async_runtime::spawn_blocking(crate::providers::claude_local::sessions).await.unwrap_or_default();
+    let remote = if url.trim().is_empty() { Err("unconfigured".to_string()) } else { crate::providers::stack::claude_sessions(&url).await };
+    if let Err(e) = &remote
+        && local.is_empty()
+    {
+        return Err(e.clone());
+    }
+    let remote_error = remote.as_ref().err().filter(|e| e.as_str() != "unconfigured").cloned();
+    let sessions = crate::providers::claude_local::merge(remote.as_ref().ok(), local);
+    Ok(serde_json::json!({ "sessions": sessions, "generatedAt": chrono::Utc::now().to_rfc3339(), "remoteError": remote_error }))
+}
+
+/// Drop verbs: copy the dropped paths as text.
+#[tauri::command]
+pub async fn drop_copy_paths(paths: Vec<String>) -> Result<(), String> {
+    blocking(move || crate::win32::clipboard::copy_text(&crate::win32::drop_verbs::paths_text(&paths))).await
+}
+
+/// Drop verbs: copy the dropped files into the configured folder; returns how many.
+#[tauri::command]
+pub async fn drop_send_folder(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
+    let folder = app.state::<AppState>().settings.read().providers.drop_folder.clone();
+    blocking(move || crate::win32::drop_verbs::send_to_folder(&paths, &folder)).await
+}
+
+/// Drop verbs: Taildrop the dropped files to one of the configured devices (Settings: names, comma-separated);
+/// returns how many. Only a configured name is accepted.
+#[tauri::command]
+pub async fn drop_taildrop(app: AppHandle, paths: Vec<String>, device: Option<String>) -> Result<usize, String> {
+    let configured = crate::win32::drop_verbs::devices(&app.state::<AppState>().settings.read().providers.taildrop_device);
+    let device = match device {
+        Some(d) => configured.into_iter().find(|c| c.eq_ignore_ascii_case(d.trim())).ok_or("That device is not in Settings")?,
+        None => configured.into_iter().next().unwrap_or_default(),
+    };
+    blocking(move || crate::win32::drop_verbs::taildrop(&paths, &device)).await
+}
+
+// Syncthing folders (win32/syncthing.rs): the local REST API, syncfit's folders refused in the backend.
+use crate::win32::syncthing;
+
+#[tauri::command]
+pub async fn syncthing_overview(app: AppHandle) -> Result<syncthing::Overview, String> {
+    syncthing::overview(&app).await
+}
+
+#[tauri::command]
+pub async fn syncthing_set_paused(app: AppHandle, id: String, paused: bool) -> Result<(), String> {
+    syncthing::set_paused(&app, &id, paused).await
+}
+
+#[tauri::command]
+pub async fn syncthing_rescan(id: String) -> Result<(), String> {
+    syncthing::rescan(&id).await
+}
+
+#[tauri::command]
+pub async fn syncthing_set_auto_pause(app: AppHandle, id: String, on: bool) -> Result<(), String> {
+    syncthing::set_auto_pause(&app, &id, on).await
+}
+
+#[tauri::command]
+pub async fn syncthing_add_folder(app: AppHandle, label: String, path: String, kind: String, devices: Vec<String>) -> Result<String, String> {
+    syncthing::add_folder(&app, &label, &path, &kind, &devices).await
+}
+
+#[tauri::command]
+pub async fn syncthing_remove_folder(app: AppHandle, id: String) -> Result<(), String> {
+    syncthing::remove_folder(&app, &id).await
+}
+
+#[tauri::command]
+pub async fn syncthing_edit_folder(id: String, label: Option<String>, kind: Option<String>, devices: Option<Vec<String>>) -> Result<(), String> {
+    syncthing::edit_folder(&id, label, kind, devices).await
+}
+
+#[tauri::command]
+pub async fn syncthing_edits() -> Vec<syncthing::Edit> {
+    syncthing::edits()
+}
+
+#[tauri::command]
+pub async fn syncthing_start() -> Result<(), String> {
+    blocking(syncthing::start_syncthing).await
+}
+
+#[tauri::command]
+pub async fn pick_folder() -> Result<Option<String>, String> {
+    blocking(crate::win32::file_drag::pick_folder).await
+}
+
+/// syncfit: the last read of its widget.json.
+#[tauri::command]
+pub async fn syncfit_status() -> Result<crate::win32::syncfit::Status, String> {
+    blocking(|| Ok(crate::win32::syncfit::current())).await
+}
+
+/// syncfit: send files (dropped, or `None` for the files on the clipboard) through its headless enqueue.
+#[tauri::command]
+pub async fn syncfit_send(paths: Option<Vec<String>>) -> Result<crate::win32::syncfit::Send, String> {
+    blocking(move || {
+        let paths = match paths {
+            Some(p) => p,
+            None => crate::win32::clipboard::copied_files()?,
+        };
+        if paths.is_empty() {
+            return Err("No copied files on the clipboard (copy them in Explorer first)".into());
+        }
+        crate::win32::syncfit::send(&paths)
+    })
+    .await
+}
+
+// Presenting mode: while on, every bar blanks what others should not see on a shared screen (mail counts, revenue,
+// tasks, meeting titles, AI usage). Never saved: a restart always comes back with it off.
+static PRESENTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn broadcast_presenting(app: &AppHandle, on: bool) {
+    PRESENTING.store(on, std::sync::atomic::Ordering::SeqCst);
+    let _ = app.emit("presenting:changed", on);
+}
+
+pub fn toggle_presenting(app: &AppHandle) {
+    let on = !PRESENTING.load(std::sync::atomic::Ordering::SeqCst);
+    CALL_PRIVATE.store(false, std::sync::atomic::Ordering::SeqCst);
+    broadcast_presenting(app, on);
+}
+
+/// Presenting mode was switched on by a call (not by hand): the call's end switches it off again.
+static CALL_PRIVATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Meeting mode is automatic (Richard, 2026-12-09): a call starting turns presenting mode on (calls often share the
+/// screen), its end turns it off, unless he switched it himself meanwhile. Settings: « Private during calls ».
+pub fn on_call_changed(app: &AppHandle, active: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if active {
+        let wanted = app.state::<AppState>().settings.read().private_in_calls;
+        if wanted && !PRESENTING.load(SeqCst) {
+            CALL_PRIVATE.store(true, SeqCst);
+            broadcast_presenting(app, true);
+        }
+    } else if CALL_PRIVATE.swap(false, SeqCst) && PRESENTING.load(SeqCst) {
+        broadcast_presenting(app, false);
+    }
+}
+
+#[tauri::command]
+pub fn get_presenting() -> bool {
+    PRESENTING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tauri::command]
+pub fn set_presenting(app: AppHandle, on: bool) {
+    CALL_PRIVATE.store(false, std::sync::atomic::Ordering::SeqCst);
+    broadcast_presenting(&app, on);
+}
+
+/// Now slot: add a Todoist task with quick-add syntax, then refresh the list.
+#[tauri::command]
+pub async fn todoist_quick_add(app: AppHandle, text: String) -> Result<ProviderResult, String> {
+    if app.state::<AppState>().settings.read().simulation {
+        return Ok(api_poller::refresh(&app, "todoist").await);
+    }
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    crate::providers::stack::todoist_quick_add(&token, &text).await?;
+    Ok(api_poller::refresh(&app, "todoist").await)
+}
+
+/// Tasks flyout: the filter chips, (key, label). Read-only.
+#[tauri::command]
+pub async fn todoist_views(app: AppHandle) -> Result<Vec<(String, String)>, String> {
+    if app.state::<AppState>().settings.read().simulation {
+        return Ok(crate::providers::stack::view_list(&[("Ahead".into(), String::new()), ("Cleanup".into(), String::new())]));
+    }
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    crate::providers::stack::todoist_views(&token).await
+}
+
+/// Tasks flyout: one chip's tasks, fetched when it is picked (the tile itself stays on the Now filter).
+#[tauri::command]
+pub async fn todoist_view(app: AppHandle, key: String) -> Result<serde_json::Value, String> {
+    let (simulation, filter) = {
+        let state = app.state::<AppState>();
+        let s = state.settings.read();
+        (s.simulation, s.providers.todoist_filter.clone())
+    };
+    if simulation {
+        return Err("Filters need a Todoist token (simulation is on)".into());
+    }
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    crate::providers::stack::fetch_todoist_view(&token, &key, &filter, &today).await
+}
+
+/// Tasks widget: complete a Todoist task, then refresh the list.
+#[tauri::command]
+pub async fn todoist_close(app: AppHandle, id: String) -> Result<ProviderResult, String> {
+    // Simulation: sample tasks are never sent to Todoist (the tile hides the ticked one itself).
+    if app.state::<AppState>().settings.read().simulation {
+        return Ok(api_poller::refresh(&app, "todoist").await);
+    }
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    crate::providers::stack::todoist_close(&token, &id).await?;
+    Ok(api_poller::refresh(&app, "todoist").await)
+}
+
+/// « Web panel »: open (or close) one of the user's web apps beside the tile at `anchor`
+/// (CSS pixels in the calling dock window). Async on purpose: it may create a window.
+#[tauri::command]
+pub async fn toggle_web_panel(app: AppHandle, window: tauri::WebviewWindow, url: String, anchor: [f64; 4], width: f64, height: f64) -> Result<bool, String> {
+    let rect = crate::web_panel::Rect { x: anchor[0], y: anchor[1], w: anchor[2], h: anchor[3] };
+    crate::web_panel::toggle(&app, &window, &url, rect, width, height)
+}
+
+// Google Calendar (clock flyout schedule): sign-in, the calendar list and per-calendar show/hide. Changes refresh
+// the calendar feed so the bar's timeline follows at once.
+#[tauri::command]
+pub fn google_calendar_status(state: State<'_, AppState>) -> crate::providers::google_calendar::GoogleStatus {
+    crate::providers::google_calendar::status(&state.db)
+}
+
+#[tauri::command]
+pub async fn google_calendar_login(app: AppHandle) -> Result<(), String> {
+    crate::providers::google_calendar::login(&app.state::<AppState>().db).await?;
+    api_poller::refresh(&app, "calendar").await;
+    Ok(())
+}
+
+/// The Daily Dashboard's client file, when that app is installed (Settings offers to reuse it).
+#[tauri::command]
+pub fn google_dashboard_client() -> Option<String> {
+    crate::providers::google_calendar::dashboard_client_file().map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn import_google_client(state: State<'_, AppState>, path: Option<String>) -> Result<(), String> {
+    crate::providers::google_calendar::import_client(&state.db, path.as_deref())
+}
+
+#[tauri::command]
+pub async fn google_calendar_logout(app: AppHandle) -> Result<(), String> {
+    crate::providers::google_calendar::logout(&app.state::<AppState>().db)?;
+    api_poller::refresh(&app, "calendar").await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn google_calendars(app: AppHandle) -> Result<Vec<crate::providers::google_calendar::GoogleCalendar>, String> {
+    crate::providers::google_calendar::calendars(&app.state::<AppState>().db).await
+}
+
+#[tauri::command]
+pub async fn set_google_calendar_shown(app: AppHandle, id: String, shown: bool) -> Result<(), String> {
+    crate::providers::google_calendar::set_shown(&app.state::<AppState>().db, &id, shown)?;
+    api_poller::refresh(&app, "calendar").await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -877,11 +1303,39 @@ pub async fn delete_local_event(app: AppHandle, uid: String) -> Result<(), Strin
 const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
     ("layout_migration_volume", "volume", "1x1", &["clock"]),
     ("layout_migration_hidden_tray", "hidden-tray", "auto", &["clock"]),
+    // Tiles Richard asked for (2026-12-09): on his bar once, by default (removing one afterwards sticks).
+    ("layout_migration_todoist", "todoist", "2x1", &["hidden-tray", "status", "clock"]),
+    ("layout_migration_claude_sessions", "claude-sessions", "1x1", &["hidden-tray", "status", "clock"]),
+    ("layout_migration_syncfit", "syncfit", "1x1", &["hidden-tray", "status", "clock"]),
 ];
 
 /// Widgets removed once from existing layouts (re-adding them from the picker sticks).
 /// Wi-Fi / Bluetooth / Focus now live in the Windows-button system menu.
-const LAYOUT_REMOVALS: &[(&str, &str)] = &[("layout_remove_quick_toggles", "quick-toggles")];
+/// One-time removals: once each, so a tile Richard adds back later stays. The Now slot (2.1.5-48 default) showed the
+/// first task as a long line next to the Tasks tile; he wants only Tasks (2026-12-09).
+const LAYOUT_REMOVALS: &[(&str, &str)] = &[("layout_remove_quick_toggles", "quick-toggles"), ("layout_remove_now_slot", "now")];
+
+/// Tiles that make sense once per bar: a second copy is dropped on load, the first kept (Richard, 2026-12-09: « two
+/// tasks widget showing, just show one »).
+const SINGLE_INSTANCE: &[&str] = &["todoist", "now", "claude-sessions", "syncfit", "hidden-tray", "status", "clock", "keyboard", "apps", "start-button"];
+
+/// Drop later copies of single-instance tiles; true when the layout changed.
+pub fn dedupe_single(layout: &mut Vec<Value>) -> bool {
+    let before = layout.len();
+    let mut seen: Vec<String> = Vec::new();
+    layout.retain(|i| {
+        let Some(w) = i.get("widgetId").and_then(|w| w.as_str()) else { return true };
+        if !SINGLE_INSTANCE.contains(&w) {
+            return true;
+        }
+        if seen.iter().any(|s| s == w) {
+            return false;
+        }
+        seen.push(w.to_string());
+        true
+    });
+    layout.len() != before
+}
 
 /// Remove every instance of `widget_id`; true when the layout changed.
 pub fn remove_widget(layout: &mut Vec<Value>, widget_id: &str) -> bool {
@@ -941,6 +1395,7 @@ pub fn get_layout(state: State<'_, AppState>) -> Option<Value> {
     let mut layout: Value = state.db.kv_get("layout").and_then(|json| serde_json::from_str(&json).ok())?;
     if let Some(items) = layout.as_array_mut() {
         let mut changed = drop_retired(items);
+        changed |= dedupe_single(items);
         for (flag, widget) in LAYOUT_REMOVALS {
             if state.db.kv_get(flag).is_none() {
                 changed |= remove_widget(items, widget);
@@ -1025,6 +1480,18 @@ pub fn clear_done_todos(state: State<'_, AppState>, list: String) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_tasks_tile_is_dropped_and_the_first_kept() {
+        let mut layout: Vec<Value> = serde_json::from_str(
+            r#"[{"instanceId":"t1","widgetId":"todoist","span":"2x1"},{"instanceId":"n1","widgetId":"notes","span":"1x1"},{"instanceId":"n2","widgetId":"notes","span":"1x1"},{"instanceId":"todoist-default","widgetId":"todoist","span":"2x1"},{"instanceId":"c","widgetId":"clock","span":"1x1"}]"#,
+        )
+        .unwrap();
+        assert!(dedupe_single(&mut layout));
+        let ids: Vec<&str> = layout.iter().map(|i| i["instanceId"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["t1", "n1", "n2", "c"]);
+        assert!(!dedupe_single(&mut layout));
+    }
 
     #[test]
     fn volume_widget_is_added_once_before_the_clock() {
@@ -1134,6 +1601,18 @@ pub async fn mic_set_mute(muted: bool) -> Result<crate::win32::microphone::MicSt
     blocking(move || crate::win32::microphone::set_mute(muted)).await
 }
 
+/// Contexts: how many screens are connected (two or more = at the desk).
+#[tauri::command]
+pub fn display_count(app: AppHandle) -> usize {
+    app.available_monitors().map(|m| m.len()).unwrap_or(1)
+}
+
+/// Meeting mode: who holds the microphone and camera (the watcher's last read, else a fresh one).
+#[tauri::command]
+pub async fn call_state() -> Result<crate::win32::calls::CallState, String> {
+    blocking(|| Ok(crate::win32::calls::current())).await
+}
+
 #[tauri::command]
 pub async fn top_processes() -> Result<telemetry::TopProcesses, String> {
     blocking(|| Ok(telemetry::top_processes(5))).await
@@ -1149,14 +1628,20 @@ pub async fn open_recent(path: String) -> Result<(), String> {
     blocking(move || crate::win32::recent::open(&path)).await
 }
 
-/// From the weather location in Settings.
+/// One metric's history over a range (« minute », « hour », « day », « week », « month »): [ms, average] oldest first.
 #[tauri::command]
-pub fn sun_times(state: State<'_, AppState>) -> crate::providers::sun::SunTimes {
-    let (lat, lon) = {
-        let s = state.settings.read();
-        (s.providers.weather_latitude, s.providers.weather_longitude)
-    };
-    crate::providers::sun::sun_times(lat, lon, chrono::Local::now().date_naive())
+pub fn metric_history(metric: String, range: String) -> Result<Vec<(i64, f64)>, String> {
+    let range = crate::history::Range::parse(&range).ok_or_else(|| format!("unknown range '{range}'"))?;
+    Ok(crate::history::query(&metric, range))
+}
+
+/// From the weather's place (the PC's location when that is on, else the city in Settings).
+#[tauri::command]
+pub async fn sun_times(state: State<'_, AppState>) -> Result<crate::providers::sun::SunTimes, String> {
+    let providers = state.settings.read().providers.clone();
+    let place = crate::providers::api_poller::weather_place(&providers).await;
+    let (lat, lon) = (place.latitude, place.longitude);
+    Ok(crate::providers::sun::sun_times(lat, lon, chrono::Local::now().date_naive()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1208,6 +1693,18 @@ pub async fn wifi_connect(ssid: String) -> Result<(), String> {
     blocking(move || crate::win32::wifi::connect(&ssid)).await
 }
 
+/// A secured network's password typed in Lucent's Wi-Fi list (Windows saves the profile, as its own menu does).
+#[tauri::command]
+pub async fn wifi_connect_with_key(ssid: String, key: String) -> Result<(), String> {
+    blocking(move || crate::win32::wifi::connect_with_key(&ssid, &key)).await
+}
+
+/// Captive-portal check (net_probe): "online" | "portal" | "offline".
+#[tauri::command]
+pub async fn network_reach() -> crate::net_probe::Reach {
+    crate::net_probe::check().await
+}
+
 #[tauri::command]
 pub async fn wifi_disconnect() -> Result<(), String> {
     blocking(crate::win32::wifi::disconnect).await
@@ -1254,9 +1751,10 @@ pub async fn app_window_command(hwnd: i64, action: String) -> Result<(), String>
 
 /// Live DWM thumbnails in the dock for the open preview card (`items`: window + CSS rect); [] removes them.
 #[tauri::command]
-pub fn set_live_thumbnails(window: WebviewWindow, items: Vec<(i64, [f64; 4])>, css_width: f64) -> Result<(), String> {
+pub fn set_live_thumbnails(app: AppHandle, window: WebviewWindow, items: Vec<(i64, [f64; 4])>, css_width: f64) -> Result<(), String> {
     let dest = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-    crate::win32::window_previews::set_live(dest, css_width, items)
+    let on = app.state::<AppState>().settings.read().live_thumbnails;
+    crate::win32::window_previews::set_live(dest, css_width, if on { items } else { Vec::new() })
 }
 
 #[tauri::command]

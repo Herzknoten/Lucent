@@ -33,7 +33,7 @@ let audio: AudioState = EMPTY;
 let started = false;
 const listeners = new Set<() => void>();
 
-function setAudio(next: AudioState): void {
+export function setAudio(next: AudioState): void {
   audio = next;
   for (const l of Array.from(listeners)) l();
 }
@@ -56,7 +56,7 @@ function ensureStarted(): void {
   });
 }
 
-function useAudio(): AudioState {
+export function useAudio(): AudioState {
   ensureStarted();
   return useSyncExternalStore(
     (l) => {
@@ -78,7 +78,7 @@ export function volumeLevel(volume: number, muted: boolean): VolumeLevel {
   return "high";
 }
 
-function VolumeGlyph({ level, size }: { level: VolumeLevel; size: number }) {
+export function VolumeGlyph({ level, size }: { level: VolumeLevel; size: number }) {
   const Icon = level === "muted" ? VolumeX : level === "low" ? Volume : level === "medium" ? Volume1 : Volume2;
   return <Icon size={size} className="shrink-0" style={{ color: level === "muted" ? "var(--lb-red)" : "var(--lb-text)" }} />;
 }
@@ -95,7 +95,7 @@ export function wheelStep(deltaY: number, msSinceLast: number): number {
  * non-passive so it can preventDefault (the popover must not scroll while a slider is under the
  * cursor) and stop propagation (the dock must not scroll horizontally either).
  */
-function VolumeSlider(props: {
+export function VolumeSlider(props: {
   value: number;
   onChange: (v: number) => void;
   onStep: (delta: number) => void;

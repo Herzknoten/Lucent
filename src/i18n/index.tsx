@@ -4,10 +4,10 @@
 // * Non-React code (formatters, the AutomationEngine) calls `t()` / `getLang()`, which follow the
 //   active language set by the DataHub whenever settings arrive.
 
-import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { DEFAULT_LANG, LANGUAGES, TRANSLATIONS, type Lang, type TranslationKey } from "./translations";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { DEFAULT_LANG, LANGUAGES, TRANSLATIONS, isLangLoaded, loadLang, type Lang, type TranslationKey } from "./translations";
 
-export { DEFAULT_LANG, LANGUAGES, type Lang, type TranslationKey };
+export { DEFAULT_LANG, LANGUAGES, loadLang, type Lang, type TranslationKey };
 
 export type Params = Record<string, string | number>;
 export type Translate = (key: TranslationKey, params?: Params) => string;
@@ -43,7 +43,7 @@ export function getLocale(): string {
 }
 
 export function translate(lang: Lang, key: TranslationKey, params?: Params): string {
-  const template = TRANSLATIONS[lang][key] ?? TRANSLATIONS.en[key] ?? key;
+  const template = TRANSLATIONS[lang]?.[key] ?? TRANSLATIONS.en[key] ?? key;
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (match, name: string) => (name in params ? String(params[name]) : match));
 }
@@ -80,7 +80,19 @@ const I18nContext = createContext<I18n>(makeI18n(DEFAULT_LANG));
 export function I18nProvider(props: { lang: Lang; children: ReactNode }) {
   // Formatters read the active language during this very render pass.
   setActiveLang(props.lang);
-  const value = useMemo(() => makeI18n(props.lang), [props.lang]);
+  // A language outside the main chunk renders in English for the few ms its chunk takes, then
+  // re-renders translated (`loaded` joins the memo key).
+  const [loaded, setLoaded] = useState(() => isLangLoaded(props.lang));
+  useEffect(() => {
+    if (isLangLoaded(props.lang)) return setLoaded(true);
+    setLoaded(false);
+    let alive = true;
+    void loadLang(props.lang).then(() => alive && setLoaded(true)).catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [props.lang]);
+  const value = useMemo(() => makeI18n(props.lang), [props.lang, loaded]);
   return <I18nContext.Provider value={value}>{props.children}</I18nContext.Provider>;
 }
 

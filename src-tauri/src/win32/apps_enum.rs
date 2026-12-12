@@ -188,6 +188,110 @@ pub fn window_pid(hwnd: HWND) -> u32 {
     pid
 }
 
+/// A window where Richard talks to Claude (the green "session finished" glow clears when one comes to the front):
+/// the Claude app, a browser tab titled Claude, or a terminal running Claude Code (its title says Claude or starts
+/// with Claude Code's ✳ mark).
+pub fn claude_window(exe_file: &str, title: &str) -> bool {
+    let exe = exe_file.to_ascii_lowercase();
+    let exe = exe.strip_suffix(".exe").unwrap_or(&exe);
+    let t = title.to_lowercase();
+    match exe {
+        "claude" => true,
+        "chrome" | "msedge" | "vivaldi" | "firefox" | "brave" | "arc" | "opera" => t.contains("claude"),
+        "windowsterminal" | "wt" | "conhost" | "openconsole" | "pwsh" | "powershell" | "cmd" | "alacritty" | "wezterm-gui"
+        | "code" | "cursor" | "ssh" | "mintty" | "tabby" | "warp" => t.contains("claude") || title.trim_start().starts_with('✳'),
+        _ => false,
+    }
+}
+
+/// Which Claude session a window shows: None, not a Claude window; Some(None), any (the Claude app's main window
+/// titled "Claude", a browser tab, a terminal); Some(Some(title)), a session popped out of the Claude app into its own
+/// window, which is titled with the session's name (seen on Richard's laptop, 2026-12-09).
+pub fn claude_session_of(exe_file: &str, title: &str) -> Option<Option<String>> {
+    if !claude_window(exe_file, title) {
+        return None;
+    }
+    let exe = exe_file.to_ascii_lowercase();
+    let t = title.trim();
+    Some((exe.trim_end_matches(".exe") == "claude" && !t.is_empty() && t != "Claude").then(|| t.to_string()))
+}
+
+/// Pure: a window title and a session title name the same session (equal, or one cut short of the other; the
+/// status feed cuts titles at 60 characters), as the frontend's `sameSession`.
+pub fn same_session(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.to_lowercase().replace('…', " ").split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches("...").trim().to_string();
+    let (x, y) = (norm(a), norm(b));
+    !x.is_empty() && !y.is_empty() && (x == y || x.starts_with(&y) || y.starts_with(&x))
+}
+
+/// Brings up the window showing a Claude session (Win+Alt+C, a session dot or row). Never a browser (Richard,
+/// 2026-12-10: « i dont ever want web they shodl all be accessible via winowed sessions »): the session's own window
+/// (popped out of the Claude app, or a terminal titled with it) first, then the app's claude://code link to it,
+/// else the Claude app's main window. Returns
+/// "window" when the session itself is in front, "link" when the app was asked to open it, "app" when only the Claude app could be brought up.
+pub fn focus_claude_session(title: &str, desktop: Option<&str>, needs_input: bool, ring: bool) -> Result<&'static str, String> {
+    let lit = |h: HWND| {
+        if ring {
+            super::highlight::show(h);
+        }
+    };
+    let browser = |exe: &str| matches!(exe.to_ascii_lowercase().trim_end_matches(".exe"), "chrome" | "msedge" | "vivaldi" | "firefox" | "brave" | "arc" | "opera");
+    let is_app = |exe: &str| exe.to_ascii_lowercase().trim_end_matches(".exe") == "claude";
+    let mut app = None;
+    for w in enumerate_windows() {
+        let exe = w.exe.rsplit(['\\', '/']).next().unwrap_or(&w.exe).to_string();
+        if browser(&exe) {
+            continue;
+        }
+        match claude_window_session(w.hwnd) {
+            Some(Some(t)) if same_session(&t, title) => {
+                restore_and_focus(w.hwnd);
+                lit(w.hwnd);
+                return Ok("window");
+            }
+            Some(_) if same_session(&w.title, title) => {
+                restore_and_focus(w.hwnd);
+                lit(w.hwnd);
+                return Ok("window");
+            }
+            Some(None) if app.is_none() && is_app(&exe) => app = Some(w.hwnd),
+            _ => {}
+        }
+    }
+    // The Claude app's own link to the session (its jump list uses these; peer-verified in app.asar 2026-12-10).
+    if let Some(id) = desktop.filter(|d| crate::providers::claude_local::desktop_id(d)) {
+        let link = if needs_input { format!("claude://code/needs-input?session={id}") } else { format!("claude://code/{id}") };
+        if shell_open(&link, None).is_ok() {
+            if ring {
+                super::highlight::show_when_claude_comes_up();
+            }
+            return Ok("link");
+        }
+    }
+    if let Some(h) = app {
+        restore_and_focus(h);
+        lit(h);
+        return Ok("app");
+    }
+    Err("The Claude app is not open".into())
+}
+
+fn restore_and_focus(h: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, ShowWindow};
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+    }
+    focus(h);
+}
+
+pub fn claude_window_session(hwnd: HWND) -> Option<Option<String>> {
+    let path = process_image_path(window_pid(hwnd))?;
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+    claude_session_of(&file, &window_title(hwnd))
+}
+
 pub fn window_title(hwnd: HWND) -> String {
     unsafe {
         let len = GetWindowTextLengthW(hwnd);
@@ -708,7 +812,11 @@ fn icon_size(icon: HICON) -> i32 {
 
 /// Render an HICON into straight-alpha RGBA and encode as PNG.
 pub fn hicon_to_png(icon: HICON) -> Option<Vec<u8>> {
-    let size = icon_size(icon).min(64).max(32);
+    hicon_to_png_at(icon, icon_size(icon).min(64).max(32))
+}
+
+/// An icon drawn at `size` px (an icon extracted at that size is drawn 1:1).
+fn hicon_to_png_at(icon: HICON, size: i32) -> Option<Vec<u8>> {
     unsafe {
         let color = DibCanvas::new(size)?;
         DrawIconEx(color.dc, 0, 0, icon, size, size, 0, None, DI_NORMAL).ok()?;
@@ -796,6 +904,41 @@ unsafe fn pidl_icon(pidl: *const ITEMIDLIST) -> Option<HICON> {
 /// icon location if it has one, else the icon of the item it points to (an exe, File Explorer, a
 /// packaged app's AppsFolder entry). Asking the shell for the `.lnk` itself is what adds the arrow.
 /// Must run on the STA thread.
+/// A shortcut's own icon at `px`, as PNG: its custom icon location extracted at that size, else the shell's rendering
+/// of the item it points to (no shortcut arrow). Must run on the STA thread.
+fn shortcut_png(path: &str, px: i32) -> Option<Vec<u8>> {
+    use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromIDList, SHDefExtractIconW};
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let persist: IPersistFile = windows::core::Interface::cast(&link).ok()?;
+        let wpath = wide(path);
+        persist.Load(PCWSTR(wpath.as_ptr()), STGM_READ).ok()?;
+        let mut raw = vec![0u16; 1024];
+        let mut index = 0i32;
+        if link.GetIconLocation(&mut raw, &mut index).is_ok() && raw[0] != 0 {
+            let mut expanded = vec![0u16; 1024];
+            let n = ExpandEnvironmentStringsW(PCWSTR(raw.as_ptr()), Some(&mut expanded));
+            let file = if n > 0 && (n as usize) <= expanded.len() { expanded } else { raw };
+            let mut icon = HICON::default();
+            if SHDefExtractIconW(PCWSTR(file.as_ptr()), index, 0, Some(&mut icon), None, px as u32).is_ok() && !icon.is_invalid() {
+                let png = hicon_to_png_at(icon, px);
+                let _ = DestroyIcon(icon);
+                if png.is_some() {
+                    return png;
+                }
+            }
+        }
+        let pidl = link.GetIDList().ok()?;
+        if pidl.is_null() {
+            return None;
+        }
+        let factory: Option<IShellItemImageFactory> = SHCreateItemFromIDList(pidl as *const ITEMIDLIST).ok();
+        ILFree(Some(pidl as *const ITEMIDLIST));
+        factory_png(&factory?, px)
+    }
+}
+
 fn shortcut_target_icon(path: &str) -> Option<HICON> {
     use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
     use windows::Win32::UI::Shell::SHDefExtractIconW;
@@ -844,19 +987,27 @@ fn window_icon(hwnd: HWND) -> Option<HICON> {
 
 /// 64x64 PNG of a shell item (`shell:AppsFolder\<AUMID>`, an `.exe`) via IShellItemImageFactory:
 /// packaged apps' real tile artwork instead of SHGetFileInfo's 32 px icon. Must run on the STA thread.
-fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
+fn shell_image_png(parsing_name: &str, px: i32) -> Option<Vec<u8>> {
+    use windows::Win32::System::Com::IBindCtx;
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName};
+    let wname = wide(parsing_name);
+    let factory: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(PCWSTR(wname.as_ptr()), None::<&IBindCtx>) }.ok()?;
+    factory_png(&factory, px)
+}
+
+/// The shell's own rendering of an item's icon at exactly `px` device pixels (Richard, 2026-12-10: the Windows
+/// taskbar's icons « felt more high res and more premium »): the shell picks the icon's best frame for that size,
+/// as the taskbar does, instead of a 32 px icon stretched by the browser. Must run on the STA thread.
+fn factory_png(factory: &windows::Win32::UI::Shell::IShellItemImageFactory, px: i32) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::GetDIBits;
-    use windows::Win32::System::Com::IBindCtx;
-    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY};
-    let wname = wide(parsing_name);
+    use windows::Win32::UI::Shell::{SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY};
     unsafe {
-        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(wname.as_ptr()), None::<&IBindCtx>).ok()?;
-        let bmp = factory.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY).ok()?;
+        let bmp = factory.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
         let mut bm = BITMAP::default();
         let got = GetObjectW(bmp.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
         let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-        let mut px = vec![0u8; (w.max(0) * h * 4) as usize];
+        let mut pixels = vec![0u8; (w.max(0) * h * 4) as usize];
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -871,7 +1022,7 @@ fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
         };
         let dc = GetDC(None);
         let lines = if got > 0 && w > 0 && h > 0 {
-            GetDIBits(dc, bmp, 0, h as u32, Some(px.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS)
+            GetDIBits(dc, bmp, 0, h as u32, Some(pixels.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS)
         } else {
             0
         };
@@ -881,7 +1032,7 @@ fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
             return None;
         }
         // Premultiplied BGRA -> straight RGBA.
-        for p in px.chunks_exact_mut(4) {
+        for p in pixels.chunks_exact_mut(4) {
             let a = p[3] as u32;
             let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a / 2) / a).min(255) as u8 };
             let (b, g, r) = (un(p[0]), un(p[1]), un(p[2]));
@@ -889,7 +1040,11 @@ fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
             p[1] = g;
             p[2] = b;
         }
-        let img = image::RgbaImage::from_raw(w as u32, h as u32, px)?;
+        let mut img = image::RgbaImage::from_raw(w as u32, h as u32, pixels)?;
+        // BIGGERSIZEOK may hand back a larger frame: brought down to the exact size with a sharp filter.
+        if img.width() != px as u32 || img.height() != px as u32 {
+            img = image::imageops::resize(&img, px as u32, px as u32, image::imageops::FilterType::Lanczos3);
+        }
         let mut png = Vec::new();
         img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
         Some(png)
@@ -898,7 +1053,7 @@ fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
 
 /// `%APPDATA%\lucent\icon_cache\<fnv64(key + mtime)>.png`: launcher icons survive restarts. A file
 /// key includes its modification time, so a reinstalled app's new icon is picked up.
-fn disk_icon_path(key: &str) -> Option<PathBuf> {
+fn disk_icon_path(cache_key: &str, key: &str) -> Option<PathBuf> {
     let mtime = std::fs::metadata(key)
         .and_then(|m| m.modified())
         .ok()
@@ -906,7 +1061,7 @@ fn disk_icon_path(key: &str) -> Option<PathBuf> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in key.to_ascii_lowercase().bytes().chain(mtime.to_le_bytes()) {
+    for byte in cache_key.to_ascii_lowercase().bytes().chain(mtime.to_le_bytes()) {
         hash = (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
     }
     let dir = crate::storage::db::data_dir().join("icon_cache");
@@ -914,9 +1069,17 @@ fn disk_icon_path(key: &str) -> Option<PathBuf> {
     Some(dir.join(format!("{hash:016x}.png")))
 }
 
-/// Data URL for an icon key (file path, or `hwnd:<n>`), served from the bounded LRU cache.
+/// Data URL for an icon key (file path, or `hwnd:<n>`) at the old default size (64 px).
 pub fn icon_data_url(key: &str) -> Option<String> {
-    if let Some(hit) = ICON_CACHE.lock().get(key) {
+    icon_data_url_at(key, 64)
+}
+
+/// Data URL for an icon key at `px` device pixels (the bar asks for its icon size × the screen's scale), served from
+/// the bounded LRU cache.
+pub fn icon_data_url_at(key: &str, px: u32) -> Option<String> {
+    let px = px.clamp(16, 256) as i32;
+    let cache_key = format!("{key}@{px}");
+    if let Some(hit) = ICON_CACHE.lock().get(&cache_key) {
         return Some(hit);
     }
     let png = if let Some(raw) = key.strip_prefix("hwnd:") {
@@ -924,14 +1087,19 @@ pub fn icon_data_url(key: &str) -> Option<String> {
             // Window icons are owned by the window; never destroy them.
             window_icon(HWND(h as isize as *mut core::ffi::c_void)).and_then(hicon_to_png)
         })
-    } else if let Some(bytes) = disk_icon_path(key).and_then(|p| std::fs::read(p).ok()) {
+    } else if let Some(bytes) = disk_icon_path(&cache_key, key).and_then(|p| std::fs::read(p).ok()) {
         Some(bytes)
     } else {
         let path = key.to_string();
         let png = with_com(move || {
             let packaged = path.starts_with(super::app_search::APPS_FOLDER_PREFIX);
             if packaged || path.to_ascii_lowercase().ends_with(".exe") {
-                if let Some(png) = shell_image_png(&path) {
+                if let Some(png) = shell_image_png(&path, px) {
+                    return Some(png);
+                }
+            }
+            if is_shortcut(&path) {
+                if let Some(png) = shortcut_png(&path, px) {
                     return Some(png);
                 }
             }
@@ -951,13 +1119,13 @@ pub fn icon_data_url(key: &str) -> Option<String> {
             })
         })
         .flatten();
-        if let (Some(bytes), Some(file)) = (&png, disk_icon_path(key)) {
+        if let (Some(bytes), Some(file)) = (&png, disk_icon_path(&cache_key, key)) {
             let _ = std::fs::write(file, bytes);
         }
         png
     };
     let url = png.map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes)))?;
-    ICON_CACHE.lock().insert(key.to_string(), url.clone());
+    ICON_CACHE.lock().insert(cache_key, url.clone());
     Some(url)
 }
 
@@ -1006,9 +1174,28 @@ pub fn activate_window(hwnd_raw: i64, icon: Option<[i32; 4]>) -> Result<(), Stri
     Ok(())
 }
 
+/// Bring `hwnd` forward and make sure it really has the keyboard (2026-12-09: a restored app could come back on screen
+/// while another window kept focus, so the next keystroke went to the wrong place). Windows refuses
+/// SetForegroundWindow to a process that is not the foreground one, which a genie restore (focus after the animation,
+/// from a worker thread) often is not: then this thread borrows the foreground thread's input state for the call,
+/// and the Alt+Tab path is the last resort.
 pub fn focus(hwnd: HWND) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{BringWindowToTop, GetForegroundWindow};
     unsafe {
-        if !SetForegroundWindow(hwnd).as_bool() {
+        if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        let fg_thread = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let me = GetCurrentThreadId();
+        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let ok = SetForegroundWindow(hwnd).as_bool();
+        if attached {
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
+        if !ok || GetForegroundWindow() != hwnd {
             SwitchToThisWindow(hwnd, true);
         }
     }
@@ -1419,6 +1606,19 @@ fn shell_exec(verb: &str, target: &str, args: Option<&str>, show: SHOW_WINDOW_CM
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claude_windows_are_recognised() {
+        assert!(claude_window("claude.exe", "Claude"));
+        assert!(claude_window("vivaldi.exe", "Lucent fork - Claude - Vivaldi"));
+        assert!(claude_window("WindowsTerminal.exe", "✳ Keyboard tile fix"));
+        assert!(!claude_window("vivaldi.exe", "Inbox - Outlook"));
+        assert!(!claude_window("Weixin.exe", "Claude"));
+        assert_eq!(claude_session_of("claude.exe", "Claude"), Some(None));
+        assert_eq!(claude_session_of("claude.exe", "Lucent fork with widgets and design"), Some(Some("Lucent fork with widgets and design".into())));
+        assert_eq!(claude_session_of("vivaldi.exe", "Claude - Vivaldi"), Some(None));
+        assert_eq!(claude_session_of("Weixin.exe", "Claude"), None);
+    }
+
     use super::*;
 
     #[test]

@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::{accounts, ical_parser, prayer_times};
+use super::{accounts, google_calendar, ical_parser, prayer_times, stack};
 use crate::AppState;
 use crate::storage::secrets;
 use crate::storage::settings::Settings;
@@ -24,6 +24,7 @@ use crate::storage::settings::Settings;
 pub const PROVIDERS: &[&str] = &[
     "claude", "chatgpt", "gemini", "grok", "deepseek", "glm", "stripe", "polar", "dodo", "datafast", "gmail", "x",
     "youtube", "instagram", "tiktok", "github", "leetcode", "api_counter", "weather", "calendar", "prayer",
+    "todoist", "github_prs", "ntfy", "stack_feeds",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,7 +48,7 @@ enum Outcome {
     Data(Value),
 }
 
-type R<T> = Result<T, String>;
+pub(crate) type R<T> = Result<T, String>;
 
 static CACHE: Lazy<Mutex<HashMap<String, ProviderResult>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 pub(crate) static CLIENT: Lazy<Client> = Lazy::new(|| {
@@ -83,7 +84,7 @@ impl Ctx {
 // HTTP helpers
 // ---------------------------------------------------------------------------------------------
 
-async fn send_json(req: RequestBuilder) -> R<Value> {
+pub(crate) async fn send_json(req: RequestBuilder) -> R<Value> {
     let resp = req.send().await.map_err(|e| format!("network error: {e}"))?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| e.to_string())?;
@@ -138,19 +139,89 @@ fn epoch_to_iso(secs: f64) -> Option<String> {
 // AI usage
 // ---------------------------------------------------------------------------------------------
 
+/// Every limit the usage endpoint reports for this plan, session and weekly first: the per-model
+/// weekly limits (`seven_day_<model>`, e.g. Fable) are whatever the account has, so they are read
+/// from the response, not hard-coded. A limit that comes back null (a model turned off for the
+/// plan, like Opus) is not shown.
 fn parse_claude_usage(v: &Value) -> Value {
-    let mut tiers = Vec::new();
-    for (key, label) in [("five_hour", "Session"), ("seven_day", "Weekly"), ("seven_day_opus", "Opus")] {
-        if let Some(t) = v.get(key).filter(|t| !t.is_null()) {
-            let pct = t.get("utilization").and_then(num).unwrap_or(0.0);
-            let resets = t.get("resets_at").and_then(|r| r.as_str()).map(String::from);
-            let window = if key == "five_hour" { 5.0 * 3600.0 } else { 7.0 * 86400.0 };
-            tiers.push(tier(key, label, pct, resets, Some(window)));
-        } else if key == "seven_day_opus" {
-            tiers.push(tier(key, label, 0.0, None, Some(7.0 * 86400.0)));
+    // (rank, name, tier): the bar tile shows the first two rows, so the session comes first, then a
+    // model's own weekly limit (Fable: the one that runs out), then the overall weekly limit.
+    let mut rows: Vec<(u8, String, Value)> = v
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .filter(|(_, t)| t.get("utilization").and_then(num).is_some() && t.get("resets_at").is_some())
+                .map(|(key, t)| {
+                    let rank = match key.as_str() {
+                        "five_hour" => 0,
+                        FABLE_KEY => 1,
+                        "seven_day" => 2,
+                        k if k.starts_with("five_hour") => 3,
+                        _ => 4,
+                    };
+                    let pct = t.get("utilization").and_then(num).unwrap_or(0.0);
+                    let resets = t.get("resets_at").and_then(|r| r.as_str()).map(String::from);
+                    let window = if key.starts_with("five_hour") { 5.0 * 3600.0 } else { 7.0 * 86400.0 };
+                    (rank, key.clone(), tier(key, &claude_tier_label(key), pct, resets, Some(window)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Newer accounts list per-model limits in `limits` instead: { kind: "weekly_scoped",
+    // scope: { model: { display_name: "Fable", id } }, percent, percent_precise, resets_at }.
+    let has_weekly = rows.iter().any(|(_, k, _)| k == "seven_day");
+    for limit in v.get("limits").and_then(|l| l.as_array()).into_iter().flatten() {
+        let kind = limit.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+        let Some(pct) = scoped_percent(limit) else { continue };
+        let resets = limit.get("resets_at").and_then(|r| r.as_str()).map(String::from);
+        let window = if kind.starts_with("weekly") { Some(7.0 * 86400.0) } else { None };
+        let model = limit.pointer("/scope/model");
+        let name = model.and_then(|m| m.get("display_name")).and_then(|n| n.as_str());
+        match (kind, name) {
+            ("weekly_all", _) if !has_weekly => rows.push((2, "seven_day".into(), tier("seven_day", "Weekly", pct, resets, window))),
+            (_, Some(name)) => {
+                let id = model.and_then(|m| m.get("id")).and_then(|i| i.as_str()).unwrap_or(name).to_lowercase();
+                let key = format!("{kind}_{id}");
+                // A model the old top-level keys already reported is not listed twice.
+                if !rows.iter().any(|(_, _, t)| t["label"] == name) {
+                    rows.push((1, key.clone(), tier(&key, name, pct, resets, window)));
+                }
+            }
+            _ => {}
         }
     }
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let tiers: Vec<Value> = rows.into_iter().map(|(_, _, t)| t).collect();
     json!({ "provider": "Claude", "plan": Value::Null, "tiers": tiers })
+}
+
+/// A `limits` entry's percentage: `percent_precise` when it agrees with the rounded `percent` (so a
+/// 0-1 fraction is never read as a percentage), otherwise `percent`.
+fn scoped_percent(limit: &Value) -> Option<f64> {
+    let rounded = limit.get("percent").and_then(num);
+    let precise = limit.get("percent_precise").and_then(num);
+    match (precise, rounded) {
+        (Some(p), Some(r)) if (p - r).abs() <= 1.0 => Some(p),
+        (_, Some(r)) => Some(r),
+        (Some(p), None) => Some(p),
+        (None, None) => None,
+    }
+}
+
+/// The usage API's key for the Fable weekly limit (Claude Code labels it "Fable limit").
+const FABLE_KEY: &str = "seven_day_overage_included";
+
+/// "five_hour" → Session, "seven_day" → Weekly, FABLE_KEY → Fable, "seven_day_sonnet" → Sonnet.
+fn claude_tier_label(key: &str) -> String {
+    match key {
+        "five_hour" => "Session".into(),
+        "seven_day" => "Weekly".into(),
+        FABLE_KEY => "Fable".into(),
+        _ => {
+            let rest = key.trim_start_matches("seven_day_").trim_start_matches("five_hour_");
+            rest.split('_').filter(|w| !w.is_empty()).map(|w| w[..1].to_uppercase() + &w[1..]).collect::<Vec<_>>().join(" ")
+        }
+    }
 }
 
 async fn claude_oauth_usage(token: &str) -> R<Value> {
@@ -163,9 +234,89 @@ async fn claude_oauth_usage(token: &str) -> R<Value> {
     .await
 }
 
+/// Fields whose short string values name an entry (which model, which scope) rather than measure
+/// anything: the shape log shows these so a per-model row can be found. Every other value is hidden.
+const LABEL_FIELDS: [&str; 12] = ["display_name", "id", "key", "kind", "label", "model", "name", "scope", "tier", "title", "type", "window"];
+
+/// One value's shape: `num`/`str`/`bool`/`null`, an object's fields (recursing a few levels), or a
+/// list as `[count×shape-of-first-item]`. Label fields show their value as `field="value"`.
+fn value_shape(v: &Value, depth: usize) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(_) => "bool".into(),
+        Value::Number(_) => "num".into(),
+        Value::String(_) => "str".into(),
+        Value::Array(items) => match items.first() {
+            Some(first) if depth > 0 => format!("[{}×{}]", items.len(), value_shape(first, depth - 1)),
+            _ => format!("[{}]", items.len()),
+        },
+        Value::Object(o) if depth > 0 => {
+            let mut names: Vec<String> = o
+                .iter()
+                .map(|(k, x)| match x {
+                    Value::String(text) if LABEL_FIELDS.contains(&k.as_str()) && text.len() <= 40 => format!("{k}=\"{text}\""),
+                    Value::Object(_) | Value::Array(_) => format!("{k}:{}", value_shape(x, depth - 1)),
+                    // An empty field is worth telling apart from a filled one (a limit with no percent yet).
+                    Value::Null => format!("{k}=null"),
+                    _ => k.clone(),
+                })
+                .collect();
+            names.sort();
+            format!("{{{}}}", names.join(","))
+        }
+        Value::Object(_) => "{…}".into(),
+    }
+}
+
+/// The usage response's shape with no measured values: top-level keys, each marked `num` (a limit
+/// with a numeric utilization), `null`, or its value's shape (lists show every item's shape, so the
+/// per-model rows of `limits` can be told apart). Logged so a missing row can be diagnosed from
+/// `%APPDATA%\lucent\exit.log` without the response (or any token) leaving the machine.
+fn claude_usage_shape(v: &Value) -> String {
+    let Some(o) = v.as_object() else { return format!("not an object ({})", value_shape(v, 1)) };
+    let mut parts: Vec<String> = o
+        .iter()
+        .map(|(k, t)| {
+            let kind = if t.get("utilization").and_then(num).is_some() {
+                "num".to_string()
+            } else if let Value::Array(items) = t {
+                let each: Vec<String> = items.iter().take(12).map(|x| value_shape(x, 3)).collect();
+                format!("[{}]", each.join(";"))
+            } else {
+                value_shape(t, 3)
+            };
+            format!("{k}={kind}")
+        })
+        .collect();
+    parts.sort();
+    parts.join(" ")
+}
+
+static CLAUDE_SHAPE: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+/// Parse, logging the response's shape whenever it differs from the last one seen.
+fn claude_usage(v: &Value) -> Value {
+    let shape = claude_usage_shape(v);
+    let mut last = CLAUDE_SHAPE.lock();
+    if *last != shape {
+        #[cfg(windows)]
+        crate::win32::exit_log(&format!("claude usage shape: {shape}"));
+        *last = shape;
+    }
+    drop(last);
+    let parsed = parse_claude_usage(v);
+    // Each limit's percent over time, for the usage popup's ranges (1 hour .. 1 month).
+    for tier in parsed["tiers"].as_array().into_iter().flatten() {
+        if let (Some(key), Some(pct)) = (tier["key"].as_str(), tier["percent"].as_f64()) {
+            crate::history::record(&format!("usage.claude.{key}"), pct);
+        }
+    }
+    parsed
+}
+
 async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {
     if let Some(token) = ctx.secret("claude_oauth_token") {
-        return Ok(Outcome::Data(parse_claude_usage(&claude_oauth_usage(&token).await?)));
+        return Ok(Outcome::Data(claude_usage(&claude_oauth_usage(&token).await?)));
     }
     if ctx.settings.providers.use_local_cli_credentials {
         // Claude Code's own sign-in (~/.claude/.credentials.json), refreshed when expired.
@@ -178,7 +329,7 @@ async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {
                 }
                 other => other?,
             };
-            return Ok(Outcome::Data(parse_claude_usage(&usage)));
+            return Ok(Outcome::Data(claude_usage(&usage)));
         }
     }
     let Some(session) = ctx.secret("claude_session_key") else {
@@ -203,7 +354,7 @@ async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {
         CLIENT.get(format!("https://claude.ai/api/organizations/{org}/usage")).header("Cookie", &cookie),
     )
     .await?;
-    Ok(Outcome::Data(parse_claude_usage(&usage)))
+    Ok(Outcome::Data(claude_usage(&usage)))
 }
 
 async fn fetch_chatgpt(ctx: &Ctx) -> R<Outcome> {
@@ -941,15 +1092,109 @@ async fn fetch_api_counter(ctx: &Ctx) -> R<Outcome> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// My stack: Todoist, GitHub pull requests, ntfy alerts, Stack feeds (parsers in `stack.rs`)
+// ---------------------------------------------------------------------------------------------
+
+async fn fetch_todoist(ctx: &Ctx) -> R<Outcome> {
+    let Some(token) = ctx.secret("todoist_token") else {
+        return Ok(Outcome::Unconfigured("Add a Todoist API token (Todoist › Settings › Integrations › Developer)".into()));
+    };
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    Ok(Outcome::Data(stack::fetch_todoist(&token, &ctx.settings.providers.todoist_filter, &today).await?))
+}
+
+async fn fetch_github_prs(ctx: &Ctx) -> R<Outcome> {
+    let Some(token) = ctx.secret("github_token") else {
+        return Ok(Outcome::Unconfigured("Add a GitHub token (repo scope for private repositories)".into()));
+    };
+    Ok(Outcome::Data(stack::fetch_github_prs(&token).await?))
+}
+
+async fn fetch_ntfy(ctx: &Ctx) -> R<Outcome> {
+    let Some(topics) = ctx.secret("ntfy_topic") else {
+        return Ok(Outcome::Unconfigured("Add one or more ntfy topics".into()));
+    };
+    let token = ctx.secret("ntfy_token");
+    Ok(Outcome::Data(stack::fetch_ntfy(&ctx.settings.providers.ntfy_server, &topics, token.as_deref(), "24h").await?))
+}
+
+async fn fetch_stack_feeds(ctx: &Ctx) -> R<Outcome> {
+    let feeds = &ctx.settings.providers.stack_feeds;
+    if feeds.iter().all(|f| f.url.trim().is_empty()) {
+        return Ok(Outcome::Unconfigured("Add a Stack feed URL".into()));
+    }
+    let headers = ctx.secret("stack_feed_headers");
+    Ok(Outcome::Data(stack::fetch_feeds(feeds, headers.as_deref()).await))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Weather (Open-Meteo, no key) & calendar
 // ---------------------------------------------------------------------------------------------
 
+/// Where the weather is for: the approximate place of this PC's internet connection when « Use my approximate location »
+/// is on, else the city chosen in Settings. Only the weather asks for it; no Windows location permission is involved
+/// (Richard, 2026-12-09: location stays limited to this widget).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeatherPlace {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub city: String,
+    /// True when the place came from the connection's location.
+    pub located: bool,
+    /// Why it did not (the lookup failed): shown under the city.
+    pub note: Option<String>,
+}
+
+/// The last located place: when it was read, the position and its name.
+static LOCATED: Lazy<Mutex<Option<(std::time::Instant, f64, f64, String)>>> = Lazy::new(|| Mutex::new(None));
+/// A lookup this recent is reused: the weather refreshes every 30 min, so does the place.
+const LOCATE_EVERY: Duration = Duration::from_secs(30 * 60);
+
+/// The place in a BigDataCloud answer: position, then the city, else the locality.
+pub fn located_place(v: &Value) -> Option<(f64, f64, String)> {
+    let lat = v["latitude"].as_f64()?;
+    let lon = v["longitude"].as_f64()?;
+    let name = ["city", "locality"].iter().filter_map(|k| v[*k].as_str()).map(str::trim).find(|s| !s.is_empty())?;
+    Some((lat, lon, name.to_string()))
+}
+
+/// BigDataCloud's client endpoint, asked without coordinates, places the caller by its IP address (city level, no
+/// key). It sees the same address the forecast request already shows Open-Meteo, and nothing else.
+async fn locate_by_ip() -> R<(f64, f64, String)> {
+    let v = send_json(CLIENT.get("https://api.bigdatacloud.net/data/reverse-geocode-client").query(&[("localityLanguage", "en")])).await?;
+    located_place(&v).ok_or_else(|| "no place in the answer".to_string())
+}
+
+pub async fn weather_place(p: &crate::storage::settings::ProviderConfig) -> WeatherPlace {
+    let chosen = |note: Option<String>| WeatherPlace { latitude: p.weather_latitude, longitude: p.weather_longitude, city: p.weather_city.clone(), located: false, note };
+    if !p.weather_auto_location {
+        return chosen(None);
+    }
+    if let Some((at, lat, lon, city)) = LOCATED.lock().clone() {
+        if at.elapsed() < LOCATE_EVERY {
+            return WeatherPlace { latitude: lat, longitude: lon, city, located: true, note: None };
+        }
+    }
+    match locate_by_ip().await {
+        Ok((lat, lon, city)) => {
+            *LOCATED.lock() = Some((std::time::Instant::now(), lat, lon, city.clone()));
+            WeatherPlace { latitude: lat, longitude: lon, city, located: true, note: None }
+        }
+        // The last good place beats the Settings city while a lookup fails (offline, a blocked request).
+        Err(e) => match LOCATED.lock().clone() {
+            Some((_, lat, lon, city)) => WeatherPlace { latitude: lat, longitude: lon, city, located: true, note: None },
+            None => chosen(Some(e)),
+        },
+    }
+}
+
 async fn fetch_weather(ctx: &Ctx) -> R<Outcome> {
     let p = &ctx.settings.providers;
+    let place = weather_place(p).await;
     let unit = if p.weather_fahrenheit { "fahrenheit" } else { "celsius" };
     let v = send_json(CLIENT.get("https://api.open-meteo.com/v1/forecast").query(&[
-        ("latitude", p.weather_latitude.to_string()),
-        ("longitude", p.weather_longitude.to_string()),
+        ("latitude", place.latitude.to_string()),
+        ("longitude", place.longitude.to_string()),
         ("hourly", "temperature_2m,weather_code,precipitation_probability".to_string()),
         ("current", "temperature_2m,weather_code,is_day".to_string()),
         ("daily", "weather_code,temperature_2m_max,temperature_2m_min".to_string()),
@@ -989,7 +1234,9 @@ async fn fetch_weather(ctx: &Ctx) -> R<Outcome> {
         })
         .collect();
     Ok(Outcome::Data(json!({
-        "city": p.weather_city,
+        "city": place.city,
+        "located": place.located,
+        "locationNote": place.note,
         "unit": if p.weather_fahrenheit { "F" } else { "C" },
         "current": path(&v, "current.temperature_2m").and_then(num),
         "code": path(&v, "current.weather_code").and_then(num),
@@ -1044,19 +1291,34 @@ pub fn save_local_events(db: &crate::storage::db::Db, events: &[Value]) -> R<()>
 }
 
 async fn fetch_calendar(ctx: &Ctx) -> R<Outcome> {
-    let local = local_events(&ctx.app.state::<AppState>().db);
-    let Some(urls) = ctx.secret("ics_urls") else {
+    let db = &ctx.app.state::<AppState>().db;
+    let local = local_events(db);
+    let urls = ctx.secret("ics_urls");
+    // Google (signed in) and ICS feeds merge; a Google failure alone keeps the other sources and says why.
+    let google = google_calendar::events(db).await;
+    if urls.is_none() && matches!(google, Ok(None)) {
         if !local.is_empty() {
             return Ok(Outcome::Data(json!({ "events": local })));
         }
-        return Ok(Outcome::Unconfigured("Add a private ICS / iCal feed URL in Settings › Calendar".into()));
-    };
-    let events = ical_parser::fetch_all(&CLIENT, &urls).await?;
-    let mut events = serde_json::to_value(events).map_err(|e| e.to_string())?;
-    if let Some(list) = events.as_array_mut() {
-        list.extend(local);
+        return Ok(Outcome::Unconfigured("Sign in to Google or add an ICS / iCal feed URL in Settings › Calendar".into()));
     }
-    Ok(Outcome::Data(json!({ "events": events })))
+    let mut events: Vec<Value> = match &urls {
+        Some(urls) => match serde_json::to_value(ical_parser::fetch_all(&CLIENT, urls).await?).map_err(|e| e.to_string())? {
+            Value::Array(list) => list,
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    let google_error = match google {
+        Ok(list) => {
+            events.extend(list.unwrap_or_default());
+            None
+        }
+        Err(e) if urls.is_none() && local.is_empty() => return Err(e),
+        Err(e) => Some(e),
+    };
+    events.extend(local);
+    Ok(Outcome::Data(json!({ "events": events, "googleError": google_error })))
 }
 
 async fn fetch_prayer(ctx: &Ctx) -> R<Outcome> {
@@ -1105,8 +1367,8 @@ fn simulate(id: &str, settings: &Settings) -> Option<Value> {
     Some(match id {
         "claude" => json!({ "provider": "Claude", "plan": "Max", "tiers": [
             tier("five_hour", "Session", 46.0 + 20.0 * wave(3600.0, 0.3), sim_reset(2), Some(18000.0)),
+            tier(FABLE_KEY, "Fable", 31.0 + 6.0 * wave(5400.0, 2.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
             tier("seven_day", "Weekly", 86.0 + 3.0 * wave(7200.0, 1.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
-            tier("seven_day_opus", "Opus", 31.0 + 6.0 * wave(5400.0, 2.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
         ]}),
         "chatgpt" => json!({ "provider": "ChatGPT", "plan": "plus", "tiers": [
             tier("primary_window", "5h", 38.0 + 15.0 * wave(2400.0, 0.0), sim_reset(3), Some(18000.0)),
@@ -1172,7 +1434,7 @@ fn simulate(id: &str, settings: &Settings) -> Option<Value> {
             ]})
         }
         "prayer" => prayer_times::simulate(&settings.prayer),
-        _ => return None,
+        other => return stack::simulate(other),
     })
 }
 
@@ -1203,6 +1465,10 @@ async fn fetch_one(ctx: &Ctx, id: &str) -> R<Outcome> {
         "weather" => fetch_weather(ctx).await,
         "calendar" => fetch_calendar(ctx).await,
         "prayer" => fetch_prayer(ctx).await,
+        "todoist" => fetch_todoist(ctx).await,
+        "github_prs" => fetch_github_prs(ctx).await,
+        "ntfy" => fetch_ntfy(ctx).await,
+        "stack_feeds" => fetch_stack_feeds(ctx).await,
         other => Err(format!("unknown provider '{other}'")),
     }
 }
@@ -1269,8 +1535,18 @@ pub fn start(app: AppHandle) {
             // Simulation refreshes every minute so drifting values exercise the automations.
             if simulation || minute % poll == 0 {
                 refresh_all(&app).await;
-            } else if minute % 30 == 0 {
-                refresh(&app, "weather").await;
+            } else {
+                if minute % 30 == 0 {
+                    refresh(&app, "weather").await;
+                }
+                // A signed-in Google calendar stays within 5 minutes of changes (the clock flyout also refreshes on open).
+                if minute % 5 == 0 && secrets::get(&app.state::<AppState>().db, google_calendar::REFRESH_TOKEN).is_some() {
+                    refresh(&app, "calendar").await;
+                }
+                // Alerts should not wait for the slow roster: ntfy is one cheap request a minute.
+                if secrets::get(&app.state::<AppState>().db, "ntfy_topic").is_some() {
+                    refresh(&app, "ntfy").await;
+                }
             }
         }
     });
@@ -1307,5 +1583,93 @@ mod gemini_tests {
         assert_eq!(gemini_error(raw), GEMINI_NO_PROJECT);
         assert!(gemini_error("HTTP 401: x".into()).contains("Sign in"));
         assert_eq!(gemini_error("network error: x".into()), "network error: x");
+    }
+}
+
+#[cfg(test)]
+mod claude_usage_tests {
+    use super::*;
+
+    /// The Fable weekly limit arrives as `seven_day_overage_included`: Claude Code 2.1.322 labels that
+    /// key "Fable limit" (its A_e table: five_hour 5-hour, seven_day weekly, seven_day_opus Opus,
+    /// seven_day_sonnet Sonnet, seven_day_overage_included Fable). There is no `seven_day_fable` key.
+    /// The bar tile shows two rows, so Fable ranks right after the session.
+    #[test]
+    fn claude_usage_shows_the_fable_limit_second() {
+        let v = json!({
+            "five_hour": { "utilization": 12.0, "resets_at": "2026-12-08T15:00:00Z" },
+            "seven_day": { "utilization": 40.0, "resets_at": "2026-12-12T00:00:00Z" },
+            "seven_day_opus": null,
+            "seven_day_sonnet": { "utilization": 3.0, "resets_at": "2026-12-12T00:00:00Z" },
+            "seven_day_overage_included": { "utilization": 55.5, "resets_at": "2026-12-12T00:00:00Z" },
+            "extra_usage": { "is_enabled": false, "utilization": null },
+        });
+        let out = parse_claude_usage(&v);
+        let tiers = out["tiers"].as_array().unwrap();
+        let labels: Vec<&str> = tiers.iter().map(|t| t["label"].as_str().unwrap()).collect();
+        assert_eq!(labels, ["Session", "Fable", "Weekly", "Sonnet"]);
+        assert_eq!(tiers[1]["key"], "seven_day_overage_included");
+        assert_eq!(tiers[1]["percent"], 55.5);
+    }
+
+    /// Shape logged from Richard's account by 2.1.5-5 (2026-12-08): the top-level per-model keys are
+    /// all null, five_hour is null, and the Fable weekly limit is a `limits` entry of kind
+    /// "weekly_scoped" whose scope names the model. Values below are made up; the field names are real.
+    #[test]
+    fn claude_usage_reads_model_scoped_limits() {
+        let v = json!({
+            "five_hour": null,
+            "seven_day": { "utilization": 61.0, "resets_at": "2026-12-12T00:00:00Z" },
+            "seven_day_opus": null,
+            "limits": [
+                { "group": "weekly", "is_active": true, "kind": "weekly_all", "percent": 61, "percent_precise": 61.2,
+                  "resets_at": "2026-12-12T00:00:00Z", "scope": null, "severity": "normal" },
+                { "group": "weekly", "is_active": true, "kind": "weekly_scoped", "percent": 47, "percent_precise": 46.8,
+                  "resets_at": "2026-12-12T00:00:00Z", "scope": { "model": { "display_name": "Fable", "id": "fable" }, "surface": null },
+                  "severity": "normal" },
+            ],
+        });
+        let out = parse_claude_usage(&v);
+        let tiers = out["tiers"].as_array().unwrap();
+        let labels: Vec<&str> = tiers.iter().map(|t| t["label"].as_str().unwrap()).collect();
+        // The overall weekly limit is not listed twice (weekly_all repeats seven_day).
+        assert_eq!(labels, ["Fable", "Weekly"]);
+        assert_eq!(tiers[0]["percent"], 46.8);
+        assert_eq!(tiers[0]["resetsAt"], "2026-12-12T00:00:00Z");
+        assert_eq!(tiers[0]["windowSeconds"], 604800.0);
+    }
+
+    #[test]
+    fn a_located_place_is_named_by_city_then_locality() {
+        let place = located_place(&json!({"latitude": 39.95, "longitude": -75.16, "city": "Philadelphia", "locality": "Center City"}));
+        assert_eq!(place, Some((39.95, -75.16, "Philadelphia".to_string())));
+        let town = located_place(&json!({"latitude": 40.0, "longitude": -75.3, "city": "", "locality": "Haverford"}));
+        assert_eq!(town.map(|p| p.2).as_deref(), Some("Haverford"));
+        assert_eq!(located_place(&json!({"latitude": 40.0, "longitude": -75.3, "city": " ", "locality": ""})), None);
+        assert_eq!(located_place(&json!({"city": "Philadelphia"})), None, "no position, no place");
+    }
+
+    #[test]
+    fn usage_shape_names_keys_never_values() {
+        let v = json!({
+            "five_hour": { "utilization": 12.0, "resets_at": "2026-12-08T15:00:00Z" },
+            "seven_day_opus": null,
+            "extra_usage": { "is_enabled": false, "utilization": null, "monthly_limit": 5000 },
+        });
+        assert_eq!(claude_usage_shape(&v), "extra_usage={is_enabled,monthly_limit,utilization=null} five_hour=num seven_day_opus=null");
+        // Lists show each item; label fields show their text, measured values never do.
+        let v = json!({
+            "limits": [
+                { "model": "fable", "utilization": 55.5, "resets_at": "2026-12-12T00:00:00Z", "window": { "kind": "seven_day", "seconds": 604800 } },
+                { "scope": "all", "percent": 40 },
+            ],
+            "seven_day_breakdown": { "as_of": "2026-12-08T00:00:00Z", "rows": [{ "name": "Fable", "share": 0.7 }] },
+            "token_hint": "sk-ant-secret-looking-value",
+        });
+        assert_eq!(
+            claude_usage_shape(&v),
+            "limits=[{model=\"fable\",resets_at,utilization,window:{kind=\"seven_day\",seconds}};{percent,scope=\"all\"}] \
+             seven_day_breakdown={as_of,rows:[1×{name=\"Fable\",share}]} token_hint=str"
+        );
     }
 }

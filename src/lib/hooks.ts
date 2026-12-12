@@ -46,11 +46,17 @@ export function usePolled<T>(load: () => Promise<T>, everyMs: number, enabled: b
   useEffect(() => {
     if (!enabled || hidden) return;
     let alive = true;
+    let inFlight = false;
     // An unchanged answer keeps the current value: no re-render of the widget (and its flyout) every tick.
-    const run = () =>
+    // One request at a time: a slow answer is not stacked under the next tick's.
+    const run = () => {
+      if (inFlight) return;
+      inFlight = true;
       void load()
         .then((v) => alive && setValue((prev) => (prev !== null && JSON.stringify(prev) === JSON.stringify(v) ? prev : v)))
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => (inFlight = false));
+    };
     run();
     const timer = window.setInterval(run, everyMs);
     return () => {
@@ -99,6 +105,19 @@ const SAMPLE_TELEMETRY = sampleTelemetry();
 
 /** Mounted live telemetry readers in this window; the backend samples only while some window has one. */
 let telemetryReaders = 0;
+let gpuReaders = 0;
+
+/** While `shown`, this window displays a GPU reading: the backend collects its (costly) counters every sample. */
+export function useGpuDemand(shown: boolean): void {
+  const preview = usePreview();
+  useEffect(() => {
+    if (preview || !shown) return;
+    if (gpuReaders++ === 0) void ipc.setGpuDemand(true).catch(() => undefined);
+    return () => {
+      if (--gpuReaders === 0) void ipc.setGpuDemand(false).catch(() => undefined);
+    };
+  }, [preview, shown]);
+}
 
 export function useTelemetry(): TelemetrySample[] {
   const preview = usePreview();
@@ -142,4 +161,79 @@ export function useLocalState<T>(key: string, initial: T): [T, (v: T | ((p: T) =
     });
   };
   return [value, set];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Graph ranges (iStat Menus style): every curve can show the last minute, hour, day, week or month.
+// ---------------------------------------------------------------------------------------------
+
+export type GraphRange = "minute" | "hour" | "day" | "week" | "month";
+export const GRAPH_RANGES: { value: GraphRange; label: string; caption: string }[] = [
+  { value: "minute", label: "1m", caption: "last minute" },
+  { value: "hour", label: "1h", caption: "last hour" },
+  { value: "day", label: "1d", caption: "last 24 hours" },
+  { value: "week", label: "1w", caption: "last 7 days" },
+  { value: "month", label: "1mo", caption: "last 30 days" },
+];
+const RANGE_EVENT = "lucent:graph-range";
+
+function readRange(key: string): GraphRange {
+  try {
+    const v = window.localStorage.getItem(`lucent.range.${key}`);
+    return GRAPH_RANGES.some((r) => r.value === v) ? (v as GraphRange) : "minute";
+  } catch {
+    return "minute";
+  }
+}
+
+/** The range chosen for one popup's graphs (`key`), shared with the bar curve that popup belongs to and with the
+ *  other monitors' bars. */
+export function useGraphRange(key: string): [GraphRange, (r: GraphRange) => void] {
+  const [range, setRange] = useState<GraphRange>(() => readRange(key));
+  useEffect(() => {
+    const sync = () => setRange(readRange(key));
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === `lucent.range.${key}`) sync();
+    };
+    window.addEventListener(RANGE_EVENT, sync);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(RANGE_EVENT, sync);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [key]);
+  const set = (r: GraphRange) => {
+    try {
+      window.localStorage.setItem(`lucent.range.${key}`, r);
+    } catch {
+      /* the choice then lasts this session */
+    }
+    setRange(r);
+    window.dispatchEvent(new Event(RANGE_EVENT));
+  };
+  return [range, set];
+}
+
+/** `metric` over `range`: the live samples for the last minute, the saved history (history.rs) for longer ranges. */
+export function useMetricSeries(metric: string, range: GraphRange, live: number[]): number[] {
+  const preview = usePreview();
+  const [stored, setStored] = useState<{ key: string; values: number[] } | null>(null);
+  const key = `${metric}:${range}`;
+  useEffect(() => {
+    if (range === "minute" || preview) return;
+    let alive = true;
+    const load = () =>
+      ipc
+        .metricHistory(metric, range)
+        .then((rows) => alive && setStored({ key, values: rows.map((r) => r[1]) }))
+        .catch(() => undefined);
+    void load();
+    const id = window.setInterval(load, range === "hour" ? 30_000 : 300_000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [metric, range, preview, key]);
+  if (range === "minute") return live;
+  return stored?.key === key ? stored.values : [];
 }

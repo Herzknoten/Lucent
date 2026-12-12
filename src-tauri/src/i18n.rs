@@ -205,8 +205,42 @@ pub fn tr(lang: Lang, text: Text) -> &'static str {
     TABLE[lang as usize][text as usize]
 }
 
+/// The UI language for a Windows LANGID (`GetUserDefaultUILanguage`): its primary language when Lucent
+/// has a dictionary for it, English otherwise.
+pub fn code_for_langid(langid: u16) -> &'static str {
+    match langid & 0x3ff {
+        0x01 => "ar",
+        0x04 => "zh",
+        0x07 => "de",
+        0x0a => "es",
+        0x0c => "fr",
+        0x10 => "it",
+        0x11 => "ja",
+        0x12 => "ko",
+        0x13 => "nl",
+        0x16 => "pt",
+        0x19 => "ru",
+        0x1f => "tr",
+        0x29 => "fa",
+        _ => "en",
+    }
+}
+
+pub fn windows_ui_language() -> &'static str {
+    code_for_langid(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_run_language_follows_windows() {
+        assert_eq!(code_for_langid(0x0409), "en"); // en-US
+        assert_eq!(code_for_langid(0x0809), "en"); // en-GB
+        assert_eq!(code_for_langid(0x040c), "fr");
+        assert_eq!(code_for_langid(0x0804), "zh");
+        assert_eq!(code_for_langid(0x0415), "en"); // Polish: no dictionary
+    }
+
     use super::*;
 
     const TEXTS: [Text; 8] = [

@@ -828,6 +828,8 @@ export function LiquidGlassCanvas(props: {
     };
     redraw.current = scheduleDraw;
 
+    let failures = 0;
+    let retryTimer = 0;
     const pull = async () => {
       if (inflight || disposed || wanted === fetched) return;
       inflight = true;
@@ -844,8 +846,21 @@ export function LiquidGlassCanvas(props: {
           }
         }
         fetched = seq;
+        failures = 0;
       } catch (err) {
-        console.warn("[lucent] glass frame fetch failed", err);
+        // A failed frame counts as handled: retrying it at once spun a fetch loop (and a warning per turn) for as
+        // long as the capture endpoint kept failing. The next capture event asks again; one delayed retry covers
+        // a transient error, backing off up to 5 s.
+        fetched = seq;
+        failures += 1;
+        if (failures <= 3 || failures % 20 === 0) console.warn("[lucent] glass frame fetch failed", err);
+        window.clearTimeout(retryTimer);
+        retryTimer = window.setTimeout(() => {
+          if (!disposed && fetched === seq && wanted === seq) {
+            fetched = -1;
+            void pull();
+          }
+        }, Math.min(5000, 250 * 2 ** Math.min(failures, 5)));
       } finally {
         inflight = false;
         if (wanted !== fetched) void pull();
@@ -906,6 +921,7 @@ export function LiquidGlassCanvas(props: {
 
     return () => {
       disposed = true;
+      window.clearTimeout(retryTimer);
       redraw.current = null;
       rendererRef.current = null;
       off();

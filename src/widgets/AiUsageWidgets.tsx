@@ -5,11 +5,11 @@
 
 import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { BrandGlyph, Popover, ProgressBar, ProviderState, WidgetCard, usageColor } from "../components/ui";
+import { BrandGlyph, PanelGraph, Popover, ProgressBar, ProviderState, RangePicker, WidgetCard, usageColor, useBarZone } from "../components/ui";
 import { useI18n, type I18n } from "../i18n";
 import { formatMoney, formatPercent, formatResetIn, formatTime, formatWeekdayShort } from "../lib/format";
 import { ipc } from "../lib/ipc";
-import { useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
+import { GRAPH_RANGES, useGraphRange, useMetricSeries, useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
 import { aiAlertLevel } from "../engine/AutomationEngine";
 import type { AiUsageData, ProviderId, UsageTier, WidgetProps } from "../types/lucent";
 
@@ -161,6 +161,8 @@ function UsageDetail({ id, name, data, now, onClose }: { id: ProviderId; name: s
   const { t, td } = i18n;
   const [busy, setBusy] = useState(false);
   const chart = chartTier(data.tiers);
+  const [range, setRange] = useGraphRange(`usage.${id}`);
+  const usageSeries = useMetricSeries(`usage.${id}.${chart?.key ?? ""}`, range === "minute" ? "minute" : range, []);
   const refresh = () => {
     setBusy(true);
     void ipc.refreshProvider(id).catch(() => undefined).finally(() => setBusy(false));
@@ -204,17 +206,32 @@ function UsageDetail({ id, name, data, now, onClose }: { id: ProviderId; name: s
 
       {chart && (
         <section className="flex flex-col gap-2 rounded-lg p-2.5" style={{ background: "var(--lb-card)" }}>
-          <h4 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-faint">
-            {chart.windowSeconds && chart.windowSeconds >= 6 * 86_400 ? t("ai.section.week") : t("ai.section.window")}
-          </h4>
-          <BurnChart id={id} tier={chart} now={now} />
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-faint">
+              {range === "minute" ? (chart.windowSeconds && chart.windowSeconds >= 6 * 86_400 ? t("ai.section.week") : t("ai.section.window")) : `${chart.label}, ${GRAPH_RANGES.find((r) => r.value === range)?.caption ?? ""}`}
+            </h4>
+            {/* « Now »: this limit's window and where it is heading; 1d / 1w / 1mo: its percent over that time (history.rs). */}
+            <RangePicker value={range} onChange={setRange} ranges={["minute", "day", "week", "month"]} labels={{ minute: "Now" }} testId="usage-range" />
+          </div>
+          {range === "minute" ? (
+            <BurnChart id={id} tier={chart} now={now} />
+          ) : usageSeries.length > 1 ? (
+            <PanelGraph values={usageSeries} max={100} color={usageColor(chart.percent, GREEN)} caption={`${chart.label} usage, ${GRAPH_RANGES.find((r) => r.value === range)?.caption ?? ""}`} />
+          ) : (
+            <div className="py-3 text-center text-[11.5px] lb-muted">Collecting: this fills in as Lucent records usage.</div>
+          )}
         </section>
       )}
 
       <section className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
-          <h4 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-faint">{t("ai.section.subscription")}</h4>
-          <div className="truncate text-[12.5px] font-semibold capitalize">{data.plan ?? t("ai.planUnknown")}</div>
+          {/* Claude's usage endpoint does not name the plan: no « Plan not reported » line, just the source and Refresh. */}
+          {data.plan && (
+            <>
+              <h4 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-faint">{t("ai.section.subscription")}</h4>
+              <div className="truncate text-[12.5px] font-semibold capitalize">{data.plan}</div>
+            </>
+          )}
           <div className="text-[11px] lb-faint">{t("ai.sourceCaption", { name })}</div>
         </div>
         <button
@@ -240,7 +257,9 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   const now = useNow(60_000); // minute-level reset countdowns; aligned ticks
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
-  const glyph = <BrandGlyph id={providerId} size={span === "1x1" ? 26 : 24} />;
+  const zone = useBarZone();
+  // Full-bar middle zone: an 18 px mark, the size of every middle glyph (CPU, weather, music).
+  const glyph = <BrandGlyph id={providerId} size={zone === 2 ? 18 : span === "1x1" ? 26 : 24} />;
   const data = view.data;
 
   useEffect(() => {

@@ -18,8 +18,10 @@ use windows::core::w;
 
 /// Housekeeping ticks (500 ms) after a new compositor shows up at which the transparency is re-applied.
 /// Right after the restart DWM can still answer DWM_E_COMPOSITIONDISABLED (seen live: +0 s failed,
-/// +0.5 s worked); the late ones cover a slow restart after a freeze.
-const REAPPLY_AT: [u8; 7] = [0, 1, 2, 3, 6, 12, 20];
+/// +0.5 s worked). Was 7 calls in 10 s; since 2026-12-10 (dwm.exe crashing in udwm.dll on Richard's laptop,
+/// bursts of 7 « re-applied » lines in exit.log) it waits for the new dwm.exe to settle: once at +2 s, and once
+/// more at +6 s for a slow restart after a freeze.
+const REAPPLY_AT: [u8; 2] = [4, 12];
 
 /// dwm.exe's own window, `None` while no compositor runs.
 pub fn compositor_window() -> Option<isize> {

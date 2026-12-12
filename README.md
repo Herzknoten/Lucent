@@ -1,5 +1,21 @@
 # Lucent
 
+> **This fork (Herzknoten/Lucent)** adds a "Stack" widget category and a Windows-style bar layout on top of upstream Lucent:
+>
+> - **Tasks** (Todoist, today + overdue, tick tasks off from the flyout), **Pull Requests** (your open PRs with CI and review state), **Alerts** (ntfy topics, polled every minute), **Stack Feed** (any JSON endpoint, see below) and **Web Panel** (one of your web apps in a pop-out window above the tile; sign-ins persist).
+> - **Full-width bar zones**: with Settings › Dock › full width on, apps and search sit on the left, widgets in the middle, and the tray side (status, toggles, alerts, clock) on the right.
+> - **Win+1 … Win+9, Win+0** open or focus the Nth app on the bar, like the Windows taskbar (active whenever Lucent handles the Windows key).
+> - Performance: languages other than English/French load on demand (main bundle 1.03 MB → 0.41 MB), and a failing glass capture no longer retries in a tight loop.
+>
+> Configure everything under Settings › Integrations. Stack feed format (every field optional):
+>
+> ```json
+> { "title": "Backlog", "value": 12, "unit": "open", "status": "ok|warn|alert|idle", "detail": "3 due today",
+>   "url": "https://…", "items": [{ "title": "…", "detail": "…", "status": "warn", "url": "https://…" }] }
+> ```
+>
+> Per-feed request headers (e.g. Cloudflare Access service tokens) go in the encrypted "Request headers" secret as `{"<feed id>": {"Header": "value"}}`.
+
 Floating widget dock that replaces the Windows 10/11 taskbar (x64).
 
 ### [Download the latest Lucent for Windows](https://github.com/Ayoub-Yone/Lucent/releases/latest)

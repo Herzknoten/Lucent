@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  GoogleCalendarInfo,
   UsbDrive,
   AccountStatus,
   AppEntry,
@@ -12,6 +13,12 @@ import type {
   ClipItem,
   KeyboardLayoutEntry,
   MicState,
+  CallState,
+  SyncfitSend,
+  TodoistData,
+  SyncfitStatus,
+  SyncthingOverview,
+  SyncthingEdit,
   RecentItem,
   BrowserProfile,
   SunTimes,
@@ -19,6 +26,7 @@ import type {
   TopProcesses,
   PathHit,
   TrayAction,
+  BatteryDetails, KeepAwakeState, PowerModeName, PowerModeState, NetworkDetails,
   TrayIcon,
   TrayOutcome,
   AudioState,
@@ -28,6 +36,7 @@ import type {
   MediaState,
   ProviderId,
   ProviderResult,
+  ClaudeSessionsData,
   GeoPlace,
   Mosque,
   ScreenTimeDay,
@@ -61,6 +70,8 @@ export const ipc = {
   /** `rects` in CSS px; `cssWidth` = window.innerWidth (the backend derives the real scale from it). */
   setHitRegions: (rects: HitRect[], captureAll: boolean, hold: boolean, cssWidth: number) =>
     invoke<void>("set_hit_regions", { rects, captureAll, hold, cssWidth }),
+  /** « Windows 11 dark »: the taskbar's acrylic under the bar (`rect` CSS px, `cssWidth` = window.innerWidth), or none. */
+  setBarBackdrop: (rect: HitRect | null, cssWidth: number, radius: number) => invoke<void>("set_bar_backdrop", { rect, cssWidth, radius }),
   snapDockToCursor: () => invoke<DockPosition>("snap_dock_to_cursor"),
   setDockPosition: (position: DockPosition) => invoke<void>("set_dock_position", { position }),
   setTaskbarMode: (mode: TaskbarMode) => invoke<void>("set_taskbar_mode", { mode }),
@@ -85,6 +96,7 @@ export const ipc = {
   toastIdle: () => invoke<void>("toast_idle"),
   /** This window shows live telemetry (a hardware tile, Quick Toggles, the Windows menu) or no longer does. */
   setTelemetryDemand: (wanted: boolean) => invoke<void>("set_telemetry_demand", { wanted }),
+  setGpuDemand: (wanted: boolean) => invoke<void>("set_gpu_demand", { wanted }),
   getGlassStatus: () => invoke<string>("get_glass_status"),
   /** The signed-in user's display name, as the Windows Start menu shows it. */
   userDisplayName: () => invoke<string>("user_display_name"),
@@ -92,7 +104,8 @@ export const ipc = {
   setMenuBackdrop: (rect: [number, number, number, number] | null) => invoke<void>("set_menu_backdrop", { rect, cssWidth: window.innerWidth }),
 
   listApps: () => invoke<AppEntry[]>("list_apps"),
-  getAppIcon: (key: string) => invoke<string | null>("get_app_icon", { key }),
+  /** `px`: device pixels to render at (default 64). */
+  getAppIcon: (key: string, px?: number) => invoke<string | null>("get_app_icon", { key, px }),
   /** `icon`: the dock icon's screen rect [l, t, r, b] in physical px, for the genie minimize / restore. */
   activateWindow: (hwnd: number, icon?: [number, number, number, number]) => invoke<void>("activate_window", { hwnd, icon: icon ?? null }),
   /** Pointer down on a dock icon: the genie snapshot starts before the click lands. */
@@ -142,6 +155,23 @@ export const ipc = {
 
   getTrayIcons: () => invoke<TrayIcon[]>("get_tray_icons"),
   trayIconAction: (id: string, action: TrayAction) => invoke<TrayOutcome>("tray_icon_action", { id, action }),
+  /** The app's own tray menu; `tray:menu-closed` follows when it is dismissed. */
+  trayIconMenu: (id: string) => invoke<void>("tray_icon_menu", { id }),
+  keepAwakeState: () => invoke<KeepAwakeState>("keep_awake_state"),
+  batteryDetails: () => invoke<BatteryDetails>("battery_details"),
+  powerMode: () => invoke<PowerModeState>("power_mode"),
+  updatePending: () => invoke<boolean>("update_pending"),
+  setPowerMode: (mode: PowerModeName) => invoke<PowerModeState>("set_power_mode", { mode }),
+  /** Each read or change asks Windows for administrator permission once (Dell's CLI needs it). */
+  dellSettings: () => invoke<{ installed: boolean; values: Record<string, string> }>("dell_settings"),
+  setDellSetting: (name: string, value: string) => invoke<void>("set_dell_setting", { name, value }),
+  dellInstalled: () => invoke<boolean>("dell_installed"),
+  dellHelper: () => invoke<boolean>("dell_helper"),
+  /** One UAC prompt either way; resolves to whether the helper task now exists. */
+  setDellHelper: (on: boolean) => invoke<boolean>("set_dell_helper", { on }),
+  networkDetails: () => invoke<NetworkDetails>("network_details"),
+  /** `minutes`: 0 = off, null = until turned off. */
+  keepAwakeSet: (minutes: number | null, display: boolean) => invoke<KeepAwakeState>("keep_awake_set", { minutes, display }),
 
   mediaState: () => invoke<MediaState>("media_state"),
   mediaCommand: (action: "toggle" | "pause" | "play" | "next" | "previous") => invoke<void>("media_command", { action }),
@@ -160,15 +190,41 @@ export const ipc = {
   clearRam: () => invoke<number>("clear_ram"),
   micState: () => invoke<MicState>("mic_state"),
   micSetMute: (muted: boolean) => invoke<MicState>("mic_set_mute", { muted }),
+  callState: () => invoke<CallState>("call_state"),
+  displayCount: () => invoke<number>("display_count"),
+  dropCopyPaths: (paths: string[]) => invoke<void>("drop_copy_paths", { paths }),
+  dropSendFolder: (paths: string[]) => invoke<number>("drop_send_folder", { paths }),
+  dropTaildrop: (paths: string[], device: string) => invoke<number>("drop_taildrop", { paths, device }),
+  syncfitStatus: () => invoke<SyncfitStatus>("syncfit_status"),
+  syncthingOverview: () => invoke<SyncthingOverview>("syncthing_overview"),
+  syncthingSetPaused: (id: string, paused: boolean) => invoke<void>("syncthing_set_paused", { id, paused }),
+  syncthingRescan: (id: string) => invoke<void>("syncthing_rescan", { id }),
+  syncthingSetAutoPause: (id: string, on: boolean) => invoke<void>("syncthing_set_auto_pause", { id, on }),
+  syncthingAddFolder: (label: string, path: string, kind: string, devices: string[]) => invoke<string>("syncthing_add_folder", { label, path, kind, devices }),
+  /** Stops syncing the folder; its files on disk stay. */
+  syncthingRemoveFolder: (id: string) => invoke<void>("syncthing_remove_folder", { id }),
+  syncthingEditFolder: (id: string, edit: { label?: string; kind?: string; devices?: string[] }) =>
+    invoke<void>("syncthing_edit_folder", { id, label: edit.label ?? null, kind: edit.kind ?? null, devices: edit.devices ?? null }),
+  syncthingStart: () => invoke<void>("syncthing_start"),
+  syncthingEdits: () => invoke<SyncthingEdit[]>("syncthing_edits"),
+  audioVizSubscribe: (on: boolean) => invoke<void>("audio_viz_subscribe", { on }),
+  pickFolder: () => invoke<string | null>("pick_folder"),
+  /** `null`: the files copied in Explorer (clipboard). */
+  syncfitSend: (paths: string[] | null) => invoke<SyncfitSend>("syncfit_send", { paths }),
   topProcesses: () => invoke<TopProcesses>("top_processes"),
   recentFiles: () => invoke<RecentItem[]>("recent_files"),
   /** Only paths from `recentFiles`; programs and scripts are revealed, never run. */
   openRecent: (path: string) => invoke<void>("open_recent", { path }),
   sunTimes: () => invoke<SunTimes>("sun_times"),
+  /** One metric over a range, [ms, average] oldest first (history.rs). */
+  metricHistory: (metric: string, range: string) => invoke<[number, number][]>("metric_history", { metric, range }),
 
   getScreenTime: (day?: string) => invoke<ScreenTimeDay>("get_screen_time", { day: day ?? null }),
   setRadio: (kind: "wifi" | "bluetooth", on: boolean) => invoke<void>("set_radio", { kind, on }),
   setHotspot: (on: boolean) => invoke<void>("set_hotspot", { on }),
+  /** The Keyboard tile's label now ("ENG", "中"); later changes arrive as `keyboard:layout`. */
+  setKeyboardWatch: (on: boolean) => invoke<void>("set_keyboard_watch", { on }),
+  keyboardLabel: () => invoke<string>("keyboard_label"),
   keyboardLayouts: () => invoke<KeyboardLayoutEntry[]>("keyboard_layouts"),
   /** Only a keyboard from `keyboardLayouts`; the backend refuses any other. */
   setKeyboardLayout: (hkl: number) => invoke<void>("set_keyboard_layout", { hkl }),
@@ -180,6 +236,16 @@ export const ipc = {
   refreshProvider: (id: ProviderId) => invoke<ProviderResult>("refresh_provider", { id }),
   setSecret: (name: string, value: string) => invoke<string[]>("set_secret", { name, value }),
   getSecretNames: () => invoke<string[]>("get_secret_names"),
+  /** "window" (its own window), "link" (claude://code/<id> in the app) or "app" (only the app). Never a browser. */
+  focusClaudeSession: (title: string, desktop: string | null, needsInput: boolean) =>
+    invoke<"window" | "link" | "app">("focus_claude_session", { title, desktop, needsInput }),
+  googleDashboardClient: () => invoke<string | null>("google_dashboard_client"),
+  importGoogleClient: (path: string | null) => invoke<void>("import_google_client", { path }),
+  googleCalendarStatus: () => invoke<{ hasClient: boolean; signedIn: boolean }>("google_calendar_status"),
+  googleCalendarLogin: () => invoke<void>("google_calendar_login"),
+  googleCalendarLogout: () => invoke<void>("google_calendar_logout"),
+  googleCalendars: () => invoke<GoogleCalendarInfo[]>("google_calendars"),
+  setGoogleCalendarShown: (id: string, shown: boolean) => invoke<void>("set_google_calendar_shown", { id, shown }),
   accountStatus: (provider: AccountStatus["provider"]) => invoke<AccountStatus>("account_status", { provider }),
   accountLogin: (provider: AccountStatus["provider"]) => invoke<void>("account_login", { provider }),
 
@@ -193,6 +259,18 @@ export const ipc = {
   deleteTodo: (list: string, id: number) => invoke<Todo[]>("delete_todo", { list, id }),
   clearDoneTodos: (list: string) => invoke<Todo[]>("clear_done_todos", { list }),
   usbDrives: () => invoke<UsbDrive[]>("usb_drives"),
+  claudeSessions: () => invoke<ClaudeSessionsData>("claude_sessions"),
+  getPresenting: () => invoke<boolean>("get_presenting"),
+  setPresenting: (on: boolean) => invoke<void>("set_presenting", { on }),
+  todoistClose: (id: string) => invoke<ProviderResult>("todoist_close", { id }),
+  /** Tasks flyout chips: [key, label] (Now, the Daily Panel's tabs, saved filters). */
+  todoistViews: () => invoke<[string, string][]>("todoist_views"),
+  todoistView: (key: string) => invoke<TodoistData>("todoist_view", { key }),
+  /** Todoist quick add: dates, #project, p1-p4 and @labels in the text are parsed by Todoist. */
+  todoistQuickAdd: (text: string) => invoke<ProviderResult>("todoist_quick_add", { text }),
+  /** Open (true) or close (false) a web panel beside `anchor` ([x, y, w, h] CSS px in this window). */
+  toggleWebPanel: (url: string, anchor: [number, number, number, number], width: number, height: number) =>
+    invoke<boolean>("toggle_web_panel", { url, anchor, width, height }),
   usbEject: (id: string) => invoke<void>("usb_eject", { id }),
   /** Raw bytes over IPC (no JSON number array); returns the stored file name. */
   mediaFrameSave: (bytes: Uint8Array, ext: string, replace: string | null) =>
@@ -203,7 +281,10 @@ export const ipc = {
   wifiNetworks: (rescan: boolean) => invoke<WifiNetwork[]>("wifi_networks", { rescan }),
   /** Rejects with "password" for a secured network Windows has no profile for. */
   wifiConnect: (ssid: string) => invoke<void>("wifi_connect", { ssid }),
+  wifiConnectWithKey: (ssid: string, key: string) => invoke<void>("wifi_connect_with_key", { ssid, key }),
   wifiDisconnect: () => invoke<void>("wifi_disconnect"),
+  /** Captive-portal check, like Windows' NCSI: is a sign-in page in the way? */
+  networkReach: () => invoke<"online" | "portal" | "offline">("network_reach"),
   bluetoothDevices: () => invoke<BtDevice[]>("bluetooth_devices"),
   bluetoothNearby: () => invoke<BtDevice[]>("bluetooth_nearby"),
   bluetoothPair: (id: string) => invoke<void>("bluetooth_pair", { id }),
@@ -260,14 +341,41 @@ export interface AppEvents {
   "telemetry:sample": TelemetrySample;
   /** `coverKept`: the cover did not change and was left out (`thumbnail` is null); keep the current one. */
   "media:state": MediaState & { coverKept?: boolean };
+  /** The live spectrum (win32/audio_viz.rs): 16 band levels and the bass energy, 0..255, about 30 per second. */
+  "audio:spectrum": { b: number[]; bass: number };
   "clipboard:changed": ClipItem[];
   "audio:state": AudioState;
   "account:connected": AccountStatus;
   "glass:frame": number;
   "glass:panel": number;
   "apps:foreground": number;
+  /** Every foreground switch: a Claude window (app, browser tab, terminal running Claude Code) is in front, and the
+   *  session it shows when it is a popped-out session window (else null: any session). */
+  "claude:foreground": { claude: boolean; session: string | null };
+  "sessions:jump": null;
+  /** HSHELL_FLASH: this window asks for attention. */
+  "apps:flash": number;
+  /** Presenting mode on / off (Ctrl+Alt+Shift+P, the bar menu). */
+  "presenting:changed": boolean;
+  /** The foreground input language / IME mode changed: the new label. */
+  "keyboard:layout": string;
+  "call:state": CallState;
+  /** syncfit's widget.json changed (backend watches its folder). */
+  "syncfit:status": SyncfitStatus;
+  "syncthing:changed": null;
+  /** Claude sessions as they change (this PC's watched, rec-dev's long-polled). */
+  "claude:sessions": ClaudeSessionsData;
+  "displays:changed": number;
+  /** A taskbar window appeared, closed, minimized / restored or was retitled (shell hook). */
+  "apps:windows": null;
   /** A volume arrived or was removed (USB widget re-lists). */
   "usb:changed": null;
+  /** Win+1 … Win+9 (1-9) and Win+0 (10): open or focus the dock's Nth app. */
+  "winkey:digit": number;
+  /** The Windows key physically down / up (Win+digit on): the bar shows its number badges while held. */
+  "winkey:held": boolean;
+  "keepawake:update": KeepAwakeState;
+  "tray:menu-closed": null;
   /** The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent. */
   "brightness:changed": number;
   /** The launcher index changed (app installed / removed); payload = app count. */

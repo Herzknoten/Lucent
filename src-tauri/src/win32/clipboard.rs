@@ -540,10 +540,19 @@ fn dib_from_rgba(img: &image::RgbaImage) -> Vec<u8> {
     out
 }
 
+/// The window that owns what Lucent puts on the clipboard: the history listener when the Clipboard tile runs, else
+/// the sentinel (always up). Copy path failed with « clipboard listener not running » on a bar without the Clipboard
+/// tile (Richard, 2026-12-09).
+fn owner_window() -> HWND {
+    let listener = LISTENER.load(Ordering::SeqCst);
+    let hwnd = if listener != 0 { listener } else { super::sentinel::window() };
+    HWND(hwnd as *mut core::ffi::c_void)
+}
+
 fn write_clipboard(content: &Content) -> Result<(), String> {
-    let owner = HWND(LISTENER.load(Ordering::SeqCst) as *mut core::ffi::c_void);
+    let owner = owner_window();
     if owner.is_invalid() {
-        return Err("clipboard listener not running".into());
+        return Err("Lucent's clipboard window is not up yet; try again in a moment".into());
     }
     let guard = open_clipboard(owner)?;
     unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
@@ -578,16 +587,45 @@ pub fn hdrop_bytes(paths: &[String]) -> Vec<u8> {
     bytes
 }
 
+/// Plain text onto the clipboard (drop verbs « Copy path »).
+pub fn copy_text(text: &str) -> Result<(), String> {
+    write_clipboard(&Content::Text(text.into()))
+}
+
 /// File shelf « Copier »: the files as CF_HDROP, so Explorer or any app pastes them (Ctrl+V).
 pub fn copy_files(paths: &[String]) -> Result<(), String> {
     const CF_HDROP: u32 = 15;
-    let owner = HWND(LISTENER.load(Ordering::SeqCst) as *mut core::ffi::c_void);
+    let owner = owner_window();
     let guard = open_clipboard(owner)?;
     unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
     set_data(CF_HDROP, &hdrop_bytes(paths))?;
     drop(guard);
     OWN_SEQ.store(unsafe { GetClipboardSequenceNumber() }, Ordering::SeqCst);
     Ok(())
+}
+
+/// The files on the clipboard (Explorer's Copy, CF_HDROP), for the syncfit tile's « Send copied files ».
+pub fn copied_files() -> Result<Vec<String>, String> {
+    const CF_HDROP: u32 = 15;
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) }.is_err() {
+        return Ok(Vec::new());
+    }
+    let owner = owner_window();
+    let _guard = open_clipboard(owner)?;
+    let handle = unsafe { GetClipboardData(CF_HDROP) }.map_err(|e| e.to_string())?;
+    let hdrop = windows::Win32::UI::Shell::HDROP(handle.0 as _);
+    let mut out = Vec::new();
+    unsafe {
+        use windows::Win32::UI::Shell::DragQueryFileW;
+        let count = DragQueryFileW(hdrop, u32::MAX, None);
+        for i in 0..count {
+            let len = DragQueryFileW(hdrop, i, None) as usize;
+            let mut buf = vec![0u16; len + 1];
+            DragQueryFileW(hdrop, i, Some(&mut buf));
+            out.push(String::from_utf16_lossy(&buf[..len]));
+        }
+    }
+    Ok(out)
 }
 
 fn send_ctrl_v() -> Result<(), String> {

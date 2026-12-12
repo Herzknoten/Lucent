@@ -153,6 +153,25 @@ export const THEMES: Record<ThemeId, ThemeTokens> = {
     shadow: "none",
     usesGlassShader: false,
   },
+  // Windows 11 dark taskbar (Richard, 2026-12-10): the bar paints nothing itself; DWM's acrylic window under it
+  // (win32/backdrop.rs) blurs and tints what is behind, as the real taskbar does. Tiles stay flat until hovered.
+  "windows-dark": {
+    id: "windows-dark",
+    scheme: "dark",
+    surface: "transparent",
+    border: "1px solid rgb(255 255 255 / 0.08)",
+    card: "rgb(255 255 255 / 0.04)",
+    cardBorder: "transparent",
+    cardHover: "rgb(255 255 255 / 0.09)",
+    text: "#FFFFFF",
+    muted: "rgb(255 255 255 / 0.78)",
+    faint: "rgb(255 255 255 / 0.5)",
+    track: "rgb(255 255 255 / 0.16)",
+    backdrop: "none",
+    menu: "rgba(36, 36, 36, 0.97)",
+    shadow: "0 8px 32px rgb(0 0 0 / 0.36)",
+    usesGlassShader: false,
+  },
 };
 
 /** Glass tint swatches, fed to the shader as its ambient palette (dominant, mid, far end). Clear = none. */
@@ -199,7 +218,7 @@ export function activeGlassStyle(s: { theme: ThemeId; glassFrostLevel?: number; 
 
 export const THEME_ORDER: ThemeId[] = [
   "liquid-glass", "matte-glass", "white", "beige",
-  "obsidian", "cobalt", "purple", "teal", "frost", "rose", "orange", "cerulean", "black", "transparent",
+  "obsidian", "cobalt", "purple", "teal", "frost", "rose", "orange", "cerulean", "black", "transparent", "windows-dark",
 ];
 
 /** Themes with their own app icon (beige = the original). PNGs in public/app-icons, made by scripts/gen-app-icons.py. */

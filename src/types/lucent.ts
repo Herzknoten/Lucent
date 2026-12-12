@@ -10,7 +10,9 @@ export type ThemeId =
   | "liquid-glass" | "matte-glass" | "white" | "beige" | "black"
   | "obsidian" | "cobalt" | "purple" | "teal" | "frost" | "rose" | "orange" | "cerulean"
   /** Fully transparent: no fill on the bar or its pills, only a hairline; icons and text sit on the wallpaper. */
-  | "transparent";
+  | "transparent"
+  /** The Windows 11 dark taskbar: DWM acrylic (the desktop behind it blurred and tinted), flat tiles. */
+  | "windows-dark";
 /** Extra small · Small (`compact`, its historic id) · Medium · Large. */
 export type SizePreset = "xs" | "compact" | "medium" | "large";
 export type DockPosition = "bottom" | "top" | "left" | "right";
@@ -87,11 +89,27 @@ export interface ProviderSettings {
   weatherLongitude: number;
   weatherCity: string;
   weatherFahrenheit: boolean;
+  weatherAutoLocation: boolean;
   revenueGoal: number;
   deepseekBudget: number;
   grokBudget: number;
   useLocalCliCredentials: boolean;
   pollMinutes: number;
+  todoistFilter: string;
+  ntfyServer: string;
+  claudeSessionsUrl: string;
+  /** Drop verbs: folder files dropped on the bar can be copied into, its label, and the Taildrop device. */
+  dropFolder: string;
+  dropFolderLabel: string;
+  taildropDevice: string;
+  stackFeeds: StackLink[];
+}
+
+/** A Stack feed or a web panel: a stable id, a display name and an https URL. */
+export interface StackLink {
+  id: string;
+  name: string;
+  url: string;
 }
 
 export interface Settings {
@@ -114,6 +132,15 @@ export interface Settings {
   autoHideDock: boolean;
   /** macOS genie when a dock window minimizes / restores; off = Windows' own animation. */
   macosWindowAnimation: boolean;
+  /** Live DWM thumbnails in hover previews, and the Windows 11 dark acrylic: bisect switches (2026-12-10). */
+  liveThumbnails: boolean;
+  /** Amber ring around the window a session jump brings up (win32/highlight.rs). */
+  highlightAfterJump: boolean;
+  /** Toasts when « Sync my edits » sends a document's edits and when they are synced. */
+  syncPauseToasts: boolean;
+  /** Live spectrum of what is playing (music tile, flyout, floating player). */
+  musicVisualizer: boolean;
+  acrylicBackdrop: boolean;
   windowAnimationStyle: WindowAnimationStyle;
   windowAnimationSpeed: WindowAnimationSpeed;
   /** Dock glass tint (shader ambient palette); cover-art colours take over while Ambiance Musique plays. */
@@ -151,6 +178,8 @@ export interface Settings {
   winKeySearch: boolean;
   /** A lone Windows key press opens Lucent's Start menu instead of Windows' (wins over `winKeySearch`). */
   winKeyMenu: boolean;
+  /** Win+1 … Win+0 open the bar's apps (default on), independent of winKeyMenu. */
+  winKeyDigits?: boolean;
   /** Alt+Space opens Lucent search (off by default: Windows' window menu and PowerToys Run use it). */
   searchHotkey: boolean;
   /** "float": windows go under the dock; "reserve": maximized windows stop above it (never with auto-hide). */
@@ -161,6 +190,12 @@ export interface Settings {
   fullWidth: boolean;
   /** « Contour », every theme: border, inner lip, tile rings and glass rim on the bar (on by default). */
   barOutline: boolean;
+  barTimeline: boolean;
+  edgeGlow: boolean;
+  /** Contexts: "auto" (two or more screens = at the desk), or pinned to "desk" / "away". */
+  barContext: "auto" | "desk" | "away";
+  /** Meeting mode: presenting mode on by itself during calls. */
+  privateInCalls: boolean;
   /** Clock format: "auto" follows the language, "12h" / "24h" in any language. */
   timeFormat: "auto" | "12h" | "24h";
   /** Start button picture: a stored media file name (wgmedia://), null = the default mark. */
@@ -169,6 +204,9 @@ export interface Settings {
   startButtonWidth: number;
   /** Settings › Avancé « CSS personnalisé »: the user's stylesheet, applied to the docks only (<= 32 KB). */
   customCss: string;
+  webPanels: StackLink[];
+  /** Tray apps shown on the bar beside the chevron, in order: lower-case exe path, or `name:<name>`. */
+  trayPinned: string[];
   /** How the picture fills the Start button. */
   startButtonFit: "cover" | "contain";
   /** Dock corner radius in px; cards stay concentric (radius − padding). */
@@ -245,21 +283,14 @@ export interface DockLayout {
 
 export type Span = "1x1" | "2x1" | "3x1" | "auto";
 
-export type WidgetCategory =
-  | "Apps"
-  | "AI"
-  | "Media"
-  | "Productivity"
-  | "Revenue"
-  | "Social"
-  | "Developer"
-  | "System"
-  | "Utilities";
+export type WidgetCategory = "Taskbar" | "Today" | "Monitor" | "Files" | "AI" | "Developer" | "Social" | "Business";
 
 export interface LayoutItem {
   instanceId: string;
   widgetId: string;
   span: Span;
+  /** Contexts: shown only at the desk or only away from it (absent: always). */
+  only?: "desk" | "away";
 }
 
 export interface WidgetProps {
@@ -320,7 +351,11 @@ export type ProviderId =
   | "api_counter"
   | "weather"
   | "calendar"
-  | "prayer";
+  | "prayer"
+  | "todoist"
+  | "github_prs"
+  | "ntfy"
+  | "stack_feeds";
 
 export type ProviderStatus = "unconfigured" | "ok" | "error" | "simulated";
 
@@ -406,6 +441,10 @@ export interface WeatherHour {
 
 export interface WeatherData {
   city: string;
+  /** The city is the internet connection's approximate place (IP lookup), not the one chosen in Settings. */
+  located?: boolean;
+  /** Why the approximate location was not used (the lookup failed). */
+  locationNote?: string | null;
   unit: "F" | "C";
   current: number | null;
   code: number | null;
@@ -435,10 +474,26 @@ export interface CalendarEvent {
   calendar: string | null;
   /** Part of a repeating series (RRULE). */
   recurring?: boolean;
+  /** Google Calendar events: video link, the calendar's id and color, « show as free ». */
+  join?: string | null;
+  calendarId?: string;
+  color?: string | null;
+  free?: boolean;
+  source?: "google";
+}
+
+export interface GoogleCalendarInfo {
+  id: string;
+  name: string;
+  color: string | null;
+  primary: boolean;
+  shown: boolean;
 }
 
 export interface CalendarData {
   events: CalendarEvent[];
+  /** Google failed while other sources still answered. */
+  googleError?: string | null;
 }
 
 // ---------------------------------------------------------------- native data
@@ -515,7 +570,53 @@ export interface TrayIcon {
   isSelf: boolean;
 }
 
-export type TrayAction = "open" | "settings" | "quit";
+/** Keep awake (SetThreadExecutionState held by Lucent). */
+/** The Network panel's details (win32/telemetry.rs `network_details`). */
+export interface NetworkDetails {
+  kind: "wifi" | "ethernet" | "disconnected";
+  adapter: string | null;
+  description: string | null;
+  ipv4: string | null;
+  gateway: string | null;
+  linkMbps: number | null;
+}
+
+/** The Battery panel's details (win32/battery.rs). Unknown values are null. */
+export interface BatteryDetails {
+  present: boolean;
+  percent: number | null;
+  onAc: boolean;
+  charging: boolean;
+  secondsLeft: number | null;
+  rateWatts: number | null;
+  voltage: number | null;
+  designMwh: number | null;
+  fullMwh: number | null;
+  remainingMwh: number | null;
+  healthPercent: number | null;
+  cycleCount: number | null;
+  chemistry: string | null;
+}
+
+/** Windows' power mode (Settings › Power & battery), one per power source. */
+export type PowerModeName = "efficiency" | "balanced" | "performance";
+export interface PowerModeState {
+  ac: PowerModeName | "unknown";
+  dc: PowerModeName | "unknown";
+  onAc: boolean;
+  /** Dell Optimizer's Start-menu shortcut, when installed. */
+  dellOptimizer: string | null;
+}
+
+export interface KeepAwakeState {
+  active: boolean;
+  /** Unix ms when it turns itself off; null while active = until turned off. */
+  untilMs: number | null;
+  /** The screen stays on too. */
+  display: boolean;
+}
+
+export type TrayAction = "menu" | "open" | "settings" | "quit";
 
 export type TrayOutcome = "focused" | "invoked" | "launched" | "shown" | "closed" | "terminated" | "stillOpen";
 
@@ -587,6 +688,60 @@ export interface ClipItem {
 }
 
 /** « Micro » widget (`mic_state`). */
+/** Meeting mode: who holds the microphone and camera (backend win32/calls.rs). */
+export interface CallState {
+  active: boolean;
+  /** "Teams", "Zoom", "Browser" (Meet and the like), … */
+  app: string | null;
+  /** When the call app took the microphone (Unix ms). */
+  sinceMs: number | null;
+  camera: boolean;
+  /** Granola holds the microphone. */
+  recording: boolean;
+  /** Windows' own microphone mute. */
+  muted: boolean;
+}
+
+/** syncfit (backend win32/syncfit.rs): its widget.json, as Lucent read it. */
+export interface SyncfitItem {
+  path: string;
+  state: string;
+  reason: string | null;
+}
+export interface SyncfitSend {
+  seq: number | null;
+  /** One send's start and end records share it (syncfit last-send.json). */
+  id: string | null;
+  at: string | null;
+  deadlineAt: string | null;
+  finishedAt: string | null;
+  itemsOmitted: number;
+  /** "explorer" | "lucent" | "drop-window" | "cli" */
+  source: string | null;
+  files: number | null;
+  /** null while the send runs (or if it was killed: see deadlineAt). */
+  exit: number | null;
+  queued: number;
+  /** state: queued | refused | cancelled | uncertain | skipped */
+  items: SyncfitItem[];
+  error: string | null;
+}
+export interface SyncfitStatus {
+  found: boolean;
+  supported: boolean;
+  heartbeatAt: string | null;
+  staleAfterS: number;
+  stopping: boolean;
+  peerConnected: boolean | null;
+  /** null: unknown (show « unknown », never 0). */
+  queue: { items: number; bytes: number; oldestAt: string | null; sending: boolean } | null;
+  lastReceiptAt: string | null;
+  lastError: { at: string | null; message: string } | null;
+  lastSend: SyncfitSend | null;
+  canSend: boolean;
+  sendProblem: string | null;
+}
+
 export interface MicState {
   available: boolean;
   name: string;
@@ -781,4 +936,150 @@ export interface ShelfItem {
   path: string;
   name: string;
   isDir: boolean;
+}
+
+// ---------------------------------------------------------------- my stack
+
+export interface TodoistTask {
+  id: string;
+  content: string;
+  due: string | null;
+  overdue: boolean;
+  /** Todoist API priority: 4 = p1 (urgent) … 1 = p4. */
+  priority: number;
+  url: string;
+  /** The real due date when `due` is the day to start (multi-day work). */
+  deadline?: string | null;
+  labels?: string[];
+  /** The filter section it came from ("Due now", "Started, due later", "Undated"), when the filter has sections. */
+  section?: string | null;
+}
+
+export interface ClaudeSession {
+  id: string;
+  title: string;
+  project: string;
+  state: "waiting" | "working" | "done" | "idle";
+  since: string | null;
+  idleS: number;
+  url: string | null;
+  /** On this PC (read by Lucent itself), not from the status URL. */
+  local?: boolean;
+  /** Its Remote Control id, and the session that started it (id or title) when it is a child. */
+  bridge?: string | null;
+  /** The Claude app's id for it (« local_<uuid> »), opened with claude://code/<id>. */
+  desktop?: string | null;
+  parent?: string | null;
+  parentTitle?: string | null;
+}
+
+export interface ClaudeSessionsData {
+  sessions: ClaudeSession[];
+  generatedAt: string;
+  /** The status URL failed while this PC's sessions were still read. */
+  remoteError?: string | null;
+}
+
+export interface TodoistData {
+  total: number;
+  overdue: number;
+  tasks: TodoistTask[];
+}
+
+export type CiState = "pass" | "fail" | "running" | "none";
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  url: string;
+  repo: string | null;
+  draft: boolean;
+  review: "approved" | "changes_requested" | "review_required" | null;
+  ci: CiState;
+}
+
+export interface GithubPrsData {
+  open: number;
+  failing: number;
+  running: number;
+  reviewRequested: number;
+  prs: PullRequest[];
+}
+
+export interface NtfyMessage {
+  id: string;
+  /** Unix seconds. */
+  time: number;
+  title: string | null;
+  message: string;
+  priority: number;
+  tags: string[];
+  url: string | null;
+}
+
+export interface NtfyData {
+  messages: NtfyMessage[];
+}
+
+export type FeedStatus = "ok" | "warn" | "alert" | "idle";
+
+export interface StackFeedData {
+  title: string | null;
+  value: string | null;
+  unit: string | null;
+  status: FeedStatus;
+  detail: string | null;
+  url: string | null;
+  items: Array<{ title: string; detail: string | null; status: FeedStatus; url: string | null }>;
+  totalItems: number;
+}
+
+export interface StackFeedsData {
+  feeds: Array<{ id: string; name: string; data: StackFeedData | null; error: string | null }>;
+}
+
+/** Syncthing (win32/syncthing.rs): one folder as the Sync folders panel shows it. */
+export interface SyncthingFolder {
+  id: string;
+  label: string;
+  path: string;
+  type: "sendonly" | "sendreceive" | "receiveonly" | string;
+  paused: boolean;
+  /** syncfit's own folder: shown read-only, never changed. */
+  locked: boolean;
+  state: string;
+  completion: number | null;
+  needItems: number;
+  errors: number;
+  lastScan: string | null;
+  lastFile: string | null;
+  lastFileAt: string | null;
+  devices: string[];
+  /** « Sync my edits » is on here. */
+  autoPause: boolean;
+  /** The Office document Lucent follows here right now. */
+  edit: SyncthingEdit | null;
+  /** Syncthing's first file error (« path: message ») when errors > 0. */
+  errorText: string | null;
+}
+
+/** An open (or just closed) Office document whose edits Lucent pushes through Syncthing (« Sync my edits »). */
+export interface SyncthingEdit {
+  id: string;
+  label: string;
+  file: string;
+  /** editing: open, nothing new on disk · saving: OneDrive is writing it · syncing: rescanned, going out · closed:
+   * waiting for OneDrive's last write. */
+  phase: "editing" | "saving" | "syncing" | "closed";
+}
+
+export interface SyncthingDevice {
+  id: string;
+  name: string;
+  connected: boolean;
+}
+
+export interface SyncthingOverview {
+  folders: SyncthingFolder[];
+  devices: SyncthingDevice[];
 }

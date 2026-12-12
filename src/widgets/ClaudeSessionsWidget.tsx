@@ -1,0 +1,217 @@
+// Claude sessions (Richard, 2026-12-09): one dot per Claude Code session on rec-dev that is doing something, from the
+// claude-status endpoint (Settings › Integrations › Claude sessions URL). Amber: waiting on you. Grey, pulsing:
+// working. Green: finished in the last 30 min. Click: every live session; a row opens it on claude.ai.
+// Nested sessions (2026-12-10): a session started by another one is a small satellite dot on its parent's lower right
+// (gone from the bar 10 min after it finishes), and an indented row under the parent in the list. The parent's dot
+// takes an amber ring when a child waits on you, so a blocked child never hides behind a quiet parent.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Popover, WidgetCard } from "../components/ui";
+import { ipc, subscribe } from "../lib/ipc";
+import { usePolled, usePreview, useSettings } from "../lib/hooks";
+import { clearFinished, dotState, noteSessions, openSession, useUnread } from "../lib/sessionsSignal";
+import { barChildren, childSummary, groupState, nest, type SessionNode } from "../lib/sessionNesting";
+import type { ClaudeSession, ClaudeSessionsData, WidgetProps } from "../types/lucent";
+
+// Richard, 2026-12-10: five dots « getting congested ». The bar keeps only sessions that are working or need him (a read,
+// finished one lives in the list), at most 4 dots, then « +N ».
+const MAX_DOTS = 4;
+// Every working dot pulses in step (Richard, 2026-12-09: « flick on the same rhythm ... rn it's a bit messy »). A CSS
+// animation starts when its dot mounts or turns « working », so dots drifted apart (59's per-render delay did not
+// fix that). After each render every running dot pulse gets the same start time on the document timeline.
+function pulseInStep() {
+  for (const el of document.querySelectorAll<HTMLElement>(".lb-session-dot")) {
+    for (const a of el.getAnimations()) if (a.startTime !== 0) a.startTime = 0;
+  }
+}
+const STATE_LABEL: Record<ReturnType<typeof dotState>, string> = { waiting: "Needs you", reply: "Replied, not read yet", working: "Working", seen: "Finished", idle: "Idle" };
+
+const SAMPLE: ClaudeSessionsData = {
+  generatedAt: "",
+  sessions: [
+    { id: "a", title: "Lucent fork with widgets", project: "general", state: "working", since: null, idleS: 120, url: null, bridge: "session_A" },
+    { id: "a1", title: "Installation message", project: "lucent", state: "waiting", since: null, idleS: 30, url: null, parent: "session_A" },
+    { id: "a2", title: "Codex review of the calendar change", project: "general", state: "done", since: null, idleS: 200, url: null, parentTitle: "Lucent fork with widgets" },
+    { id: "b", title: "Recruiting digest fix", project: "src", state: "working", since: null, idleS: 4, url: null },
+    { id: "c", title: "FNCE 1000 review", project: "general", state: "done", since: null, idleS: 600, url: null },
+    { id: "d", title: "Custom instructions audit", project: "remote", state: "idle", since: null, idleS: 9000, url: null },
+  ],
+};
+
+function ago(s: number): string {
+  if (s < 60) return "now";
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  return `${Math.round(s / 3600)} h`;
+}
+
+export function ClaudeSessionsWidget({ span }: WidgetProps) {
+  const preview = usePreview();
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(
+    () =>
+      ipc.claudeSessions().then(
+        (d) => (setError(null), d),
+        (e) => {
+          setError(String(e));
+          throw e;
+        },
+      ),
+    [],
+  );
+  const configured = !!useSettings()?.providers?.claudeSessionsUrl?.trim();
+  // Pushed as they change (`claude:sessions`: this PC's session folders watched, rec-dev long-polled; Richard,
+  // 2026-12-10: « up to 10 seconds » of lag when this was polled every 20 s). The slow poll is only a safety net and
+  // keeps the « idle for » times fresh while the list is open.
+  const [live, setLive] = usePolled(load, open ? 5_000 : 60_000, !preview);
+  useEffect(() => {
+    if (preview) return;
+    return subscribe("claude:sessions", (d) => {
+      setError(null);
+      setLive(d);
+    });
+  }, [preview, setLive]);
+  const data = preview ? SAMPLE : live;
+  // The bar edge glows green when a session finishes; opening the list counts as seen.
+  useEffect(() => {
+    if (!preview && live) noteSessions(live.sessions);
+  }, [live, preview]);
+  useEffect(() => {
+    if (open) clearFinished();
+  }, [open]);
+  const all = data?.sessions ?? [];
+  useEffect(pulseInStep);
+  const active = all.filter((s) => s.state !== "idle");
+  const nodes = nest(all);
+  const RANK = { waiting: 0, working: 1, done: 2, idle: 3 } as const;
+  const unread = useUnread();
+  const needsBar = (c: ClaudeSession) => c.state === "waiting" || c.state === "working" || unread.has(c.id);
+  const onBar = nodes
+    .filter((n) => needsBar(n.session) || barChildren(n).some(needsBar))
+    .sort((a, b) => RANK[groupState(a)] - RANK[groupState(b)]);
+  const waiting = active.filter((s) => s.state === "waiting").length;
+  const unconfigured = !preview && !data && (!configured || error?.includes("unconfigured"));
+  const title = unconfigured
+    ? "Claude sessions: set the status URL in Settings, Integrations"
+    : error && !data
+      ? `Claude sessions: ${error}`
+      : `Claude sessions: ${waiting ? `${waiting} waiting on you, ` : ""}${active.filter((s) => s.state === "working").length} working, ${active.filter((s) => s.state === "done").length} finished`;
+
+  return (
+    <>
+      <WidgetCard span={span} cardRef={cardRef} hug title={title} onClick={() => setOpen((o) => !o)} className="cursor-pointer">
+        <div className="lb-sessions flex h-full items-center gap-[5px]" data-testid="claude-sessions">
+          {onBar.length === 0 ? (
+            <span className="lb-session-dot" data-state={data ? "none" : "off"} />
+          ) : (
+            onBar.slice(0, MAX_DOTS).map((n) => <GroupDot key={n.session.id} node={n} />)
+          )}
+          {onBar.length > MAX_DOTS && <span className="text-[11px] font-semibold lb-muted">+{onBar.length - MAX_DOTS}</span>}
+        </div>
+      </WidgetCard>
+      <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={340} testId="claude-sessions-flyout">
+        <div className="mb-1 flex items-baseline justify-between px-1">
+          <span className="font-semibold">Claude sessions</span>
+          <span className="text-[11px] lb-muted" title="Win+Alt+C goes to the session waiting longest for you; press again for the next">
+            {all.length} live · Win+Alt+C: next that needs you
+          </span>
+        </div>
+        {data?.remoteError && <div className="px-1 pb-1 text-[11px]" style={{ color: "var(--lb-red)" }}>rec-dev unreachable: {data.remoteError}</div>}
+        {unconfigured ? (
+          <div className="px-2 py-3 text-[12px] lb-muted">Set the Claude sessions URL in Settings, Integrations.</div>
+        ) : !data ? (
+          <div className="px-2 py-3 text-[12px] lb-muted">{error ?? "Loading"}</div>
+        ) : all.length === 0 ? (
+          <div className="px-2 py-3 text-[12px] lb-muted">No sessions running.</div>
+        ) : (
+          <div className="flex max-h-[360px] flex-col overflow-y-auto">
+            {nodes.map((n) => (
+              <Group key={n.session.id} node={n} />
+            ))}
+          </div>
+        )}
+      </Popover>
+    </>
+  );
+}
+
+/** A top-level session's dot with its children as satellites (at most three). */
+function GroupDot({ node }: { node: SessionNode }) {
+  const unread = useUnread();
+  const kids = barChildren(node);
+  const needs = (c: ClaudeSession) => c.state === "waiting" || unread.has(c.id);
+  const childWaiting = !needs(node.session) && kids.some(needs);
+  // A parent that is idle itself but has busy children still shows: as a hollow dot.
+  return (
+    <span className="lb-session-group" data-kids={kids.length || undefined}>
+      <span className="lb-session-dot" data-state={dotState(node.session, unread)} data-child-waiting={childWaiting ? "" : undefined} />
+      {kids.length > 0 && (
+        <span className="lb-session-sats" aria-hidden>
+          {kids.slice(0, 3).map((c) => (
+            <span key={c.id} className="lb-session-dot lb-session-sat" data-state={dotState(c, unread)} />
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function Row({ s, child }: { s: ClaudeSession; child?: boolean }) {
+  const look = dotState(s, useUnread());
+  return (
+    <button
+      className="lb-row lb-focus flex w-full items-center gap-2.5 rounded-lg border-none bg-transparent py-1.5 text-start"
+      onClick={() => void openSession(s)}
+      title="Open in Claude"
+      style={{ opacity: s.state === "idle" ? 0.6 : 1, paddingInline: child ? "6px 8px" : "8px" }}
+      data-testid={child ? "session-child" : "session-row"}
+    >
+      <span className={child ? "lb-session-dot lb-session-sat shrink-0" : "lb-session-dot shrink-0"} data-state={look} />
+      <span className="min-w-0 flex-1">
+        <span className={`block truncate font-semibold ${child ? "text-[12px]" : "text-[12.5px]"}`}>{s.title}</span>
+        <span className="block truncate text-[11px] lb-muted">
+          {STATE_LABEL[look]} · {s.project}
+          {s.local ? " · this PC" : ""} · {ago(s.idleS)}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+/** A session and, under it, the sessions it started: indented on a thin tree line, foldable. */
+function Group({ node }: { node: SessionNode }) {
+  const kids = node.children;
+  const unread = useUnread();
+  const needsYou = kids.some((c) => c.state === "waiting" || unread.has(c.id));
+  const [open, setOpen] = useState(() => kids.some((c) => c.state !== "idle"));
+  return (
+    <div className="flex flex-col">
+      <div className="flex items-center">
+        <div className="min-w-0 flex-1">
+          <Row s={node.session} />
+        </div>
+        {kids.length > 0 && (
+          <button
+            type="button"
+            className="lb-focus shrink-0 rounded-md border-none px-1.5 py-0.5 text-[10.5px] font-semibold"
+            style={{ background: "var(--lb-track)", color: needsYou ? "var(--lb-amber)" : "var(--lb-muted)" }}
+            aria-expanded={open}
+            onClick={() => setOpen((o) => !o)}
+            title={`${childSummary(kids)}. ${open ? "Hide" : "Show"} the sessions it started`}
+          >
+            {needsYou ? "● " : ""}
+            {kids.length} {open ? "▾" : "▸"}
+          </button>
+        )}
+      </div>
+      {open && kids.length > 0 && (
+        <div className="lb-session-children" data-testid="session-children">
+          {kids.map((c) => (
+            <Row key={c.id} s={c} child />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

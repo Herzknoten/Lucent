@@ -18,13 +18,19 @@ import {
   Settings as SettingsIcon,
   Trash2,
   Zap,
+  EyeOff,
+  Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
+import { DropVerbs } from "./DropVerbs";
+import { shownIn, useBarContext } from "../lib/barContext";
+import { BarEdge } from "./BarEdge";
+import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
 import { LiquidGlassCanvas } from "./LiquidGlassCanvas";
 import { WindowsButton } from "./SystemMenu";
 import { LiveIsland } from "./LiveIsland";
-import { openSettings, WidgetBoundary } from "./ui";
+import { BarCompactProvider, BarZoneProvider, openSettings, WidgetBoundary } from "./ui";
 import { createPortal } from "react-dom";
 import { getHub, useHub } from "../engine/DataHub";
 import { APP_ICON_THEMES, GLASS_TINTS, SIZE_ORDER, SIZES, THEMES, THEME_ORDER, concentric, frostPreset } from "../engine/ThemeEngine";
@@ -41,6 +47,9 @@ import { getWidget, sanitizeLayout, widgetName } from "../widgets/WidgetRegistry
 import { SearchWidget } from "../widgets/SearchWidget";
 import type { LayoutItem, Span } from "../types/lucent";
 import { isRtl } from "../lib/rtl";
+
+/** The full bar's timeline strip, logical px: `Settings::TIMELINE_STRIP` in settings.rs (the window and reserved band). */
+const TIMELINE_STRIP = 8;
 
 const SPRING = "transform 280ms cubic-bezier(0.2, 0.9, 0.3, 1.15)";
 
@@ -127,8 +136,29 @@ function swallowNextClick(): void {
 
 const SEARCH_PALETTE: LayoutItem = { instanceId: "search-palette", widgetId: "search", span: "1x1" };
 
+/** Full-width bar, Windows-style: apps on the left, widgets in the middle, the tray side (status, toggles, clock)
+ * on the right. Zones are CSS `order` inside the one strip, so drag-reorder and the magnifier work as before. */
+const LEFT_ZONE = new Set(["apps", "search", "desktops"]);
+const RIGHT_ZONE = new Set(["claude-sessions", "syncfit", "hidden-tray", "keep-awake", "status", "quick-toggles", "network", "battery", "volume", "brightness", "mic", "keyboard", "usb", "alerts", "clock"]);
+/** App icon size on the full-width bar, by bar height, from Windows itself: the 40 px Windows 10 taskbar and the 48 px
+ *  Windows 11 taskbar both draw 24 px app icons; the 30 px « small buttons » taskbar drew 16 px. Half the bar height
+ *  (the old rule) gave 20 px at 40 px, a step smaller than Windows (Richard, 2026-12-09). */
+const FULL_BAR_ICON: Record<string, number> = { xs: 20, compact: 24, medium: 24, large: 28 };
+
+function zoneOrder(widgetId: string): number {
+  return LEFT_ZONE.has(widgetId) ? 0 : RIGHT_ZONE.has(widgetId) ? 4 : 2;
+}
+/** Stable: the user's order is kept inside each zone. */
+function zoneSorted(items: LayoutItem[]): LayoutItem[] {
+  return items
+    .map((item, i) => ({ item, i, z: zoneOrder(item.widgetId) }))
+    .sort((a, b) => a.z - b.z || a.i - b.i)
+    .map((x) => x.item);
+}
+
 export function DockContainer() {
   const settings = useSettings();
+  const barContext = useBarContext(settings?.barContext);
   const i18n = useI18n();
   const { t } = i18n;
   const position = useHub((s) => s.position);
@@ -138,8 +168,23 @@ export function DockContainer() {
   // « Distance du bord »: the backend sized the window with this margin (`dock:layout`), the setting until it says.
   // « Pleine largeur »: a top / bottom bar across the whole edge, flush with it, square corners (like the taskbar).
   const full = !vertical && (settings?.fullWidth ?? false);
+  const presenting = usePresenting();
   const edgeGap = useHub((s) => s.dockLayout?.edgeMargin) ?? (full ? 0 : settings?.dockOffset ?? 10);
-  const [layout, setLayout] = useState<LayoutItem[] | null>(null);
+  const [rawLayout, setLayout] = useState<LayoutItem[] | null>(null);
+  // Full-width bar: the strip shows zone order (left, middle, right), so drag-reorder, the context menu and persist
+  // all work on that same order; a reorder then saves the layout zone-sorted.
+  const layout = useMemo(() => (full && rawLayout ? zoneSorted(rawLayout) : rawLayout), [rawLayout, full]);
+  /** Middle-zone tiles that can shrink to 1x1 when the full bar overflows, rightmost first. */
+  const squeezable = useMemo(
+    () =>
+      full
+        ? (layout ?? [])
+            .filter((it) => zoneOrder(it.widgetId) === 2 && (it.span === "2x1" || it.span === "3x1") && getWidget(it.widgetId)?.sizes.includes("1x1"))
+            .map((it) => it.instanceId)
+            .reverse()
+        : [],
+    [layout, full],
+  );
   const [drag, setDrag] = useState<Drag | null>(null);
   const [instant, setInstant] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number; instanceId: string | null } | null>(null);
@@ -194,6 +239,69 @@ export function DockContainer() {
   const headroomRef = useRef<HTMLDivElement | null>(null);
   const [magnifying, setMagnifying] = useState(false);
   const itemRefs = useRef(new Map<string, HTMLDivElement>());
+  // Full bar: the middle zone is centred on the screen, like the Windows 11 taskbar, not between the left and right
+  // zones (it moved whenever an app or tray icon came or went). The shorter side's spacer takes the difference.
+  const [centerShift, setCenterShift] = useState(0);
+  // Full bar too crowded (Richard, 2026-12-09: « too much in the center, the right side is bleeding »): the middle's
+  // wide tiles drop to 1x1 one by one, rightmost first, until the strip fits; the tray side and clock never clip.
+  // Starts over when the layout or the bar's width changes.
+  // Then (Richard, 2026-12-09: « bottom right can be compromised to no claude light and battery no curve, but that's
+  // it ... everything left of that can then scroll »): the right zone sits outside the scroller and never clips; when
+  // the rest does not fit it first drops the Claude session dots and the battery curve, then the middle squeezes, then
+  // the left part (apps, middle) scrolls. Starts over when apps close (the left zone shrinks).
+  const [squeeze, setSqueeze] = useState(0);
+  const [compact, setCompact] = useState(false);
+  const squeezeAt = useRef<number | null>(null);
+  const leftAt = useRef(0);
+  useEffect(() => {
+    squeezeAt.current = null;
+    setSqueeze(0);
+    setCompact(false);
+  }, [layout]);
+  useEffect(() => {
+    if (!full) return;
+    const measure = () => {
+      const strip = scrollRef.current;
+      let leftEdge = 0;
+      let leftWidth = 0;
+      let rightEdge = window.innerWidth;
+      for (const el of itemRefs.current.values()) {
+        const zone = el.dataset.zone;
+        const box = el.getBoundingClientRect();
+        if (box.width === 0) continue;
+        if (zone === "0") {
+          leftEdge = Math.max(leftEdge, box.right);
+          leftWidth += box.width;
+        } else if (zone === "4") rightEdge = Math.min(rightEdge, box.left);
+      }
+      const shrunk = leftWidth < leftAt.current - 8;
+      leftAt.current = leftWidth;
+      if (strip) {
+        if ((squeezeAt.current !== null && squeezeAt.current !== window.innerWidth) || (shrunk && (compact || squeeze > 0))) {
+          squeezeAt.current = null;
+          setSqueeze(0);
+          setCompact(false);
+          return;
+        }
+        if (strip.scrollWidth - strip.clientWidth > 1 && (!compact || squeeze < squeezable.length)) {
+          squeezeAt.current = window.innerWidth;
+          if (!compact) setCompact(true);
+          else setSqueeze(squeeze + 1);
+          return;
+        }
+      }
+      const shift = Math.round(window.innerWidth - rightEdge - leftEdge);
+      setCenterShift((prev) => (Math.abs(prev - shift) > 1 ? shift : prev));
+    };
+    const ro = new ResizeObserver(measure);
+    for (const el of itemRefs.current.values()) ro.observe(el);
+    window.addEventListener("resize", measure);
+    measure();
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  });
   const pending = useRef<Pending | null>(null);
   const finishRef = useRef<(e?: { pointerId: number; screenX: number; screenY: number }) => void>(() => undefined);
   const scrollTarget = useRef<number | null>(null);
@@ -209,7 +317,7 @@ export function DockContainer() {
   // « Effet de bulle »: solid themes also run the shader (over a flat colour) so their capsule can swell.
   const bulgeOn = settings?.glassBulge ?? true;
   // Fully transparent: no shader at all (it would paint a capsule), so no capture and no bulge either.
-  const glass = !clear && theme.id !== "transparent" && (theme.usesGlassShader || bulgeOn);
+  const glass = !clear && theme.id !== "transparent" && theme.id !== "windows-dark" && (theme.usesGlassShader || bulgeOn);
   // Extra docks paint the theme's surface unless « Verre liquide sur tous les écrans » gives them their own capture.
   // Snapshot mode (« Visible dans les captures ») has none for them (extra_loop): waiting for a frame left them on the
   // CSS fallback, without the shader and its bulge.
@@ -235,6 +343,10 @@ export function DockContainer() {
   // Settings › Apparence dial; cards stay concentric (radius − padding − 1, never below 8).
   // Never rounder than a full capsule: the SDF and the concentric cards both assume r <= height / 2.
   const dockRadius = full ? 0 : Math.min(settings?.dockRadius ?? size.radius, size.height / 2);
+  // Popovers and menus are portalled to <body>: the corner style follows the bar through the root.
+  useEffect(() => {
+    document.documentElement.dataset.bar = full ? "full" : "float";
+  }, [full]);
 
   useEffect(() => {
     if (clear) setGlassActive(false);
@@ -267,6 +379,30 @@ export function DockContainer() {
     setLayout(next);
     void ipc.saveLayout(next);
   }, []);
+
+  // Full bar, once per machine: separate volume / battery / network tiles become the one combined
+  // status button (Windows 11's quick-settings button), placed where the first of them was. A layout
+  // that already has it, or a user who re-adds a separate tile later, is left alone.
+  useEffect(() => {
+    if (!full || vertical || !rawLayout) return;
+    const FLAG = "lucent.migrated.statusGroup";
+    try {
+      if (localStorage.getItem(FLAG)) return;
+      localStorage.setItem(FLAG, "1");
+    } catch {
+      return;
+    }
+    const separate = new Set(["volume", "battery", "network"]);
+    if (rawLayout.some((i) => i.widgetId === "status") || !rawLayout.some((i) => separate.has(i.widgetId))) return;
+    let placed = false;
+    const next = rawLayout.flatMap((i) => {
+      if (!separate.has(i.widgetId)) return [i];
+      if (placed) return [];
+      placed = true;
+      return [{ instanceId: `status-${Date.now().toString(36)}`, widgetId: "status", span: "1x1" } as LayoutItem];
+    });
+    persist(next);
+  }, [full, vertical, rawLayout, persist]);
 
   // ------------------------------------------------------------ liquid glass capture rect
 
@@ -531,6 +667,17 @@ export function DockContainer() {
           })),
         });
       }
+      const showIn = (only: LayoutItem["only"]) => persist(layout.map((l) => (l.instanceId === inst.instanceId ? { ...l, only } : l)));
+      items.push({
+        id: "context",
+        label: "Show",
+        icon: Layers,
+        submenu: [
+          { id: "ctx-always", label: "Always", checked: !inst.only, onSelect: () => showIn(undefined) },
+          { id: "ctx-desk", label: "At the desk only", checked: inst.only === "desk", onSelect: () => showIn("desk") },
+          { id: "ctx-away", label: "Away from the desk only", checked: inst.only === "away", onSelect: () => showIn("away") },
+        ],
+      });
       items.push({
         id: "remove",
         label: t("menu.removeWidget", { name }),
@@ -585,6 +732,24 @@ export function DockContainer() {
           onSelect: () => void patchSettings((s) => ({ ...s, language: l.id })),
         })),
       },
+      ...(full
+        ? [
+            {
+              id: "bar-extras",
+              label: "Bar extras",
+              icon: Sparkles,
+              submenu: [
+                { id: "extra-timeline", label: "Day timeline", checked: settings?.barTimeline !== false, onSelect: () => void patchSettings((s) => ({ ...s, barTimeline: s.barTimeline === false })) },
+                { id: "extra-glow", label: "Edge glow", checked: settings?.edgeGlow !== false, onSelect: () => void patchSettings((s) => ({ ...s, edgeGlow: s.edgeGlow === false })) },
+                { id: "context-auto", label: `Context: automatic (now ${barContext === "desk" ? "desk" : "away"})`, separatorBefore: true, checked: (settings?.barContext ?? "auto") === "auto", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "auto" })) },
+                { id: "context-desk", label: "Context: at the desk", checked: settings?.barContext === "desk", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "desk" })) },
+                { id: "context-away", label: "Context: away", checked: settings?.barContext === "away", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "away" })) },
+                { id: "extra-call-private", separatorBefore: true, label: "Private during calls (automatic)", checked: settings?.privateInCalls !== false, onSelect: () => void patchSettings((s) => ({ ...s, privateInCalls: s.privateInCalls === false })) },
+                { id: "extra-presenting", label: "Presenting mode (Ctrl+Alt+Shift+P)", checked: presenting, onSelect: () => void ipc.setPresenting(!presenting) },
+              ],
+            } satisfies MenuItem,
+          ]
+        : []),
       { id: "automations", label: t("menu.automations"), icon: Zap, onSelect: () => openSettings("automations") },
       { id: "settings", label: t("menu.settings"), icon: SettingsIcon, onSelect: () => openSettings("general") },
       // The snapshot is taken now, before Settings opens over the dock's state.
@@ -620,19 +785,71 @@ export function DockContainer() {
   // ------------------------------------------------------------ render
 
   const hidden = fullscreen;
+  // « Windows 11 dark »: the real taskbar acrylic (DWM, behind the bar) follows the capsule; none otherwise.
+  const acrylic = theme.id === "windows-dark" && !clear && !hidden && settings?.acrylicBackdrop !== false;
+  useEffect(() => {
+    const pill = pillRef.current;
+    if (!acrylic || !pill) {
+      void ipc.setBarBackdrop(null, window.innerWidth, 0).catch(() => undefined);
+      return;
+    }
+    let last = "";
+    const send = () => {
+      const r = pill.getBoundingClientRect();
+      const rect: [number, number, number, number] = [r.left, r.top, r.width, r.height];
+      const key = JSON.stringify([rect, window.innerWidth, dockRadius]);
+      if (key === last) return;
+      last = key;
+      void ipc.setBarBackdrop(rect, window.innerWidth, dockRadius).catch(() => (last = ""));
+    };
+    const ro = new ResizeObserver(send);
+    ro.observe(pill);
+    window.addEventListener("resize", send);
+    // Transitions (size, position) that no observer reports.
+    const tick = window.setInterval(send, 1000);
+    send();
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", send);
+      window.clearInterval(tick);
+      void ipc.setBarBackdrop(null, window.innerWidth, 0).catch(() => undefined);
+    };
+  }, [acrylic, dockRadius]);
   const snapDy = drag?.kind === "snap" ? drag.dy : 0;
   const ambientVars = Object.fromEntries([0, 1, 2].map((i) => [`--lb-amb-${i + 1}`, ambient[i] ?? ambient[0] ?? "transparent"]));
+  const timelineStrip = full && !vertical && settings?.barTimeline !== false;
   const pillStyle: CSSProperties = {
     ...ambientVars,
     ["--lb-radius" as string]: `${dockRadius}px`,
-    ["--lb-card-radius" as string]: `${concentric(dockRadius, size.padding)}px`,
+    // Full-width bar: Windows 11 metrics (flush bar, 6 px tiles); floating dock: concentric with its radius.
+    ["--lb-card-radius" as string]: full ? "6px" : `${concentric(dockRadius, size.padding)}px`,
     // Side dock: 25 % thicker than the preset (square tiles and icons grow with it; Large = 72.5 px, inside
     // the backend's 80 px VERTICAL_THICKNESS column).
+    // Full-width bar: Windows' own icon sizes (FULL_BAR_ICON) in buttons 20 px wider, the same 4 px gap between
+    // every item, 8 px from the screen edges. The floating dock keeps its own, larger metrics.
+    ...(full && !vertical && {
+      ["--lb-icon" as string]: `${FULL_BAR_ICON[size.id] ?? Math.round(size.height / 2)}px`,
+      ["--lb-app-slot" as string]: "calc(var(--lb-icon) + 20px)",
+      ["--lb-gap" as string]: "4px",
+      ["--lb-padding-x" as string]: "8px",
+    }),
+    // The day timeline's own strip on the screen-centre side (TIMELINE_STRIP in settings.rs): the bar is that much
+    // taller and the icon row keeps equal margins below it.
+    ...(timelineStrip && {
+      ["--lb-height" as string]: `${size.height + TIMELINE_STRIP}px`,
+      ["--lb-strip" as string]: `${TIMELINE_STRIP}px`,
+    }),
     ...(vertical && { ["--lb-height" as string]: `${size.height * SIDE_SCALE}px`, ["--lb-icon" as string]: `${Math.round(size.icon * SIDE_SCALE)}px` }),
     height: vertical ? undefined : "var(--lb-height)",
     width: vertical ? "var(--lb-height)" : full ? "100%" : undefined,
     justifyContent: full ? "center" : undefined,
-    padding: vertical ? "var(--lb-padding-x) var(--lb-padding)" : "var(--lb-padding) var(--lb-padding-x)",
+    padding: vertical
+      ? "var(--lb-padding-x) var(--lb-padding)"
+      : timelineStrip
+        ? position === "bottom"
+          ? "calc(var(--lb-padding) + var(--lb-strip)) var(--lb-padding-x) var(--lb-padding)"
+          : "var(--lb-padding) var(--lb-padding-x) calc(var(--lb-padding) + var(--lb-strip))"
+        : "var(--lb-padding) var(--lb-padding-x)",
     maxWidth: "100%",
     maxHeight: "100%",
     // Exit: quick ease-in sink toward the edge with a soft blur (done before the backend's 300 ms
@@ -660,6 +877,43 @@ export function DockContainer() {
   };
 
   const snapTarget = drag?.kind === "snap" && Math.abs(drag.dy) > 40 ? edgeForScreenY(drag.screenY) : null;
+
+  // The bar's tiles; on the full bar the right zone renders outside the scroller (below), so it never scrolls or clips.
+  const tiles = (layout ?? []).flatMap((item, index) => {
+    const def = getWidget(item.widgetId);
+    if (!def || settings?.disabledModules?.includes(def.id)) return [];
+    if (!shownIn(item, barContext)) return [];
+    // Crowded full bar: the session dots are the one right-zone widget that steps aside.
+    if (full && compact && item.widgetId === "claude-sessions") return [];
+    // Side dock: every tile at 1x1; widgets that only exist wide stay in the layout but are not shown.
+    const squeezed = full && squeezable.indexOf(item.instanceId) >= 0 && squeezable.indexOf(item.instanceId) < squeeze;
+    const span = squeezed ? "1x1" : !vertical || item.span === "auto" ? item.span : def.sizes.includes("1x1") ? "1x1" : null;
+    if (!span) return [];
+    const Component = def.component;
+    const node = (
+      <div
+        key={item.instanceId}
+        data-instance={item.instanceId}
+        data-widget={item.widgetId}
+        data-zone={full ? zoneOrder(item.widgetId) : undefined}
+        data-sensitive={SENSITIVE_WIDGETS.has(item.widgetId) ? "" : undefined}
+        ref={(el) => {
+          if (el) itemRefs.current.set(item.instanceId, el);
+          else itemRefs.current.delete(item.instanceId);
+        }}
+        className={`relative flex shrink-0 items-center ${vertical ? "w-full justify-center" : "h-full"}`}
+        style={full ? { ...itemStyle(index, item.instanceId), order: zoneOrder(item.widgetId) } : itemStyle(index, item.instanceId)}
+      >
+        <BarZoneProvider value={full ? zoneOrder(item.widgetId) : null}>
+          <WidgetBoundary span={span}>
+            <Component instance={item} span={span} />
+          </WidgetBoundary>
+        </BarZoneProvider>
+      </div>
+    );
+    return { zone: zoneOrder(item.widgetId), node };
+  });
+  const rightTiles = full ? tiles.filter((t) => t.zone === 4) : [];
 
   return (
     // Full-window wrapper: never a click target itself (only the pill and its flyouts take the pointer).
@@ -704,6 +958,8 @@ export function DockContainer() {
         )}
         {/* Ambiance Musique: diffuse cover-tinted light inside the bar (fades out with no music). */}
         <div aria-hidden className="lb-ambient" />
+        {full && !vertical && <BarEdge position={position} />}
+        {full && !vertical && <DropVerbs />}
         <div
           ref={headroomRef}
           aria-hidden
@@ -718,44 +974,42 @@ export function DockContainer() {
         {/* Vertical headroom inside the horizontal scroller so magnified icons are not clipped. */}
         <div
           ref={scrollRef}
-          className={`lb-strip lb-noscroll relative flex items-center ${vertical ? "min-h-0 flex-col overflow-y-auto" : "min-w-0 overflow-x-auto"}`}
+          className={`lb-strip lb-noscroll relative flex items-center ${vertical ? "min-h-0 flex-col overflow-y-auto" : "min-w-0 overflow-x-auto"}${full ? " flex-1" : ""}`}
           style={
             vertical
               ? { gap: "var(--lb-gap)", width: `calc(100% + ${2 * MAG_HEADROOM}px)`, paddingInline: MAG_HEADROOM, marginInline: -MAG_HEADROOM }
               : { gap: "var(--lb-gap)", height: `calc(100% + ${2 * MAG_HEADROOM}px)`, paddingBlock: MAG_HEADROOM, marginBlock: -MAG_HEADROOM }
           }
         >
-          {(layout ?? []).map((item, index) => {
-            const def = getWidget(item.widgetId);
-            if (!def || settings?.disabledModules?.includes(def.id)) return null;
-            // Side dock: every tile at 1x1; widgets that only exist wide stay in the layout but are not shown.
-            const span = !vertical || item.span === "auto" ? item.span : def.sizes.includes("1x1") ? "1x1" : null;
-            if (!span) return null;
-            const Component = def.component;
-            return (
-              <div
-                key={item.instanceId}
-                data-instance={item.instanceId}
-                data-widget={item.widgetId}
-                ref={(el) => {
-                  if (el) itemRefs.current.set(item.instanceId, el);
-                  else itemRefs.current.delete(item.instanceId);
-                }}
-                className={`relative flex shrink-0 items-center ${vertical ? "w-full justify-center" : "h-full"}`}
-                style={itemStyle(index, item.instanceId)}
-              >
-                <WidgetBoundary span={span}>
-                  <Component instance={item} span={span} />
-                </WidgetBoundary>
-              </div>
-            );
-          })}
+          {tiles.filter((t) => !full || t.zone !== 4).map((t) => t.node)}
+          {full && (
+            <>
+              {/* Both grow by the same share from these bases, so the bases' difference is what centres the middle. */}
+              <div aria-hidden className="pointer-events-none h-full" style={{ order: 1, flex: `1 1 ${Math.max(0, centerShift)}px` }} />
+              <div aria-hidden className="pointer-events-none h-full" style={{ order: 3, flex: `1 1 ${Math.max(0, -centerShift)}px` }} />
+            </>
+          )}
           {layout && layout.length === 0 && (
             <button className="lb-card flex h-full items-center gap-2 border-none px-4" onClick={() => void ipc.openWindow("picker")}>
               <LayoutGrid size={15} /> {t("dock.addWidgets")}
             </button>
           )}
         </div>
+        {full && (presenting || rightTiles.length > 0) && (
+          <div className="relative flex h-full shrink-0 items-center" style={{ gap: "var(--lb-gap)", marginInlineStart: "var(--lb-gap)" }}>
+            {presenting && (
+              <button
+                className="lb-presenting-badge lb-focus relative flex h-full shrink-0 items-center gap-1.5 border-none px-2"
+                title="Presenting: private tiles are hidden. Click or press Ctrl+Alt+Shift+P to end."
+                onClick={() => void ipc.setPresenting(false)}
+              >
+                <EyeOff size={15} />
+                <span className="text-[11.5px] font-semibold">Presenting</span>
+              </button>
+            )}
+            <BarCompactProvider value={compact}>{rightTiles.map((t) => t.node)}</BarCompactProvider>
+          </div>
+        )}
         {/* Thin « show desktop » strip at the end of the bar (right / bottom), like Windows: Windows' own toggle, like Win+D. */}
         <button
           className="lb-desktop-strip lb-focus"
