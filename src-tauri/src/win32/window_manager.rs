@@ -273,6 +273,7 @@ fn sync_extra_docks(app: &AppHandle, settings: &crate::storage::settings::Settin
         // Built off the main thread: `build()` waits on the event loop, which may be the caller.
         let app = app.clone();
         std::thread::spawn(move || {
+            crate::win32::dwm_guard::trace("extra dock create", 0);
             let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html?window=dock&extra=1".into()))
                 .title("Lucent")
                 .decorations(false)
@@ -321,6 +322,7 @@ fn place(window: &WebviewWindow, g: MonitorRect) {
     // Move first: landing on a monitor with another scale makes tao rescale the window (WM_DPICHANGED), so a size
     // set before the move came out 1.25x / 0.8x on mixed-DPI setups. The second move corrects the suggested rect.
     let _ = window.set_position(PhysicalPosition::new(g.x, g.y));
+    crate::win32::dwm_guard::trace("dock set_position+set_size", window.hwnd().map(|h| h.0 as isize).unwrap_or(0));
     let _ = window.set_size(PhysicalSize::new(g.width, g.height));
     let _ = window.set_position(PhysicalPosition::new(g.x, g.y));
 }
@@ -401,6 +403,7 @@ fn center_and_show(app: &AppHandle, window: &WebviewWindow) {
             let work = monitor.work_area();
             let x = work.position.x as f64 + (work.size.width as f64 - size.width as f64) / 2.0;
             let y = work.position.y as f64 + (work.size.height as f64 - size.height as f64) / 2.0;
+            crate::win32::dwm_guard::trace("window set_position", window.hwnd().map(|h| h.0 as isize).unwrap_or(0));
             let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
         }
     }
@@ -913,11 +916,13 @@ fn set_window_shape(hwnd: HWND, shape: Option<RECT>) {
     unsafe {
         match shape {
             None => {
+                crate::win32::dwm_guard::trace("shape SetWindowRgn none", hwnd.0 as isize);
                 let _ = SetWindowRgn(hwnd, None, true);
             }
             Some(r) => {
                 let region = CreateRectRgn(r.left, r.top, r.right, r.bottom);
                 // On success the system owns the region.
+                crate::win32::dwm_guard::trace("shape SetWindowRgn", hwnd.0 as isize);
                 if SetWindowRgn(hwnd, Some(region), true) == 0 {
                     let _ = DeleteObject(region.into());
                 }
@@ -998,6 +1003,7 @@ fn set_click_through(hwnd: HWND, click_through: bool) {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let wanted = overlay_ex_style(ex, click_through);
         if wanted != ex {
+            crate::win32::dwm_guard::trace("click-through exstyle", hwnd.0 as isize);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
         }
     }
@@ -1018,6 +1024,7 @@ fn set_overlay_style(hwnd: HWND) {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let wanted = overlay_style(style);
         if wanted != style {
+            crate::win32::dwm_guard::trace("overlay style+FRAMECHANGED", hwnd.0 as isize);
             SetWindowLongPtrW(hwnd, GWL_STYLE, wanted as i32 as isize);
             let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
@@ -1066,6 +1073,7 @@ pub fn prepare_overlay(window: &WebviewWindow) {
     if let Ok(raw) = window.hwnd() {
         let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
         unsafe {
+            crate::win32::dwm_guard::trace("overlay layered", hwnd.0 as isize);
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
         }
         wrap_overlay_proc(hwnd);
@@ -1110,6 +1118,7 @@ pub fn show_no_activate(window: &WebviewWindow) {
     if let Ok(raw) = window.hwnd() {
         let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
         unsafe {
+            crate::win32::dwm_guard::trace("show_no_activate+topmost", hwnd.0 as isize);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }

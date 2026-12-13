@@ -56,6 +56,7 @@ fn restore_transparency(hwnd: HWND) -> bool {
     unsafe {
         let region = CreateRectRgn(0, 0, -1, -1);
         let bb = DWM_BLURBEHIND { dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION, fEnable: true.into(), hRgnBlur: region, fTransitionOnMaximized: false.into() };
+        crate::win32::dwm_guard::trace("DwmEnableBlurBehindWindow", hwnd.0 as isize);
         let ok = DwmEnableBlurBehindWindow(hwnd, &bb).is_ok();
         let _ = DeleteObject(region.into());
         let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);

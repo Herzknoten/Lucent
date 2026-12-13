@@ -11,6 +11,46 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Wall-clock ms until which DWM is left alone.
 static QUIET_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// Wall-clock ms until which every DWM-touching call is written to `dwm-trace.log` (the quiet period + 2 min).
+static TRACE_UNTIL: AtomicU64 = AtomicU64::new(0);
+const TRACE_AFTER_MS: u64 = 120_000;
+/// Lines written in the current trace window (capped, so a call in a hot loop cannot fill the disk).
+static TRACE_LINES: AtomicU64 = AtomicU64::new(0);
+const TRACE_CAP: u64 = 5000;
+static TRACE_FILE: parking_lot::Mutex<Option<std::fs::File>> = parking_lot::Mutex::new(None);
+
+/// Diagnostic (build 107; dwm.exe crashed in udwm.dll 78 s after a resume, inside a quiet period, 2026-12-13):
+/// while tracing, each call Lucent makes that touches DWM or a window's shape, position, style or z-order is logged
+/// with a ms timestamp and its thread, so the crash time in the Event Log can be lined up with what Lucent did.
+pub fn trace(site: &str, hwnd: isize) {
+    if now_ms() >= TRACE_UNTIL.load(Ordering::Relaxed) {
+        return;
+    }
+    let n = TRACE_LINES.fetch_add(1, Ordering::Relaxed);
+    if n == TRACE_CAP {
+        trace_line("trace cap reached: further calls in this window are not logged");
+    }
+    if n >= TRACE_CAP {
+        return;
+    }
+    let thread = std::thread::current();
+    trace_line(&format!("{site}  hwnd {hwnd:#x}  [{}]", thread.name().unwrap_or("?")));
+}
+
+fn trace_line(text: &str) {
+    use std::io::Write;
+    let mut f = TRACE_FILE.lock();
+    if f.is_none() {
+        let Some(dir) = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("lucent")) else { return };
+        let path = dir.join("dwm-trace.log");
+        // Kept small: a fresh file once it passes 4 MB.
+        let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 4 << 20);
+        *f = std::fs::OpenOptions::new().create(true).append(!big).write(true).truncate(big).open(path).ok();
+    }
+    if let Some(file) = f.as_mut() {
+        let _ = writeln!(file, "{} {text}", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ"));
+    }
+}
 /// Work put off while quiet, by key (last one wins), run once it is over.
 static DEFERRED: parking_lot::Mutex<Vec<(String, Box<dyn FnOnce() + Send>)>> = parking_lot::Mutex::new(Vec::new());
 
@@ -34,10 +74,15 @@ pub fn quiet() -> bool {
 pub fn hush(why: &str, secs: u64) {
     let now = now_ms();
     let prev = QUIET_UNTIL.fetch_max(now + secs * 1000, Ordering::SeqCst);
+    let trace_prev = TRACE_UNTIL.fetch_max(now + secs * 1000 + TRACE_AFTER_MS, Ordering::SeqCst);
+    if trace_prev <= now {
+        TRACE_LINES.store(0, Ordering::Relaxed);
+    }
     if prev <= now {
         super::window_previews::clear_live();
         super::exit_log(&format!("dwm guard: quiet for {secs} s ({why})"));
     }
+    trace_line(&format!("=== quiet {secs} s ({why}), tracing until +{} s", secs + TRACE_AFTER_MS / 1000));
 }
 
 /// Runs `job` now, or once the quiet period is over (only the latest job per `key`).
@@ -93,13 +138,24 @@ fn displays() -> [i32; 5] {
 pub fn start() {
     let _ = std::thread::Builder::new().name("lucent-dwm-guard".into()).spawn(|| {
         let mut watch = Watch::default();
+        let mut last_displays: Option<[i32; 5]> = None;
         loop {
-            if let Some((cause, secs)) = watch.step(now_ms(), super::win_key::input_desktop_is_default(), displays()) {
+            let d = displays();
+            if let Some((cause, secs)) = watch.step(now_ms(), super::win_key::input_desktop_is_default(), d) {
                 hush(&format!("{cause:?}").to_lowercase(), secs);
+            }
+            // Monitors coming back one by one, in the trace.
+            if last_displays != Some(d) {
+                if last_displays.is_some() {
+                    trace("displays now (count, x, y, w, h)", 0);
+                    trace(&format!("  {d:?}"), 0);
+                }
+                last_displays = Some(d);
             }
             if !quiet() {
                 let jobs: Vec<_> = DEFERRED.lock().drain(..).collect();
-                for (_, job) in jobs {
+                for (key, job) in jobs {
+                    trace(&format!("deferred job runs: {key}"), 0);
                     job();
                 }
             }

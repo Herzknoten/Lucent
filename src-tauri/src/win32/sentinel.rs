@@ -621,6 +621,7 @@ pub fn start(callback: Callback) {
                 }
             };
 
+            crate::win32::dwm_guard::trace("sentinel create", hwnd.0 as isize);
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             // The shell's window notifications (the hidden taskbar no longer shows a flashing app).

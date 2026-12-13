@@ -124,6 +124,7 @@ pub fn toggle(app: &AppHandle, from: &WebviewWindow, url: &str, anchor_css: Rect
         }
         None => build(app, parsed)?,
     };
+    crate::win32::dwm_guard::trace("web panel set_size", window.hwnd().map(|h| h.0 as isize).unwrap_or(0));
     let _ = window.set_size(PhysicalSize::new(pw.round() as u32, ph.round() as u32));
     let _ = window.set_position(PhysicalPosition::new(x as i32, y as i32));
     panel.shown = Some(url.to_string());
@@ -134,6 +135,7 @@ pub fn toggle(app: &AppHandle, from: &WebviewWindow, url: &str, anchor_css: Rect
 }
 
 fn build(app: &AppHandle, url: Url) -> Result<WebviewWindow, String> {
+    crate::win32::dwm_guard::trace("web panel create", 0);
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
         .title("Lucent web panel")
         .decorations(false)

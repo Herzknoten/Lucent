@@ -111,6 +111,7 @@ fn create_window() -> Option<HWND> {
             None,
         )
         .ok()?;
+        crate::win32::dwm_guard::trace("acrylic create+SWCA", hwnd.0 as isize);
         let _ = SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
         apply_accent(hwnd);
         Some(hwnd)
@@ -163,8 +164,10 @@ fn place(slot: &mut Slot, dock: isize, at: ([i32; 4], i32)) {
         if slot.placed.map(|p| (p.0[2], p.0[3], p.1)) != Some((w, h, diameter)) {
             let region = if diameter > 0 { Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter)) } else { None };
             // The system owns the region once set.
+            crate::win32::dwm_guard::trace("acrylic SetWindowRgn", hwnd.0 as isize);
             let _ = SetWindowRgn(hwnd, region, true);
         }
+        crate::win32::dwm_guard::trace("acrylic SetWindowPos", hwnd.0 as isize);
         let _ = SetWindowPos(hwnd, Some(hwnd_of(dock)), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
     slot.placed = Some(at);

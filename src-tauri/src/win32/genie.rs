@@ -533,6 +533,7 @@ fn spawn(hwnd: HWND, job: impl FnOnce(HWND) + Send + 'static) {
 /// False when Windows refuses (an elevated window, from this non-elevated process).
 fn set_transitions(hwnd: HWND, enabled: bool) -> bool {
     let v = BOOL::from(!enabled);
+    crate::win32::dwm_guard::trace("genie DWMWA_TRANSITIONS_FORCEDISABLED", hwnd.0 as isize);
     unsafe { DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &v as *const BOOL as _, size_of::<BOOL>() as u32) }.is_ok()
 }
 

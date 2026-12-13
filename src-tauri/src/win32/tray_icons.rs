@@ -860,6 +860,7 @@ fn raise_menus(shown: &[isize]) {
         unsafe {
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             if ex & WS_EX_TOPMOST.0 != 0 && IsWindowVisible(hwnd).as_bool() {
+                crate::win32::dwm_guard::trace("tray menu topmost", hwnd.0 as isize);
                 let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
