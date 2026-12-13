@@ -28,7 +28,8 @@ const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(tag = "state", rename_all = "camelCase")]
+// Fields too (`checkedAt`): `rename_all` alone renames only the variants (2026-12-13: the page got `checked_at`).
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum UpdateState {
     /// Quiet mode is off: the helper session installs updates itself.
     Off,
@@ -287,7 +288,13 @@ pub fn start(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{conf_version, notes_from_log, setup_from_output};
+    use super::{UpdateState, conf_version, notes_from_log, setup_from_output};
+
+    #[test]
+    fn state_serializes_as_the_page_reads_it() {
+        let v = serde_json::to_value(UpdateState::Idle { checked_at: "01:48".into() }).unwrap();
+        assert_eq!(v, serde_json::json!({"state": "idle", "checkedAt": "01:48"}));
+    }
 
     #[test]
     fn parses_script_output_versions_and_notes() {

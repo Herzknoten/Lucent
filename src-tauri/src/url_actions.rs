@@ -6,6 +6,9 @@
 //! - Every action is harmless to repeat and touches only what Lucent's own buttons touch (syncfit's folders stay
 //!   refused by `syncthing::editable`). Each shows a short toast so a link that did something is visible.
 //!
+//! Launching one from a script: `Start-Process 'lucent://…'` (ShellExecute). `explorer.exe "lucent://…?a=b"` silently drops
+//! links that carry a query (2026-12-13), so it never reaches Lucent.
+//!
 //! Links:
 //! - `lucent://mic/toggle`, `mic/mute`, `mic/unmute` (also Win+Alt+M)
 //! - `lucent://audio/output/next`, `audio/output?name=headphones`, `audio/input/next`, `audio/input?name=…`
