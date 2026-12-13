@@ -723,7 +723,9 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
     )
   );
 
-  // Full-width bar, middle zone: glyph, value, the metric's name under it, and a small live graph (iStat Menus style).
+  // Full-width bar, middle zone (iStat Menus style). The size decides how much (build 125; Richard, 2026-12-13: « 1x1
+  // should be the one without the graph »): 1x1 = glyph + value, 2x1 = + the metric's name and a small live graph,
+  // 3x1 = a wider graph. The bar squeezes a 2x1 / 3x1 tile to 1x1 when it runs out of room.
   if (zone === 2 && metric !== "network") {
     return (
       <>
@@ -733,12 +735,12 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
               icon={<Icon size={18} style={{ color }} />}
               // A fixed minimum width so 9% -> 10% does not shift the bar.
               value={<span className="inline-block min-w-[3.6ch]">{last ? spec.format(last, t) : "–"}</span>}
-              label={label}
+              label={span === "1x1" ? undefined : label}
               testId={`metric-bar-${metric}`}
             />
-            {barCurve.length > 1 && (
+            {span !== "1x1" && barCurve.length > 1 && (
               <span className="lb-keep-size shrink-0 opacity-90">
-                <Sparkline values={barCurve.slice(-90)} width={30} height={16} color={color} max={barMax} />
+                <Sparkline values={barCurve.slice(span === "3x1" ? -180 : -90)} width={span === "3x1" ? 72 : 30} height={16} color={color} max={barMax} />
               </span>
             )}
           </div>

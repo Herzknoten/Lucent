@@ -223,7 +223,7 @@ export function WeatherWidget({ span }: WidgetProps) {
     return (
       <>
         <WidgetCard span={span} cardRef={ref} hug title={title} onClick={() => !preview && setOpen((o) => !o)}>
-          <BarReadout icon={<WeatherGlyph code={d.code} isDay={d.isDay} size={18} onBar />} value={deg(d.current)} label={t(conditionKey(d.code))} testId="weather-bar" />
+          <BarReadout icon={<WeatherGlyph code={d.code} isDay={d.isDay} size={18} onBar />} value={deg(d.current)} label={span === "1x1" ? undefined : t(conditionKey(d.code))} testId="weather-bar" />
         </WidgetCard>
         {popover}
       </>
