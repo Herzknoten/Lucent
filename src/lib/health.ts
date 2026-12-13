@@ -1,0 +1,63 @@
+// The health tile (build 132; Richard picked it 2026-12-13): quiet while everything works, amber only when something
+// is wrong. Pure checks here; the tile polls every 5 minutes (one local Syncthing read and one disk read, no network).
+
+import type { SyncthingOverview } from "../types/lucent";
+
+export interface HealthIssue {
+  id: string;
+  title: string;
+  detail: string;
+}
+
+export interface HealthInput {
+  /** Syncthing's overview, null when the read failed; `syncError` says why. */
+  sync: SyncthingOverview | null;
+  syncError: string | null;
+  disk: { freeGb: number; totalGb: number } | null;
+  /** Folder id -> since when (ms) it has been syncing without its completion moving. */
+  stalledSince: Record<string, number>;
+  nowMs: number;
+}
+
+export const LOW_DISK_GB = 10;
+export const STALL_MS = 30 * 60_000;
+
+/** Pure: what is wrong right now, most important first. Empty: all good. */
+export function healthIssues(input: HealthInput): HealthIssue[] {
+  const out: HealthIssue[] = [];
+  if (input.disk && input.disk.totalGb > 0 && input.disk.freeGb < LOW_DISK_GB) {
+    out.push({ id: "disk", title: "Low disk space", detail: `${input.disk.freeGb.toFixed(1)} GB free on the system drive` });
+  }
+  // Syncthing never set up on this PC is not a problem; anything else that stops the read is.
+  if (!input.sync && input.syncError && !/not (configured|installed|set up)|no api key|not found/i.test(input.syncError)) {
+    out.push({ id: "syncthing", title: "Syncthing is not answering", detail: input.syncError.slice(0, 120) });
+  }
+  if (input.sync) {
+    const devices = input.sync.devices;
+    if (devices.length > 0 && devices.every((d) => !d.connected)) {
+      out.push({ id: "devices", title: "No sync device connected", detail: devices.map((d) => d.name || d.id.slice(0, 7)).slice(0, 3).join(", ") + " offline" });
+    }
+    for (const f of input.sync.folders) {
+      if (f.paused) continue;
+      const name = f.label || f.id;
+      if (f.errors > 0 || f.state === "error") out.push({ id: `folder-error:${f.id}`, title: `Sync errors in ${name}`, detail: f.errors > 0 ? `${f.errors} item${f.errors === 1 ? "" : "s"} could not sync` : "The folder stopped with an error" });
+      const since = input.stalledSince[f.id];
+      if (since !== undefined && input.nowMs - since >= STALL_MS) {
+        out.push({ id: `folder-stuck:${f.id}`, title: `${name} looks stuck`, detail: `Syncing at ${Math.round(f.completion ?? 0)}% with no progress for ${Math.round((input.nowMs - since) / 60_000)} min` });
+      }
+    }
+  }
+  return out;
+}
+
+/** Pure: carry the « syncing without progress since » marks from one poll to the next. */
+export function trackStalls(prev: Record<string, { pct: number; since: number }>, sync: SyncthingOverview | null, nowMs: number): Record<string, { pct: number; since: number }> {
+  const next: Record<string, { pct: number; since: number }> = {};
+  for (const f of sync?.folders ?? []) {
+    if (f.paused || f.state !== "syncing") continue;
+    const pct = f.completion ?? 0;
+    const before = prev[f.id];
+    next[f.id] = before && Math.abs(before.pct - pct) < 0.05 ? before : { pct, since: nowMs };
+  }
+  return next;
+}

@@ -316,7 +316,8 @@ pub(crate) fn memory() -> (f64, f64, f64) {
     (used, total, status.dwMemoryLoad as f64)
 }
 
-fn disk() -> (f64, f64) {
+/// (free GB, total GB) of the system drive.
+pub fn disk() -> (f64, f64) {
     let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     let root = super::wide(&format!("{drive}\\"));
     let (mut free, mut total) = (0u64, 0u64);

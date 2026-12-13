@@ -90,6 +90,7 @@ import { PrayerTimesWidget } from "./PrayerTimesWidget";
 import { SearchWidget } from "./SearchWidget";
 import { VolumeWidget } from "./VolumeWidget";
 import { KeepAwakeWidget } from "./KeepAwakeWidget";
+import { HealthWidget } from "./HealthWidget";
 import { StatusGroupWidget } from "./StatusGroupWidget";
 import { HiddenTrayButton } from "./HiddenTrayButton";
 import { BrightnessWidget } from "./BrightnessWidget";
@@ -202,6 +203,7 @@ const BASE_WIDGETS: Omit<WidgetDefinition, "capabilities">[] = [
   { id: "storage", name: "Free Storage", description: "Free space on the system drive", category: "Monitor", sizes: S12, defaultSize: "1x1", icon: HardDrive, keywords: ["disk", "space", "drive"], component: StorageWidget },
   { id: "hidden-tray", name: "Hidden Icons", description: "The ^ chevron: background tray apps (Riot, Discord, AMD…) in a popup", category: "Taskbar", sizes: ["auto"], defaultSize: "auto", icon: ChevronUp, keywords: ["tray", "notification area", "systray", "background", "icônes cachées", "zone de notification", "riot", "discord"], component: HiddenTrayButton },
   { id: "status", name: "Status", description: "Network, volume and battery as one button; opens a control center", category: "Taskbar", sizes: ["auto"], defaultSize: "auto", icon: SlidersHorizontal, keywords: ["control center", "quick settings", "wifi", "battery", "volume", "brightness", "centre de contrôle"], component: StatusGroupWidget },
+  { id: "health", name: "Health", description: "Quiet while all is well; amber when sync, a device or the disk needs attention", category: "Monitor", sizes: S1, defaultSize: "1x1", icon: Activity, keywords: ["status", "sync", "disk", "syncthing", "problem"], component: HealthWidget },
   { id: "keep-awake", name: "Keep Awake", description: "Stop the PC sleeping, for a while or until turned off", category: "Taskbar", sizes: S1, defaultSize: "1x1", icon: Coffee, keywords: ["awake", "caffeine", "sleep", "veille", "insomnia", "amphetamine", "power"], component: KeepAwakeWidget },
   { id: "usb", name: "USB Eject", description: "Removable and external drives with one-click safe removal", category: "Taskbar", sizes: ["auto"], defaultSize: "auto", icon: Usb, keywords: ["usb", "eject", "éjecter", "clé", "drive", "safely remove", "retirer"], component: UsbEjectWidget },
   { id: "brightness", name: "Brightness", description: "Screen brightness: laptop panel and DDC/CI monitors", category: "Taskbar", sizes: S12, defaultSize: "1x1", icon: SunMedium, keywords: ["luminosité", "écran", "display", "monitor", "ddc", "backlight"], component: BrightnessWidget },

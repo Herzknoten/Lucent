@@ -1396,6 +1396,8 @@ const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
     // Richard, 2026-12-13: « i still don't see a meeting widget or now widget ». Back once (it no longer repeats the
     // top task while the Tasks tile is on the bar), left of the Tasks tile.
     ("layout_migration_now_back", "now", "2x1", &["todoist", "claude-sessions", "syncfit", "hidden-tray", "status", "clock"]),
+    // Build 132, picked by Richard 2026-12-13: the health tile, in the right zone.
+    ("layout_migration_health", "health", "1x1", &["hidden-tray", "status", "clock"]),
 ];
 
 /// Widgets removed once from existing layouts (re-adding them from the picker sticks).
@@ -2386,6 +2388,13 @@ pub async fn sticky_delete(app: AppHandle, id: String) -> Result<Vec<crate::stic
 #[tauri::command]
 pub async fn sticky_set_out(app: AppHandle, id: String, out: bool) -> Result<Vec<crate::stickies::Sticky>, String> {
     crate::stickies::set_out(&app, &id, out)
+}
+
+/// Health tile: free and total GB of the system drive (one call, no sampling).
+#[tauri::command]
+pub async fn disk_free() -> Result<serde_json::Value, String> {
+    let (free, total) = telemetry::disk();
+    Ok(serde_json::json!({ "freeGb": free, "totalGb": total }))
 }
 
 /// Every note on the desktop comes to the front.
