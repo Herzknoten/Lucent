@@ -1,28 +1,32 @@
 /**
- * « Audio & Video » page, Video tab: the camera (live preview, picture controls and Windows Studio Effects, from
- * what the camera itself reports) and the displays (projection mode, main monitor, resolution, refresh rate,
- * rotation, HDR, brightness). Display layout changes undo themselves after 15 s unless kept.
+ * « Audio & Video » page, Video tab: the camera (picker, live preview, picture settings and Windows Studio
+ * Effects, from what the camera itself reports) and the displays (projection mode, linked brightness and its
+ * day / night schedule, then one card per monitor: brightness, contrast and input over DDC/CI, resolution,
+ * refresh rate, rotation, HDR, main monitor, turn off). Display layout changes undo themselves after 15 s unless
+ * kept. Build 109 (Richard, 2026-12-13: « ui is terrible for the newly made stuff »): rebuilt on panelKit.
  */
-import { Camera, Monitor as MonitorIcon, Moon, RotateCcw, Settings } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Camera, CameraOff, Contrast, Info, Monitor as MonitorIcon, Moon, RotateCcw, Settings, Sun } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc } from "../lib/ipc";
-import type { BrightnessSchedule, DisplaysState, MonitorDetails } from "../lib/ipc";
+import type { BrightnessSchedule, DisplayMonitor, DisplaysState, MonitorDetails } from "../lib/ipc";
+import { Disclosure, Divider, EmptyNote, GhostButton, PanelCard, Segmented, Select, SettingRow, SliderRow, Switch } from "./panelKit";
 
-const selectClass = "lb-focus min-w-0 flex-1 truncate rounded-md border-none px-2 py-1 text-[11.5px]";
-const selectStyle = { background: "var(--lb-track)", color: "var(--lb-text)" } as const;
+const iconBtn = "lb-icon-btn lb-focus h-6 w-6";
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="flex items-center gap-2 text-[11px]">
-      <span className="w-[96px] shrink-0 truncate lb-muted">{label}</span>
-      {children}
-    </label>
-  );
+function store(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* private storage: just not remembered */
+  }
 }
-
-function Toggle({ checked, onChange, testId, label }: { checked: boolean; onChange: (v: boolean) => void; testId?: string; label: string }) {
-  return <input data-testid={testId} type="checkbox" aria-label={label} checked={checked} onChange={(e) => onChange(e.target.checked)} style={{ accentColor: "var(--lb-accent)" }} />;
+function recall(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
 // ------------------------------------------------------------------------------------------------ camera
@@ -33,19 +37,45 @@ const RANGES = ["brightness", "contrast", "saturation", "sharpness", "exposureCo
 const MODES: Record<string, string> = { exposureMode: "exposureCompensation", whiteBalanceMode: "colorTemperature", focusMode: "focusDistance" };
 /** Windows Studio Effects as Chromium exposes them (only when the camera's driver offers them). */
 const EFFECTS = ["backgroundBlur", "eyeGazeCorrection", "faceFraming"] as const;
+const CAMERA_KEY = "lucent.camera.id";
 
 type Caps = Record<string, unknown>;
 type MediaRange = { min: number; max: number; step?: number };
 
-function CameraSection({ open, cameraApp }: { open: boolean; cameraApp: string | null }) {
+/** Video inputs, listed on their own (a camera busy in another app still shows) and again on every plug / unplug. */
+function useCameras(open: boolean): MediaDeviceInfo[] {
+  const [cams, setCams] = useState<MediaDeviceInfo[]>([]);
+  useEffect(() => {
+    const md = navigator.mediaDevices;
+    if (!open || !md?.enumerateDevices) return;
+    let live = true;
+    const list = () =>
+      md
+        .enumerateDevices()
+        .then((all) => live && setCams(all.filter((d) => d.kind === "videoinput" && d.deviceId)))
+        .catch(() => undefined);
+    void list();
+    md.addEventListener?.("devicechange", list);
+    return () => {
+      live = false;
+      md.removeEventListener?.("devicechange", list);
+    };
+  }, [open]);
+  return cams;
+}
+
+function CameraCard({ open, cameraApp, openPage }: { open: boolean; cameraApp: string | null; openPage: (uri: string) => void }) {
   const { t } = useI18n();
   const video = useRef<HTMLVideoElement | null>(null);
   const stream = useRef<MediaStream | null>(null);
-  const [cams, setCams] = useState<MediaDeviceInfo[]>([]);
-  const [camId, setCamId] = useState<string>("");
+  const cams = useCameras(open);
+  const [chosen, setChosen] = useState<string>(() => recall(CAMERA_KEY) ?? "");
+  // The remembered camera when it is plugged in, else whatever Windows gives first.
+  const camId = cams.some((c) => c.deviceId === chosen) ? chosen : "";
   const [caps, setCaps] = useState<Caps>({});
   const [values, setValues] = useState<Caps>({});
   const [error, setError] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -57,25 +87,23 @@ function CameraSection({ open, cameraApp }: { open: boolean; cameraApp: string |
     }
     const constraints: MediaStreamConstraints = { video: { ...(camId ? { deviceId: { exact: camId } } : {}), width: { ideal: 640 }, height: { ideal: 360 }, pan: true, tilt: true, zoom: true } as MediaTrackConstraints };
     md.getUserMedia(constraints)
-      .then(async (s) => {
+      .then((s) => {
         if (stopped) return s.getTracks().forEach((tr) => tr.stop());
         stream.current = s;
         if (video.current) video.current.srcObject = s;
         const track = s.getVideoTracks()[0];
         setCaps((track.getCapabilities?.() ?? {}) as Caps);
         setValues((track.getSettings?.() ?? {}) as Caps);
+        setActiveId((track.getSettings?.().deviceId as string) ?? "");
         setError(null);
-        const list = (await md.enumerateDevices()).filter((d) => d.kind === "videoinput");
-        if (!stopped) setCams(list);
-        if (!camId && track.getSettings().deviceId) setCamId(track.getSettings().deviceId as string);
       })
-      .catch((e) => !stopped && setError(e?.name === "NotFoundError" ? t("av.camNone") : errorMessage(e)));
+      .catch((e) => !stopped && setError(e?.name === "NotFoundError" ? t("av.camNone") : e?.name === "NotReadableError" ? t("av.camBusy") : errorMessage(e)));
     return () => {
       stopped = true;
       stream.current?.getTracks().forEach((tr) => tr.stop());
       stream.current = null;
     };
-  }, [open, camId, t]);
+  }, [open, camId, cams.length, t]);
 
   const apply = useCallback((key: string, value: unknown) => {
     const track = stream.current?.getVideoTracks()[0];
@@ -89,142 +117,149 @@ function CameraSection({ open, cameraApp }: { open: boolean; cameraApp: string |
     const r = range(key);
     return !!r && typeof r.min === "number" && typeof r.max === "number" && r.max > r.min;
   };
+  const effects = EFFECTS.filter((k) => Array.isArray(caps[k]) && (caps[k] as unknown[]).includes(true));
+  const modes = Object.keys(MODES).filter((m) => Array.isArray(caps[m]) && (caps[m] as string[]).includes("manual") && (caps[m] as string[]).includes("continuous"));
+  const ranges = RANGES.filter(isRange);
 
   return (
-    <div className="flex flex-col gap-1.5" data-testid="av-camera">
-      {cams.length > 1 && (
-        <select data-testid="av-camera-pick" aria-label={t("av.camera")} className={selectClass} style={selectStyle} value={camId} onChange={(e) => setCamId(e.target.value)}>
-          {cams.map((c, i) => (
-            <option key={c.deviceId} value={c.deviceId}>
-              {c.label || `${t("av.camera")} ${i + 1}`}
-            </option>
-          ))}
-        </select>
-      )}
-      <div className="relative overflow-hidden rounded-lg" style={{ background: "#000", aspectRatio: "16 / 9" }}>
-        <video ref={video} data-testid="av-camera-preview" autoPlay muted playsInline className="h-full w-full object-cover" style={{ transform: "scaleX(-1)" }} />
-        {error && <div className="absolute inset-0 flex items-center justify-center px-3 text-center text-[11px] text-white/80">{error}</div>}
-        {cameraApp && <div className="absolute start-1.5 top-1.5 rounded px-1.5 py-0.5 text-[10px] text-white" style={{ background: "rgba(0,0,0,.55)" }}>{t("av.camInUse", { app: cameraApp })}</div>}
+    <PanelCard
+      testId="av-camera"
+      icon={<Camera size={14} />}
+      title={t("av.camera")}
+      actions={
+        <button className={iconBtn} title={t("av.camSettings")} aria-label={t("av.camSettings")} onClick={() => openPage("ms-settings:camera")}>
+          <Settings size={13} />
+        </button>
+      }
+    >
+      {cams.length > 0 ? (
+        <Select
+          wide
+          testId="av-camera-pick"
+          label={t("av.camera")}
+          value={camId || activeId || cams[0].deviceId}
+          options={cams.map((c, i) => ({ value: c.deviceId, label: c.label || `${t("av.camera")} ${i + 1}` }))}
+          onChange={(id) => {
+            setChosen(id);
+            store(CAMERA_KEY, id);
+          }}
+        />
+      ) : null}
+      <div className="relative overflow-hidden rounded-[10px]" style={{ background: "#000", aspectRatio: "16 / 9" }}>
+        <video ref={video} data-testid="av-camera-preview" autoPlay muted playsInline className="h-full w-full object-cover" style={{ transform: "scaleX(-1)", opacity: error ? 0 : 1 }} />
+        {error && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-4 text-center text-[11px] text-white/75">
+            <CameraOff size={20} />
+            {error}
+          </div>
+        )}
+        {cameraApp && (
+          <div className="absolute start-2 top-2 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-white" style={{ background: "rgba(0,0,0,.6)" }}>
+            {t("av.camInUse", { app: cameraApp })}
+          </div>
+        )}
       </div>
-      {EFFECTS.filter((k) => Array.isArray(caps[k]) && (caps[k] as unknown[]).includes(true)).map((k) => (
-        <Row key={k} label={t(`av.fx.${k}` as "av.fx.backgroundBlur")}>
-          <span className="flex-1" />
-          <Toggle testId={`av-fx-${k}`} label={t(`av.fx.${k}` as "av.fx.backgroundBlur")} checked={values[k] === true} onChange={(v) => apply(k, v)} />
-        </Row>
+      {effects.map((k) => (
+        <SettingRow key={k} label={t(`av.fx.${k}` as "av.fx.backgroundBlur")}>
+          <Switch testId={`av-fx-${k}`} label={t(`av.fx.${k}` as "av.fx.backgroundBlur")} checked={values[k] === true} onChange={(v) => apply(k, v)} />
+        </SettingRow>
       ))}
-      {Object.entries(MODES)
-        .filter(([mode]) => Array.isArray(caps[mode]) && (caps[mode] as string[]).includes("manual") && (caps[mode] as string[]).includes("continuous"))
-        .map(([mode]) => (
-          <Row key={mode} label={t(`av.cam.${mode}` as "av.cam.exposureMode")}>
-            <span className="flex-1 text-[10.5px] lb-muted">{values[mode] === "manual" ? t("av.manual") : t("av.auto")}</span>
-            <Toggle label={t(`av.cam.${mode}` as "av.cam.exposureMode")} checked={values[mode] !== "manual"} onChange={(auto) => apply(mode, auto ? "continuous" : "manual")} />
-          </Row>
-        ))}
-      {RANGES.filter(isRange).map((k) => {
-        const r = range(k)!;
-        const freedBy = Object.entries(MODES).find(([, v]) => v === k)?.[0];
-        const locked = freedBy !== undefined && values[freedBy] !== "manual" && k !== "exposureCompensation";
-        return (
-          <Row key={k} label={t(`av.cam.${k}` as "av.cam.brightness")}>
-            <input
-              type="range"
-              data-testid={`av-cam-${k}`}
-              min={r.min}
-              max={r.max}
-              step={r.step || (r.max - r.min) / 100}
-              value={Number(values[k] ?? r.min)}
-              disabled={locked}
-              onChange={(e) => apply(k, Number(e.target.value))}
-              className="lb-range min-w-0 flex-1"
-              style={{ accentColor: "var(--lb-accent)", opacity: locked ? 0.45 : 1 }}
-              aria-label={t(`av.cam.${k}` as "av.cam.brightness")}
-            />
-          </Row>
-        );
-      })}
-    </div>
+      {(modes.length > 0 || ranges.length > 0) && (
+        <Disclosure label={t("av.adjustments")} testId="av-cam-adjust">
+          {modes.map((mode) => (
+            <SettingRow key={mode} label={t(`av.cam.${mode}` as "av.cam.exposureMode")}>
+              <Switch label={t(`av.cam.${mode}` as "av.cam.exposureMode")} checked={values[mode] !== "manual"} onChange={(auto) => apply(mode, auto ? "continuous" : "manual")} />
+            </SettingRow>
+          ))}
+          {ranges.map((k) => {
+            const r = range(k)!;
+            const freedBy = Object.entries(MODES).find(([, v]) => v === k)?.[0];
+            const locked = freedBy !== undefined && values[freedBy] !== "manual" && k !== "exposureCompensation";
+            const v = Number(values[k] ?? r.min);
+            return (
+              <SliderRow
+                key={k}
+                testId={`av-cam-${k}`}
+                label={t(`av.cam.${k}` as "av.cam.brightness")}
+                min={r.min}
+                max={r.max}
+                step={r.step || (r.max - r.min) / 100}
+                value={v}
+                disabled={locked}
+                format={(x) => `${Math.round(((x - r.min) / (r.max - r.min)) * 100)}%`}
+                onChange={(x) => apply(k, x)}
+              />
+            );
+          })}
+        </Disclosure>
+      )}
+    </PanelCard>
   );
 }
 
 // ------------------------------------------------------------------------------------------------ displays
 
 const TOPOLOGIES = ["internal", "clone", "extend", "external"] as const;
-
 const LINK_KEY = "lucent.brightness.linked";
 
 /** Contrast and input source of one external monitor (DDC/CI). Read once when shown: the bus is slow. */
 function MonitorDdc({ id }: { id: string }) {
   const { t } = useI18n();
   const [d, setD] = useState<MonitorDetails | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
-    ipc.monitorDetails(id).then((x) => live && setD(x)).catch((e) => live && setError(errorMessage(e)));
+    ipc.monitorDetails(id).then((x) => live && setD(x)).catch(() => live && setFailed(true));
     return () => {
       live = false;
     };
   }, [id]);
   const timer = useRef<number | undefined>(undefined);
-  if (error) return null;
-  if (!d) return <div className="px-0.5 text-[10.5px] lb-muted">{t("av.ddcReading")}</div>;
+  if (failed || (d && d.contrast == null && d.inputs.length < 2)) return <EmptyNote icon={<Info size={11} />}>{t("av.noDdc")}</EmptyNote>;
+  if (!d) return <EmptyNote>{t("av.ddcReading")}</EmptyNote>;
   return (
     <>
       {d.contrast != null && (
-        <Row label={t("av.contrast")}>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={d.contrast}
-            className="lb-range min-w-0 flex-1"
-            style={{ accentColor: "var(--lb-accent)" }}
-            aria-label={t("av.contrast")}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              setD({ ...d, contrast: v });
-              // The bus is slow: send the value once the slider rests.
-              window.clearTimeout(timer.current);
-              timer.current = window.setTimeout(() => void ipc.monitorSetContrast(id, v).catch(() => undefined), 150);
-            }}
-          />
-        </Row>
+        <SliderRow
+          icon={<Contrast size={12} />}
+          label={t("av.contrast")}
+          value={d.contrast}
+          onChange={(v) => {
+            setD({ ...d, contrast: v });
+            // The bus is slow: send the value once the slider rests.
+            window.clearTimeout(timer.current);
+            timer.current = window.setTimeout(() => void ipc.monitorSetContrast(id, v).catch(() => undefined), 150);
+          }}
+        />
       )}
       {d.inputs.length > 1 && (
-        <Row label={t("av.monitorInput")}>
-          <select
-            data-testid="av-input"
-            className={selectClass}
-            style={selectStyle}
-            value={d.input ?? ""}
+        <SettingRow label={t("av.monitorInput")}>
+          <Select
+            testId="av-input"
+            label={t("av.monitorInput")}
             title={t("av.inputHint")}
-            onChange={(e) => {
-              const code = Number(e.target.value);
+            value={d.input ?? ""}
+            placeholder="–"
+            options={d.inputs.map((i) => ({ value: i.code, label: i.name }))}
+            onChange={(code) => {
               setD({ ...d, input: code });
-              void ipc.monitorSetInput(id, code).catch((err) => setError(errorMessage(err)));
+              void ipc.monitorSetInput(id, code).catch(() => setFailed(true));
             }}
-          >
-            {d.input == null && <option value="">–</option>}
-            {d.inputs.map((i) => (
-              <option key={i.code} value={i.code}>
-                {i.name}
-              </option>
-            ))}
-          </select>
-        </Row>
+          />
+        </SettingRow>
       )}
     </>
   );
 }
 
-/** Day / night brightness for every screen; applied only when the phase changes, so a manual change stays. */
-function BrightnessScheduleRow() {
+/** Linked brightness and the day / night schedule, for every screen at once. */
+function BrightnessCard({ linkable, linked, setLinked }: { linkable: boolean; linked: boolean; setLinked: (v: boolean) => void }) {
   const { t } = useI18n();
   const [s, setS] = useState<BrightnessSchedule | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     ipc.brightnessScheduleGet().then(setS).catch(() => undefined);
   }, []);
-  if (!s) return null;
   const save = (next: BrightnessSchedule) => {
     setS(next);
     ipc
@@ -232,61 +267,131 @@ function BrightnessScheduleRow() {
       .then((x) => (setS(x), setError(null)))
       .catch((e) => setError(errorMessage(e)));
   };
-  const field = "lb-focus rounded-md border-none px-1.5 py-0.5 text-[11px]";
+  const field = "lb-focus h-[26px] rounded-[7px] border-none px-2 text-[11.5px] tabular-nums";
+  const fieldStyle = { background: "var(--lb-track)", color: "var(--lb-text)" } as const;
   return (
-    <div className="flex flex-col gap-1 rounded-lg px-2 py-1.5" style={{ border: "1px solid var(--lb-track)" }}>
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[11px] lb-muted">{t("av.schedule")}</span>
-        <Toggle testId="av-schedule" label={t("av.schedule")} checked={s.on} onChange={(on) => save({ ...s, on })} />
-      </div>
-      {s.on && (
-        <div className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1 text-[11px]">
+    <PanelCard testId="av-brightness-card" icon={<Sun size={14} />} title={t("av.brightness")}>
+      {linkable && (
+        <SettingRow label={t("av.linkBrightness")} hint={t("av.linkHint")}>
+          <Switch testId="av-link-brightness" label={t("av.linkBrightness")} checked={linked} onChange={setLinked} />
+        </SettingRow>
+      )}
+      {s && (
+        <SettingRow label={t("av.schedule")} hint={t("av.scheduleHint")}>
+          <Switch testId="av-schedule" label={t("av.schedule")} checked={s.on} onChange={(on) => save({ ...s, on })} />
+        </SettingRow>
+      )}
+      {s?.on && (
+        <div className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1.5 text-[11.5px]">
           {(["day", "night"] as const).map((k) => (
             <div key={k} className="contents">
-              <span className="lb-muted">{t(k === "day" ? "av.day" : "av.night")}</span>
-              <input
-                type="time"
-                className={field}
-                style={selectStyle}
-                value={k === "day" ? s.dayAt : s.nightAt}
-                onChange={(e) => save(k === "day" ? { ...s, dayAt: e.target.value } : { ...s, nightAt: e.target.value })}
-              />
+              <span className="flex items-center gap-1.5 lb-muted">
+                {k === "day" ? <Sun size={12} /> : <Moon size={12} />}
+                {t(k === "day" ? "av.day" : "av.night")}
+              </span>
+              <input type="time" className={field} style={fieldStyle} value={k === "day" ? s.dayAt : s.nightAt} onChange={(e) => save(k === "day" ? { ...s, dayAt: e.target.value } : { ...s, nightAt: e.target.value })} />
               <span className="flex items-center gap-1">
                 <input
                   type="number"
                   min={0}
                   max={100}
-                  className={`${field} w-[52px]`}
-                  style={selectStyle}
+                  className={`${field} w-[54px] text-end`}
+                  style={fieldStyle}
                   value={k === "day" ? s.day : s.night}
                   onChange={(e) => {
                     const v = Math.max(0, Math.min(100, Math.round(Number(e.target.value) || 0)));
                     save(k === "day" ? { ...s, day: v } : { ...s, night: v });
                   }}
                 />
-                %
+                <span className="lb-muted">%</span>
               </span>
             </div>
           ))}
         </div>
       )}
-      {error && <div className="text-[10.5px]" style={{ color: "#f85149" }}>{error}</div>}
-    </div>
+      {error && <EmptyNote>{error}</EmptyNote>}
+    </PanelCard>
   );
 }
 
-function DisplaysSection({ open }: { open: boolean }) {
+function MonitorCard({ m, state, busy, act, setBrightness }: { m: DisplayMonitor; state: DisplaysState; busy: boolean; act: (p: Promise<unknown>) => void; setBrightness: (m: DisplayMonitor, v: number) => void }) {
+  const { t } = useI18n();
+  const res = `${m.width}x${m.height}`;
+  const resolutions = m.resolutions.some(([w, h]) => w === m.width && h === m.height) ? m.resolutions : [[m.width, m.height], ...m.resolutions];
+  const many = state.monitors.length > 1;
+  return (
+    <PanelCard
+      testId="av-monitor"
+      icon={<MonitorIcon size={14} />}
+      title={
+        <span className="flex items-center gap-1.5">
+          <span className="truncate">{m.name}</span>
+          {m.primary && many && <span className="lb-chip">{t("av.main")}</span>}
+        </span>
+      }
+      subtitle={`${m.width} × ${m.height} · ${m.refresh} Hz`}
+      actions={
+        many && (
+          <>
+            {!m.primary && (
+              <GhostButton testId="av-make-main" disabled={busy} onClick={() => act(ipc.displaySetPrimary(m.device))}>
+                {t("av.makeMain")}
+              </GhostButton>
+            )}
+            <GhostButton testId="av-detach" disabled={busy} title={t("av.detachHint")} onClick={() => act(ipc.displayDetach(m.device))}>
+              {t("av.detach")}
+            </GhostButton>
+          </>
+        )
+      }
+    >
+      {m.brightnessId && m.brightness != null ? (
+        <SliderRow icon={<Sun size={12} />} testId="av-brightness" label={t("av.brightness")} value={m.brightness} onChange={(v) => setBrightness(m, v)} />
+      ) : (
+        <EmptyNote icon={<Info size={11} />}>{t("av.noBrightness")}</EmptyNote>
+      )}
+      {m.brightnessId?.startsWith("ddc:") && <MonitorDdc id={m.brightnessId} />}
+      <Divider />
+      <SettingRow label={t("av.resolution")}>
+        <Select
+          testId="av-resolution"
+          label={t("av.resolution")}
+          disabled={busy}
+          value={res}
+          options={resolutions.map(([w, h]) => ({ value: `${w}x${h}`, label: `${w} × ${h}` }))}
+          onChange={(v) => {
+            const [w, h] = v.split("x").map(Number);
+            act(ipc.displaySetMode(m.device, w, h, 0));
+          }}
+        />
+      </SettingRow>
+      {m.refreshes.length > 1 && (
+        <SettingRow label={t("av.refresh")}>
+          <Select testId="av-refresh" label={t("av.refresh")} disabled={busy} value={m.refresh} options={m.refreshes.map((r) => ({ value: r, label: `${r} Hz` }))} onChange={(r) => act(ipc.displaySetMode(m.device, m.width, m.height, r))} />
+        </SettingRow>
+      )}
+      <SettingRow label={t("av.rotation")}>
+        <Select testId="av-rotation" label={t("av.rotation")} disabled={busy} value={m.orientation} options={[0, 1, 2, 3].map((o) => ({ value: o, label: t(`av.rot${o}` as "av.rot0") }))} onChange={(o) => act(ipc.displaySetOrientation(m.device, o))} />
+      </SettingRow>
+      {m.hdrSupported && (
+        <SettingRow label="HDR">
+          <Switch testId="av-hdr" label="HDR" checked={m.hdrOn} onChange={(v) => act(ipc.displaySetHdr(m.device, v))} />
+        </SettingRow>
+      )}
+    </PanelCard>
+  );
+}
+
+function Displays({ open, openPage }: { open: boolean; openPage: (uri: string) => void }) {
   const { t } = useI18n();
   const [state, setState] = useState<DisplaysState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [linked, setLinked] = useState(() => {
-    try {
-      return localStorage.getItem(LINK_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [linked, setLinkedState] = useState(() => recall(LINK_KEY) === "1");
+  const setLinked = (v: boolean) => {
+    setLinkedState(v);
+    store(LINK_KEY, v ? "1" : "0");
+  };
 
   const load = useCallback(() => {
     ipc
@@ -312,188 +417,74 @@ function DisplaysSection({ open }: { open: boolean }) {
       });
   };
 
-  if (!state) return <div className="px-1 py-3 text-[11px] lb-muted">{error ?? t("common.loading")}</div>;
-  const multi = state.monitors.length > 1 || state.topology === "clone";
+  const setBrightness = (m: DisplayMonitor, v: number) => {
+    if (!state) return;
+    // Linked: every screen follows (build 104).
+    const follows = (x: DisplayMonitor) => x.device === m.device || (linked && !!x.brightnessId && x.brightness != null);
+    setState({ ...state, monitors: state.monitors.map((x) => (follows(x) ? { ...x, brightness: v } : x)) });
+    for (const x of state.monitors) if (follows(x) && x.brightnessId) void ipc.setBrightness(x.brightnessId, v).catch(() => undefined);
+  };
+
+  const header = (
+    <PanelCard
+      testId="av-displays"
+      icon={<MonitorIcon size={14} />}
+      title={t("av.displays")}
+      actions={
+        <>
+          <button className={iconBtn} title={t("av.nightLight")} aria-label={t("av.nightLight")} onClick={() => openPage("ms-settings:nightlight")}>
+            <Moon size={13} />
+          </button>
+          <button className={iconBtn} title={t("av.displaySettings")} aria-label={t("av.displaySettings")} onClick={() => openPage("ms-settings:display")}>
+            <Settings size={13} />
+          </button>
+        </>
+      }
+    >
+      {!state && <EmptyNote>{error ?? t("common.loading")}</EmptyNote>}
+      {state && (state.monitors.length > 1 || state.topology === "clone") && (
+        <Segmented
+          label={t("av.projection")}
+          testIdPrefix="av-topo-"
+          columns={2}
+          disabled={busy}
+          value={(state.topology || "extend") as (typeof TOPOLOGIES)[number]}
+          options={TOPOLOGIES.map((tp) => ({ value: tp, label: t(`av.topo.${tp}` as "av.topo.extend") }))}
+          onChange={(tp) => act(ipc.displaySetTopology(tp))}
+        />
+      )}
+      {error && state && <EmptyNote>{error}</EmptyNote>}
+    </PanelCard>
+  );
 
   return (
-    <div className="flex flex-col gap-2" data-testid="av-displays">
-      {state.pending > 0 && (
-        <div data-testid="av-display-pending" className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11px]" style={{ background: "var(--lb-track)" }}>
-          <span className="flex-1">{t("av.keepDisplay", { n: String(state.pending) })}</span>
-          <button className="lb-focus rounded-md border-none px-2 py-0.5 text-[11px] font-semibold" style={{ background: "var(--lb-accent)", color: "#fff" }} onClick={() => act(ipc.displayConfirm())}>
-            {t("av.keep")}
-          </button>
-          <button className="lb-focus rounded-md border-none px-2 py-0.5 text-[11px]" style={selectStyle} onClick={() => act(ipc.displayRevert())}>
-            <RotateCcw size={11} className="me-1 inline" />
-            {t("av.revert")}
-          </button>
-        </div>
-      )}
-      {error && <div className="text-[11px]" style={{ color: "#f85149" }}>{error}</div>}
-      {multi && (
-        <div className="grid grid-cols-2 gap-1" role="radiogroup" aria-label={t("av.projection")}>
-          {TOPOLOGIES.map((tp) => (
-            <button
-              key={tp}
-              data-testid={`av-topo-${tp}`}
-              role="radio"
-              aria-checked={state.topology === tp}
-              disabled={busy}
-              className="lb-focus rounded-md border-none px-1 py-1 text-[10.5px] leading-tight"
-              style={state.topology === tp ? { background: "var(--lb-accent)", color: "#fff" } : selectStyle}
-              onClick={() => state.topology !== tp && act(ipc.displaySetTopology(tp))}
-            >
-              {t(`av.topo.${tp}` as "av.topo.extend")}
-            </button>
-          ))}
-        </div>
-      )}
-      {state.monitors.filter((m) => m.brightnessId).length > 1 && (
-        <Row label={t("av.linkBrightness")}>
-          <span className="flex-1" />
-          <Toggle
-            testId="av-link-brightness"
-            label={t("av.linkBrightness")}
-            checked={linked}
-            onChange={(v) => {
-              setLinked(v);
-              try {
-                localStorage.setItem(LINK_KEY, v ? "1" : "0");
-              } catch {
-                /* storage unavailable */
-              }
-            }}
-          />
-        </Row>
-      )}
-      {state.monitors.some((m) => m.brightnessId) && <BrightnessScheduleRow />}
-      {state.monitors.map((m) => {
-        const res = `${m.width}x${m.height}`;
-        return (
-          <div key={m.device} data-testid="av-monitor" className="flex flex-col gap-1 rounded-lg px-2 py-1.5" style={{ border: "1px solid var(--lb-track)" }}>
-            <div className="flex items-center gap-2">
-              <MonitorIcon size={14} className="shrink-0 lb-muted" />
-              <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold">{m.name}</span>
-              {m.primary ? (
-                <span className="rounded px-1.5 py-0.5 text-[9.5px] font-semibold" style={{ background: "var(--lb-track)" }}>
-                  {t("av.main")}
-                </span>
-              ) : (
-                state.monitors.length > 1 && (
-                  <button data-testid="av-make-main" disabled={busy} className="lb-focus rounded-md border-none px-1.5 py-0.5 text-[10px]" style={selectStyle} onClick={() => act(ipc.displaySetPrimary(m.device))}>
-                    {t("av.makeMain")}
-                  </button>
-                )
-              )}
-              {state.monitors.length > 1 && (
-                <button
-                  data-testid="av-detach"
-                  disabled={busy}
-                  className="lb-focus rounded-md border-none px-1.5 py-0.5 text-[10px]"
-                  style={selectStyle}
-                  title={t("av.detachHint")}
-                  onClick={() => act(ipc.displayDetach(m.device))}
-                >
-                  {t("av.detach")}
-                </button>
-              )}
-            </div>
-            {m.brightnessId && m.brightness != null && (
-              <Row label={t("av.brightness")}>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={m.brightness}
-                  className="lb-range min-w-0 flex-1"
-                  style={{ accentColor: "var(--lb-accent)" }}
-                  aria-label={t("av.brightness")}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    // Linked: every screen follows (build 104).
-                    const follows = (x: (typeof state.monitors)[number]) => x.device === m.device || (linked && !!x.brightnessId && x.brightness != null);
-                    setState({ ...state, monitors: state.monitors.map((x) => (follows(x) ? { ...x, brightness: v } : x)) });
-                    for (const x of state.monitors) if (follows(x) && x.brightnessId) void ipc.setBrightness(x.brightnessId, v).catch(() => undefined);
-                  }}
-                />
-              </Row>
-            )}
-            {m.brightnessId?.startsWith("ddc:") && <MonitorDdc id={m.brightnessId} />}
-            <Row label={t("av.resolution")}>
-              <select
-                data-testid="av-resolution"
-                className={selectClass}
-                style={selectStyle}
-                disabled={busy}
-                value={res}
-                onChange={(e) => {
-                  const [w, h] = e.target.value.split("x").map(Number);
-                  act(ipc.displaySetMode(m.device, w, h, 0));
-                }}
-              >
-                {(m.resolutions.some(([w, h]) => w === m.width && h === m.height) ? m.resolutions : [[m.width, m.height], ...m.resolutions]).map(([w, h]) => (
-                  <option key={`${w}x${h}`} value={`${w}x${h}`}>
-                    {w} × {h}
-                  </option>
-                ))}
-              </select>
-            </Row>
-            {m.refreshes.length > 1 && (
-              <Row label={t("av.refresh")}>
-                <select data-testid="av-refresh" className={selectClass} style={selectStyle} disabled={busy} value={m.refresh} onChange={(e) => act(ipc.displaySetMode(m.device, m.width, m.height, Number(e.target.value)))}>
-                  {m.refreshes.map((r) => (
-                    <option key={r} value={r}>
-                      {r} Hz
-                    </option>
-                  ))}
-                </select>
-              </Row>
-            )}
-            <Row label={t("av.rotation")}>
-              <select data-testid="av-rotation" className={selectClass} style={selectStyle} disabled={busy} value={m.orientation} onChange={(e) => act(ipc.displaySetOrientation(m.device, Number(e.target.value)))}>
-                {[0, 1, 2, 3].map((o) => (
-                  <option key={o} value={o}>
-                    {t(`av.rot${o}` as "av.rot0")}
-                  </option>
-                ))}
-              </select>
-            </Row>
-            {m.hdrSupported && (
-              <Row label="HDR">
-                <span className="flex-1" />
-                <Toggle testId="av-hdr" label="HDR" checked={m.hdrOn} onChange={(v) => act(ipc.displaySetHdr(m.device, v))} />
-              </Row>
-            )}
+    <>
+      {state && state.pending > 0 && (
+        <section data-testid="av-display-pending" className="lb-pcard" data-tone="accent">
+          <span className="text-[11.5px] font-semibold leading-snug">{t("av.keepDisplay", { n: String(state.pending) })}</span>
+          <div className="flex justify-end gap-1">
+            <GhostButton onClick={() => act(ipc.displayRevert())}>
+              <RotateCcw size={11} />
+              {t("av.revert")}
+            </GhostButton>
+            <GhostButton tone="accent" onClick={() => act(ipc.displayConfirm())}>
+              {t("av.keep")}
+            </GhostButton>
           </div>
-        );
-      })}
-    </div>
+        </section>
+      )}
+      {header}
+      {state && state.monitors.some((m) => m.brightnessId) && <BrightnessCard linkable={state.monitors.filter((m) => m.brightnessId).length > 1} linked={linked} setLinked={setLinked} />}
+      {state?.monitors.map((m) => <MonitorCard key={m.device} m={m} state={state} busy={busy} act={act} setBrightness={setBrightness} />)}
+    </>
   );
 }
 
 export function AvVideoTab({ open, openPage, cameraApp }: { open: boolean; openPage: (uri: string) => void; cameraApp: string | null }) {
-  const { t } = useI18n();
   return (
     <div className="flex flex-col gap-2 px-1.5 py-1">
-      <div className="flex items-center gap-2 text-[10.5px] font-semibold uppercase tracking-wide lb-muted">
-        <Camera size={12} />
-        <span className="flex-1">{t("av.camera")}</span>
-        <button className="lb-icon-btn lb-focus h-6 w-6" title={t("av.camSettings")} aria-label={t("av.camSettings")} onClick={() => openPage("ms-settings:camera")}>
-          <Settings size={12} />
-        </button>
-      </div>
-      <CameraSection open={open} cameraApp={cameraApp} />
-      <div className="mt-1 flex items-center gap-2 text-[10.5px] font-semibold uppercase tracking-wide lb-muted">
-        <MonitorIcon size={12} />
-        <span className="flex-1">{t("av.displays")}</span>
-        <button className="lb-icon-btn lb-focus h-6 w-6" title={t("av.nightLight")} aria-label={t("av.nightLight")} onClick={() => openPage("ms-settings:nightlight")}>
-          <Moon size={12} />
-        </button>
-        <button className="lb-icon-btn lb-focus h-6 w-6" title={t("av.displaySettings")} aria-label={t("av.displaySettings")} onClick={() => openPage("ms-settings:display")}>
-          <Settings size={12} />
-        </button>
-      </div>
-      <DisplaysSection open={open} />
+      <CameraCard open={open} cameraApp={cameraApp} openPage={openPage} />
+      <Displays open={open} openPage={openPage} />
     </div>
   );
 }

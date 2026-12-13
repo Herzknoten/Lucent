@@ -95,6 +95,9 @@ export function wheelStep(deltaY: number, msSinceLast: number): number {
  * non-passive so it can preventDefault (the popover must not scroll while a slider is under the
  * cursor) and stop propagation (the dock must not scroll horizontally either).
  */
+/** How long the pointer rests on a slider before the mouse wheel adjusts it instead of scrolling the page. */
+const WHEEL_REST_MS = 400;
+
 export function VolumeSlider(props: {
   value: number;
   onChange: (v: number) => void;
@@ -111,7 +114,20 @@ export function VolumeSlider(props: {
     const el = ref.current;
     if (!el) return;
     let last = 0;
+    // Richard's laptop mic was found at 4 % (2026-12-13): a scroll through the Audio & video page passing over the
+    // microphone slider turned it down. The wheel belongs to a slider only once the pointer has rested on it; a
+    // wheel that arrives with the pointer just passing over scrolls the page as usual.
+    let enteredAt = Number.POSITIVE_INFINITY;
+    const onEnter = () => (enteredAt = performance.now());
+    const onLeave = () => (enteredAt = Number.POSITIVE_INFINITY);
+    el.addEventListener("pointerenter", onEnter);
+    el.addEventListener("pointerleave", onLeave);
     const onWheel = (e: WheelEvent) => {
+      if (performance.now() - enteredAt < WHEEL_REST_MS || enteredAt === Number.POSITIVE_INFINITY) {
+        // Still passing: the page scrolls; a wheel kept up here pushes the rest window forward.
+        enteredAt = performance.now();
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       const now = performance.now();
@@ -120,7 +136,11 @@ export function VolumeSlider(props: {
       if (step) stepRef.current(step);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("pointerenter", onEnter);
+      el.removeEventListener("pointerleave", onLeave);
+    };
   }, []);
   return (
     <input

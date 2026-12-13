@@ -118,10 +118,13 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
         </div>
       </WidgetCard>
       <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={340} testId="claude-sessions-flyout">
-        <div className="mb-1 flex items-baseline justify-between gap-2 px-1">
-          <span className="shrink-0 font-semibold">Claude sessions</span>
-          <span className="text-[11px] lb-muted" title="Win+Alt+C goes to the session waiting longest for you; press again for the next">
-            {all.length} live · Win+Alt+C
+        <div className="mb-2 flex items-center justify-between gap-2 px-1">
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate text-[13px] font-semibold leading-tight">Claude sessions</span>
+            <span className="text-[10.5px] leading-tight lb-muted">{all.length} running</span>
+          </span>
+          <span className="lb-kbd" title="Goes to the session waiting longest for you; press again for the next">
+            Win+Alt+C
           </span>
         </div>
         {data?.remoteError && <div className="px-1 pb-1 text-[11px]" style={{ color: "var(--lb-red)" }}>rec-dev unreachable: {data.remoteError}</div>}
@@ -134,15 +137,17 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
         ) : (
           <div className="flex max-h-[420px] flex-col overflow-y-auto">
             {inbox.length > 0 && (
-              <div className="mb-1 flex flex-col border-0 border-b border-solid pb-1" style={{ borderColor: "color-mix(in srgb, var(--lb-text) 12%, transparent)" }} data-testid="sessions-inbox">
-                <div className="px-2 pb-0.5 text-[10.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--lb-amber)" }}>
-                  Needs you · {inbox.length}
+              <section className="lb-inbox mb-2 flex flex-col gap-0.5" data-testid="sessions-inbox">
+                <div className="flex items-center gap-2 px-2 pb-0.5 pt-1">
+                  <span className="flex-1 text-[12px] font-semibold">Needs you</span>
+                  <span className="lb-inbox-count">{inbox.length}</span>
                 </div>
                 {inbox.map((s) => (
                   <InboxRow key={s.id} s={s} />
                 ))}
-              </div>
+              </section>
             )}
+            {inbox.length > 0 && <div className="px-2 pb-0.5 text-[11px] font-semibold lb-muted">All sessions</div>}
             {nodes.map((n) => (
               <Group key={n.session.id} node={n} />
             ))}

@@ -4,7 +4,7 @@
  * mute, Listen), every app with its live meter, volume, mute and output routing, and Windows' call ducking.
  * Meters run only while the tab is open (`av:levels`, about 20 per second).
  */
-import { ArrowLeft, Ear, Mic, MicOff, Settings, Volume2, VolumeX } from "lucide-react";
+import { AppWindow, ArrowLeft, Ear, Mic, MicOff, Phone, Settings, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
@@ -12,6 +12,7 @@ import type { AvMixerState } from "../lib/ipc";
 import { setAudio, useAudio, VolumeSlider } from "../widgets/VolumeWidget";
 import { AppIcon } from "./AppIcon";
 import { AvVideoTab } from "./AvVideoTab";
+import { EmptyNote, GhostButton, PanelCard, Segmented, Select, SettingRow, Switch } from "./panelKit";
 import { MeterProcessor, type MeterReading } from "../lib/meter";
 
 const SILENT: MeterReading = { fill: 0, hold: 0, db: -60, floor: -60, open: false };
@@ -50,35 +51,16 @@ function Meter({ reading, testId }: { reading: MeterReading; testId?: string }) 
   );
 }
 
-function Section({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
+function Section({ title, children, right, icon }: { title: string; children: ReactNode; right?: ReactNode; icon?: ReactNode }) {
   return (
-    <div className="flex flex-col gap-1 px-1.5 py-1">
-      <div className="flex items-center gap-2">
-        <span className="flex-1 text-[10.5px] font-semibold uppercase tracking-wide lb-muted">{title}</span>
-        {right}
-      </div>
+    <PanelCard title={title} actions={right} icon={icon}>
       {children}
-    </div>
+    </PanelCard>
   );
 }
 
 function DeviceSelect({ value, options, onPick, label, testId }: { value: string; options: { id: string; name: string }[]; onPick: (id: string) => void; label: string; testId: string }) {
-  return (
-    <select
-      data-testid={testId}
-      aria-label={label}
-      className="lb-focus w-full truncate rounded-md border-none px-2 py-1 text-[11.5px]"
-      style={{ background: "var(--lb-track)", color: "var(--lb-text)" }}
-      value={value}
-      onChange={(e) => onPick(e.target.value)}
-    >
-      {options.map((o) => (
-        <option key={o.id} value={o.id}>
-          {o.name}
-        </option>
-      ))}
-    </select>
-  );
+  return <Select wide testId={testId} label={label} value={value} options={options.map((o) => ({ value: o.id, label: o.name }))} onChange={onPick} />;
 }
 
 
@@ -173,20 +155,8 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
           <Settings size={14} />
         </button>
       </div>
-      <div className="mx-1.5 mb-1 mt-0.5 grid grid-cols-2 gap-1 rounded-lg p-0.5" role="tablist" style={{ background: "var(--lb-track)" }}>
-        {(["audio", "video"] as const).map((k) => (
-          <button
-            key={k}
-            role="tab"
-            data-testid={`av-tab-${k}`}
-            aria-selected={tab === k}
-            className="lb-focus rounded-md border-none py-1 text-[11px] font-semibold"
-            style={tab === k ? { background: "var(--lb-accent)", color: "#fff" } : { background: "transparent", color: "var(--lb-text)" }}
-            onClick={() => pickTab(k)}
-          >
-            {t(k === "audio" ? "av.audio" : "av.video")}
-          </button>
-        ))}
+      <div className="mx-1.5 mb-1.5 mt-0.5">
+        <Segmented label={t("av.title")} testIdPrefix="av-tab-" value={tab} options={(["audio", "video"] as const).map((k) => ({ value: k, label: t(k === "audio" ? "av.audio" : "av.video") }))} onChange={pickTab} />
       </div>
       {error && <div className="px-2.5 py-1 text-[11px]" style={{ color: "#f85149" }}>{error}</div>}
       {tab === "video" ? (
@@ -194,8 +164,8 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
           <AvVideoTab open openPage={openPage} cameraApp={cameraApp} />
         </div>
       ) : (
-      <div className="flex max-h-[420px] flex-col gap-1 overflow-y-auto pb-1">
-        <Section title={t("volume.output")}>
+      <div className="flex max-h-[420px] flex-col gap-2 overflow-y-auto px-1.5 pb-1">
+        <Section title={t("volume.output")} icon={<Volume2 size={14} />}>
           <DeviceSelect testId="av-output" label={t("volume.output")} value={audio.deviceId} options={outputs.map((o) => ({ id: o.id, name: o.name || t("volume.unknownDevice") }))} onPick={(id) => act(ipc.audioSetDevice(id).then(setAudio))} />
           <div className="flex items-center gap-2">
             <button className="lb-icon-btn h-7 w-7 shrink-0" aria-label={audio.muted ? t("volume.unmute") : t("volume.mute")} onClick={() => act(ipc.audioSetMute(!audio.muted).then(setAudio))}>
@@ -234,7 +204,7 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
         </Section>
 
         {inputs.length > 0 && mix && (
-          <Section title={t("av.input")}>
+          <Section title={t("av.input")} icon={<Mic size={14} />}>
             <DeviceSelect testId="av-input" label={t("av.input")} value={defaultInput} options={inputs.map((o) => ({ id: o.id, name: o.name || t("volume.unknownDevice") }))} onPick={(id) => act(ipc.avSetInputDevice(id))} />
             <div className="flex items-center gap-2">
               <button data-testid="av-input-mute" className="lb-icon-btn h-7 w-7 shrink-0" aria-label={mix.inputMuted ? t("volume.unmute") : t("volume.mute")} onClick={() => act(ipc.avSetInputMute(!mix.inputMuted))}>
@@ -256,39 +226,29 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
               <span className="w-8 shrink-0 text-end text-[11px] font-semibold tabular-nums">{mix.inputVolume}%</span>
             </div>
             {mix.listen != null && (
-              <label className="flex items-center gap-2 px-1 text-[11px]">
-                <Ear size={13} className="shrink-0 lb-muted" />
-                <span className="flex-1">{t("av.listen")}</span>
-                <input data-testid="av-listen" type="checkbox" checked={mix.listen} onChange={(e) => act(ipc.avSetListen(e.target.checked))} style={{ accentColor: "var(--lb-accent)" }} />
-              </label>
+              <SettingRow label={<span className="flex items-center gap-1.5"><Ear size={12} className="lb-muted" />{t("av.listen")}</span>}>
+                <Switch testId="av-listen" label={t("av.listen")} checked={mix.listen} onChange={(v) => act(ipc.avSetListen(v))} />
+              </SettingRow>
             )}
           </Section>
         )}
 
-        <Section title={t("volume.apps")}>
-          {mix && mix.apps.length === 0 && <div className="px-1 py-2 text-[11px] lb-muted">{t("volume.noApps")}</div>}
+        <Section title={t("volume.apps")} icon={<AppWindow size={14} />}>
+          {mix && mix.apps.length === 0 && <EmptyNote>{t("volume.noApps")}</EmptyNote>}
           {mix?.apps.map((app) => (
             <div key={app.pid} data-testid="av-app" className="flex flex-col gap-0.5 rounded-lg px-1 py-1" style={{ opacity: app.active ? 1 : 0.75 }}>
               <div className="flex items-center gap-2">
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center">{app.isSystem ? <Volume2 size={16} className="lb-muted" /> : <AppIcon iconKey={app.iconKey} size={20} />}</span>
                 <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium">{app.isSystem ? t("volume.systemSounds") : app.name || app.exe}</span>
                 {mix.routing && !app.isSystem && (
-                  <select
-                    data-testid="av-route"
-                    aria-label={t("av.route")}
+                  <Select
+                    testId="av-route"
+                    label={t("av.route")}
                     title={t("av.route")}
-                    className="lb-focus max-w-[120px] truncate rounded-md border-none px-1.5 py-0.5 text-[10.5px]"
-                    style={{ background: "var(--lb-track)", color: "var(--lb-text)" }}
-                    value={app.route ?? ""}
-                    onChange={(e) => act(ipc.avSetAppRoute(app.pids, e.target.value || null))}
-                  >
-                    <option value="">{t("av.routeDefault")}</option>
-                    {outputs.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.name || t("volume.unknownDevice")}
-                      </option>
-                    ))}
-                  </select>
+                    value={app.route ?? "__default"}
+                    options={[{ value: "__default", label: t("av.routeDefault") }, ...outputs.map((o) => ({ value: o.id, label: o.name || t("volume.unknownDevice") }))]}
+                    onChange={(id) => act(ipc.avSetAppRoute(app.pids, id === "__default" ? null : id))}
+                  />
                 )}
               </div>
               <div className="flex items-center gap-2">
@@ -306,25 +266,12 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
         </Section>
 
         {mix && (
-          <Section title={t("av.ducking")}>
-            <select
-              data-testid="av-ducking"
-              aria-label={t("av.ducking")}
-              className="lb-focus w-full rounded-md border-none px-2 py-1 text-[11.5px]"
-              style={{ background: "var(--lb-track)", color: "var(--lb-text)" }}
-              value={mix.ducking}
-              onChange={(e) => act(ipc.avSetDucking(Number(e.target.value)))}
-            >
-              {[0, 1, 2, 3].map((n) => (
-                <option key={n} value={n}>
-                  {t(`av.duck${n}` as "av.duck0")}
-                </option>
-              ))}
-            </select>
-            <button className="lb-row lb-focus mt-0.5 flex items-center gap-2 rounded-lg border-none bg-transparent px-1 py-1 text-start text-[11px] lb-muted" onClick={() => openPage("ms-settings:sound")}>
+          <Section title={t("av.ducking")} icon={<Phone size={14} />}>
+            <Select wide testId="av-ducking" label={t("av.ducking")} value={mix.ducking} options={[0, 1, 2, 3].map((n) => ({ value: n, label: t(`av.duck${n}` as "av.duck0") }))} onChange={(n) => act(ipc.avSetDucking(n))} />
+            <GhostButton onClick={() => openPage("ms-settings:sound")}>
               <Settings size={12} />
-              <span>{t("av.effects")}</span>
-            </button>
+              {t("av.effects")}
+            </GhostButton>
           </Section>
         )}
       </div>

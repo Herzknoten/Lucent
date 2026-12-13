@@ -188,9 +188,10 @@ pub fn last_ask<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
                                 }
                             }
                             let what = field("description").or_else(|| field("command").and_then(|c| first_line(&c))).or_else(|| field("file_path"));
+                            let verb = tool_verb(name);
                             return Some(clip(&match what {
-                                Some(w) => format!("{name}: {w}"),
-                                None => name.to_string(),
+                                Some(w) => format!("{verb}: {w}"),
+                                None => verb,
                             }));
                         }
                         Some("text") => {
@@ -410,6 +411,18 @@ pub fn merge(remote: Option<&Value>, local: Vec<Value>) -> Vec<Value> {
     all
 }
 
+/// A permission prompt in plain words (build 109: the inbox showed raw tool names, « Bash: … »).
+fn tool_verb(name: &str) -> String {
+    match name {
+        "Bash" | "PowerShell" => "Wants to run",
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => "Wants to edit",
+        "WebFetch" | "WebSearch" => "Wants to look online",
+        "Read" | "Glob" | "Grep" => "Wants to read",
+        _ => "Wants to use a tool",
+    }
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,7 +485,11 @@ mod tests {
         assert_eq!(last_ask([q.as_str()].into_iter()).as_deref(), Some("Ship build 97 now?"));
         // A permission prompt.
         let b = asst(json!([{"type": "tool_use", "name": "Bash", "input": {"command": "git push\nmore", "description": "Push the branch"}}]));
-        assert_eq!(last_ask([b.as_str()].into_iter()).as_deref(), Some("Bash: Push the branch"));
+        assert_eq!(last_ask([b.as_str()].into_iter()).as_deref(), Some("Wants to run: Push the branch"));
+        let e = asst(json!([{"type": "tool_use", "name": "Edit", "input": {"file_path": "C:/x/main.rs"}}]));
+        assert_eq!(last_ask([e.as_str()].into_iter()).as_deref(), Some("Wants to edit: C:/x/main.rs"));
+        let m = asst(json!([{"type": "tool_use", "name": "mcp__x__y", "input": {}}]));
+        assert_eq!(last_ask([m.as_str()].into_iter()).as_deref(), Some("Wants to use a tool"));
         // A reply: its first real line, markdown stripped; newest first, so the older reply is ignored.
         let r1 = asst(json!([{"type": "text", "text": "## **Done.** Build 96 is pushed\n\nmore"}]));
         let r0 = asst(json!([{"type": "text", "text": "older"}]));
