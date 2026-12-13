@@ -37,8 +37,10 @@ pub enum Kind {
 
 /// Pure: what a Zoom button's accessible name says. `(Audio, true)` = this button unmutes, so Zoom is muted.
 pub fn read_name(name: &str) -> Option<(Kind, bool)> {
-    let n = name.trim().to_ascii_lowercase();
-    if n.is_empty() || n.len() > 80 {
+    // Zoom appends state, hotkey and hints after commas (« Unmute, currently muted, Alt+A, … », seen 2026-12-13, long
+    // enough to trip a length cap): only the text before the first comma names the action.
+    let n = name.split(',').next().unwrap_or("").trim().to_ascii_lowercase();
+    if n.is_empty() || n.len() > 60 {
         return None;
     }
     // « Unmute my audio », « Unmute, currently muted » / « Mute my audio », « Mute, currently unmuted ».
@@ -240,15 +242,19 @@ fn button_names(uia: &IUIAutomation) -> Vec<String> {
             if let Ok(el) = unsafe { all.GetElement(i) }
                 && let Some(n) = name_of(&el).filter(|n| !n.trim().is_empty())
             {
-                out.push(n.chars().take(40).collect());
+                out.push(n.chars().take(120).collect());
             }
         }
     }
     out
 }
 
+static MEETING_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn zoom_windows() -> Vec<HWND> {
-    zoom_windows_all().into_iter().take(8).collect()
+    let all = zoom_windows_all();
+    let meetings = MEETING_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+    all.into_iter().take(if meetings > 0 { meetings } else { 8 }).collect()
 }
 
 /// Zoom.exe's visible top-level windows, the meeting window first.
@@ -284,6 +290,8 @@ fn zoom_windows_all() -> Vec<HWND> {
         let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize));
     }
     found.sort_by_key(|(meeting, _)| !*meeting);
+    // The meeting window alone when it exists: Zoom's main window has dozens of unrelated buttons.
+    MEETING_COUNT.store(found.iter().filter(|(m, _)| *m).count(), std::sync::atomic::Ordering::Relaxed);
     found.into_iter().map(|(_, h)| h).take(32).collect()
 }
 
@@ -334,6 +342,10 @@ mod tests {
         assert_eq!(read_name("Mute"), Some((Kind::Audio, false)));
         assert_eq!(read_name("Start my video"), Some((Kind::Video, false)));
         assert_eq!(read_name("Stop Video"), Some((Kind::Video, true)));
+        assert_eq!(read_name("Unmute my microphone, currently muted, Alt+A, press and hold the space bar to temporarily unmute yourself while muted"), Some((Kind::Audio, true)));
+        assert_eq!(read_name("Stop my video, Alt+V"), Some((Kind::Video, true)));
+        assert_eq!(read_name("Participants, open panel, 2 participants"), None);
+        assert_eq!(read_name("Share, Alt+S"), None);
         assert_eq!(read_name("Mute All"), None);
         assert_eq!(read_name("Stop share"), None);
         assert_eq!(read_name("Stop recording video"), None);
