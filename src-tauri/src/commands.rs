@@ -1675,7 +1675,8 @@ pub async fn zoom_toggle(app: tauri::AppHandle, what: String) -> Result<crate::w
             "video" => Kind::Video,
             _ => return Err(format!("unknown Zoom control: {what}")),
         };
-        let z = zoom_ctl::toggle(kind)?;
+        let z = zoom_ctl::toggle(kind).inspect_err(|e| crate::win32::exit_log(&format!("zoom: toggle {what} failed: {e}")))?;
+        crate::win32::exit_log(&format!("zoom: pressed {what}, now muted {:?} video {:?}", z.muted, z.video));
         if kind == Kind::Audio && z.muted == Some(false) && crate::win32::microphone::state().muted {
             let _ = crate::win32::microphone::set_mute(false);
             let _ = crate::win32::av_mixer::set_input_mute(false);

@@ -181,7 +181,16 @@ export function NowWidget({ span }: WidgetProps) {
         </div>
       </WidgetCard>
       <Popover anchor={cardRef} open={open || peek} onClose={() => (setOpen(false), setPeek(false), setAdding(false))} width={340} testId="now-flyout">
-        <div className="flex flex-col gap-1" onMouseEnter={peekHold} onMouseLeave={peekOut}>
+        <div
+          className="flex flex-col gap-1"
+          onMouseEnter={peekHold}
+          onMouseLeave={peekOut}
+          // A click inside pins a peeked panel open: using it must never close it.
+          onClickCapture={() => {
+            window.clearTimeout(peekTimer.current);
+            if (peek) setPeek(false), setOpen(true);
+          }}
+        >
           {items
             .filter((it) => it.kind === "call" || it.kind === "meeting" || it.kind === "later" || it.kind === "timer" || it.kind === "sync")
             .map((it) => (
@@ -257,7 +266,7 @@ function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof
   );
   switch (item.kind) {
     case "call":
-      return line(<MuteButton muted={item.call?.zoomMuted ?? !!item.call?.muted} zoom={item.call?.zoomMuted != null} />, <CallText item={item} />, <CallMarks item={item} />);
+      return line(<MuteButton muted={item.call?.zoomMuted ?? !!item.call?.muted} zoom={item.call?.app === "Zoom"} />, <CallText item={item} />, <CallMarks item={item} />);
     case "meeting": {
       const e = item.event!;
       const live = (item.startsInMin ?? 0) <= 0;
@@ -340,9 +349,12 @@ function MuteButton({ muted, zoom }: { muted: boolean; zoom?: boolean }) {
       data-testid="now-mute"
       aria-label={muted ? "Unmute the microphone" : "Mute the microphone"}
       title={muted ? `Muted in ${where}. Click to unmute.` : `Click to mute in ${where}`}
-      disabled={busy}
+      aria-busy={busy}
       onClick={(e) => {
         e.stopPropagation();
+        // Not `disabled` while busy: a disabled element under the cursor makes the panel see the mouse leave, which
+        // closed it (Richard, 2026-12-13: « it was only to mute the mic not close the panel »).
+        if (busy) return;
         setBusy(true);
         toggleCallMute()
           .catch(() => undefined)
@@ -396,9 +408,10 @@ function VideoButton({ on }: { on: boolean }) {
       data-testid="now-video"
       aria-label={on ? "Stop video" : "Start video"}
       title={on ? "Camera on in Zoom. Click to stop video." : "Camera off in Zoom. Click to start video."}
-      disabled={busy}
+      aria-busy={busy}
       onClick={(e) => {
         e.stopPropagation();
+        if (busy) return;
         setBusy(true);
         toggleZoom("video")
           .catch(() => undefined)
@@ -451,10 +464,11 @@ function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
             {item.call?.app ?? "Call"}
             {item.call?.camera ? " · camera on" : ""}
             {item.call?.recording ? " · Granola recording" : ""}
-            {item.call?.muted ? " · muted" : ""}
+            {(item.call?.zoomMuted ?? item.call?.muted) ? " · muted" : ""}
           </div>
         </div>
-        <MuteButton muted={!!item.call?.muted} />
+        {item.call?.zoomVideo != null && <VideoButton on={item.call.zoomVideo} />}
+        <MuteButton muted={item.call?.zoomMuted ?? !!item.call?.muted} zoom={item.call?.app === "Zoom"} />
       </div>
       <MeetingSwitch />
       </>

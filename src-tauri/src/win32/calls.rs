@@ -223,7 +223,8 @@ pub fn mic_holders() -> Vec<Holder> {
 pub fn state() -> CallState {
     let muted = super::microphone::state().muted;
     let mut s = call_from(&mic_holders(), &holders("webcam"), muted);
-    if s.active && s.app.as_deref() == Some("Zoom") {
+    // Also while only meeting mode says Zoom (Zoom muted can let go of the microphone session).
+    if (s.active && s.app.as_deref() == Some("Zoom")) || (!s.active && crate::meeting::state().app.as_deref() == Some("Zoom")) {
         let z = super::zoom_ctl::state();
         s.zoom_muted = z.muted;
         s.zoom_video = z.video;

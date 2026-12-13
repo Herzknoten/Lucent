@@ -194,24 +194,36 @@ fn perform(app: &AppHandle, action: Action) -> Result<(), String> {
         Action::Mic(op) => {
             // Build 118: in a Zoom call the hotkey presses Zoom's own Mute (Richard: « mute the zoom mic instead »).
             let call = crate::win32::calls::current();
-            if call.active && call.app.as_deref() == Some("Zoom") && call.zoom_muted.is_some() {
-                let zoom_muted = call.zoom_muted.unwrap_or(false);
-                let want = match op {
-                    Mic::Toggle => !zoom_muted,
-                    Mic::Mute => true,
-                    Mic::Unmute => false,
+            let in_zoom = call.app.as_deref() == Some("Zoom") || crate::meeting::state().app.as_deref() == Some("Zoom");
+            if in_zoom {
+                use crate::win32::zoom_ctl;
+                // Zoom's state fresh from its button (the watcher's copy can be 4 s old or missing).
+                let zoom_muted = zoom_ctl::state().muted;
+                let want = match (op.clone(), zoom_muted) {
+                    (Mic::Toggle, Some(m)) => Some(!m),
+                    (Mic::Mute, _) => Some(true),
+                    (Mic::Unmute, _) => Some(false),
+                    (Mic::Toggle, None) => None,
                 };
-                if want != zoom_muted {
-                    let z = crate::win32::zoom_ctl::toggle(crate::win32::zoom_ctl::Kind::Audio)?;
-                    if z.muted == Some(false) && microphone::state().muted {
-                        let _ = microphone::set_mute(false);
-                        let _ = av_mixer::set_input_mute(false);
-                        let _ = app.emit("mic:muted", false);
+                if let (Some(want), Some(now_muted)) = (want, zoom_muted) {
+                    if want != now_muted {
+                        match zoom_ctl::toggle(zoom_ctl::Kind::Audio) {
+                            Ok(z) => {
+                                if z.muted == Some(false) && microphone::state().muted {
+                                    let _ = microphone::set_mute(false);
+                                    let _ = av_mixer::set_input_mute(false);
+                                    let _ = app.emit("mic:muted", false);
+                                }
+                                crate::win32::calls::publish_zoom(app, z);
+                                return Ok(());
+                            }
+                            Err(e) => crate::win32::exit_log(&format!("zoom: hotkey mute failed, using Windows mute: {e}")),
+                        }
+                    } else {
+                        return Ok(());
                     }
-                    crate::win32::calls::publish_zoom(app, z);
                 }
-                // No toast: meeting mode keeps Lucent quiet, and Zoom shows its own state.
-                return Ok(());
+                // Zoom's button was not found: Windows' mute below, as before.
             }
             let now = microphone::state();
             if !now.available {
