@@ -20,14 +20,15 @@ const MotionVideoStudio = lazy(() => import("./components/MotionVideoStudio").th
 const SettingsModal = lazy(() => import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })));
 const SetupWizard = lazy(() => import("./components/SetupWizard").then((m) => ({ default: m.SetupWizard })));
 const ToastOverlay = lazy(() => import("./components/ToastOverlay").then((m) => ({ default: m.ToastOverlay })));
+const StickyWindow = lazy(() => import("./components/StickyWindow").then((m) => ({ default: m.StickyWindow })));
 const WidgetPickerModal = lazy(() => import("./components/WidgetPickerModal").then((m) => ({ default: m.WidgetPickerModal })));
 
-export type WindowKind = "dock" | "toast" | "picker" | "settings" | "setup" | "mini-player" | "motion";
+export type WindowKind = "dock" | "toast" | "picker" | "settings" | "setup" | "mini-player" | "motion" | "sticky";
 
 export function currentWindow(): WindowKind {
   const w = new URLSearchParams(window.location.search).get("window");
   if (w?.startsWith("motio")) return "motion";
-  if (w === "toast" || w === "picker" || w === "settings" || w === "setup" || w === "mini-player" || w === "motion") return w;
+  if (w === "toast" || w === "picker" || w === "settings" || w === "setup" || w === "mini-player" || w === "motion" || w === "sticky") return w;
   const isTauri = typeof window !== "undefined" && ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
   if (!isTauri && w !== "dock") return "motion";
   return "dock";
@@ -64,6 +65,8 @@ function DockWindow() {
   // The music player was left detached last session: bring its floating window back.
   useEffect(() => {
     if (isMiniPlayerDetached()) void ipc.openWindow("mini-player").catch(() => undefined);
+    // Sticky notes left on the desktop come back (main dock only; the backend skips notes already open).
+    if (!new URLSearchParams(window.location.search).get("extra")) void ipc.stickyRestore().catch(() => undefined);
   }, []);
   useEffect(() => {
     const stopHub = startHub({ calendarTicks: true });
@@ -122,6 +125,9 @@ function WindowContent({ kind }: { kind: WindowKind }) {
       );
     case "motion":
       return <MotionVideoStudio />;
+    // No data hub: a note on the desktop only needs its own text (stickies:changed).
+    case "sticky":
+      return <StickyWindow />;
     default:
       return <DockWindow />;
   }

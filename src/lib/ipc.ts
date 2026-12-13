@@ -307,6 +307,12 @@ export const ipc = {
   displaySetPrimary: (device: string) => invoke<void>("display_set_primary", { device }),
   displaySetHdr: (device: string, on: boolean) => invoke<void>("display_set_hdr", { device, on }),
   displayDetach: (device: string) => invoke<void>("display_detach", { device }),
+  stickyList: () => invoke<Sticky[]>("sticky_list"),
+  stickySave: (note: Sticky) => invoke<Sticky[]>("sticky_save", { note }),
+  stickyDelete: (id: string) => invoke<Sticky[]>("sticky_delete", { id }),
+  stickySetOut: (id: string, out: boolean) => invoke<Sticky[]>("sticky_set_out", { id, out }),
+  stickySetOnTop: (id: string, onTop: boolean) => invoke<Sticky[]>("sticky_set_on_top", { id, onTop }),
+  stickyRestore: () => invoke<void>("sticky_restore"),
   displayConfirm: () => invoke<void>("display_confirm"),
   displayRevert: () => invoke<void>("display_revert"),
   bluetoothAudioConnect: (id: string, connect: boolean) => invoke<number>("bluetooth_audio_connect", { id, connect }),
@@ -367,6 +373,18 @@ export interface MonitorDetails {
   inputs: { code: number; name: string }[];
 }
 
+export type StickyColor = "yellow" | "green" | "pink" | "purple" | "blue" | "gray" | "charcoal";
+
+export interface Sticky {
+  id: string;
+  text: string;
+  color: StickyColor;
+  out: boolean;
+  onTop: boolean;
+  bounds?: [number, number, number, number] | null;
+  updated: number;
+}
+
 export interface BrightnessSchedule {
   on: boolean;
   dayAt: string;
@@ -385,6 +403,7 @@ export type UpdateState =
   | { state: "unavailable"; reason: string };
 
 export interface AppEvents {
+  "stickies:changed": Sticky[];
   "settings:changed": Settings;
   "dock:position-changed": DockPosition;
   "dock:layout": DockLayout;

@@ -9,7 +9,8 @@
     "picker",
     "settings",
     "setup",
-    "mini-player"
+    "mini-player",
+    "sticky-*"
   ],
   "permissions": [
     "core:default",

@@ -42,6 +42,7 @@ export function usePresenting(): boolean {
 export const SENSITIVE_WIDGETS = new Set([
   "now",
   "claude-sessions",
+  "sticky",
   "todoist",
   "todos",
   "calendar",

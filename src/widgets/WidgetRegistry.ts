@@ -84,6 +84,7 @@ import {
   TodosWidget,
   WorldClocksWidget,
 } from "./UtilityWidgets";
+import { StickyNotesWidget } from "./StickyNotesWidget";
 import { WeatherWidget } from "./WeatherWidget";
 import { PrayerTimesWidget } from "./PrayerTimesWidget";
 import { SearchWidget } from "./SearchWidget";
@@ -161,6 +162,7 @@ const BASE_WIDGETS: Omit<WidgetDefinition, "capabilities">[] = [
   { id: "todos", name: "Todos", description: "Checkable tasks saved locally", category: "Today", sizes: S123, defaultSize: "2x1", icon: ListTodo, keywords: ["tasks", "checklist"], component: TodosWidget },
   { id: "day-timeline", name: "Day Timeline", description: "Today's events on a line, with a marker for now", category: "Today", sizes: S23, defaultSize: "3x1", icon: GanttChart, keywords: ["agenda", "schedule", "today", "journée", "fil", "planning"], providerId: "calendar", component: DayTimelineWidget },
   { id: "clipboard", name: "Clipboard", description: "Recent texts and images; click one to paste it again", category: "Files", sizes: S12, defaultSize: "2x1", icon: ClipboardList, keywords: ["copy", "paste", "history", "presse-papiers", "copier", "coller", "historique"], component: ClipboardWidget },
+  { id: "sticky", name: "Sticky notes", description: "Colored notes in the bar that you can put on the desktop and keep on top", category: "Today", sizes: S12, defaultSize: "1x1", icon: StickyNote, keywords: ["sticky", "post-it", "memo", "notes", "pense-bête"], component: StickyNotesWidget },
   { id: "notes", name: "Quick Notes", description: "Popover scratchpad saved as you type", category: "Today", sizes: S12, defaultSize: "1x1", icon: StickyNote, keywords: ["scratchpad", "memo"], component: QuickNotesWidget },
 
   { id: "stripe", name: "Stripe", description: "30-day revenue, goal ring and sparkline", category: "Business", sizes: S123, defaultSize: "3x1", icon: DollarSign, keywords: ["payments", "mrr", "sales"], providerId: "stripe", component: StripeWidget },

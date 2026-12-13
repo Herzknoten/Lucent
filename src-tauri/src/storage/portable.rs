@@ -21,7 +21,7 @@ const KIND: &str = "lucent-settings";
 const MAX_WEB_STATE: usize = 4 * 1024 * 1024;
 /// Backend rows carried by an export, as stored. Not carried: caches (weather, prayer times, app index), clipboard pins
 /// (they can hold passwords) and the file shelf (paths of this PC).
-const ROWS: [&str; 7] = ["settings", "layout", "pinned_apps", "calendar_local_events", "google_calendars_shown", "syncthing_autopause", "brightness_schedule"];
+const ROWS: [&str; 8] = ["settings", "layout", "pinned_apps", "calendar_local_events", "google_calendars_shown", "syncthing_autopause", "brightness_schedule", "sticky_notes"];
 
 /// What an export file holds, checked.
 #[derive(Debug, Default, PartialEq)]

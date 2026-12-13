@@ -10,6 +10,7 @@ mod storage;
 mod updater;
 mod url_actions;
 mod self_update;
+mod stickies;
 mod net_probe;
 mod web_panel;
 mod win32;
@@ -393,6 +394,12 @@ pub fn run() {
             commands::display_set_primary,
             commands::display_set_hdr,
             commands::display_detach,
+            commands::sticky_list,
+            commands::sticky_save,
+            commands::sticky_delete,
+            commands::sticky_set_out,
+            commands::sticky_set_on_top,
+            commands::sticky_restore,
             commands::display_confirm,
             commands::display_revert,
             commands::web_state_get,

@@ -2235,3 +2235,36 @@ pub fn brightness_schedule_get(app: AppHandle) -> crate::win32::monitor_controls
 pub fn brightness_schedule_set(app: AppHandle, schedule: crate::win32::monitor_controls::Schedule) -> Result<crate::win32::monitor_controls::Schedule, String> {
     crate::win32::monitor_controls::set_schedule(&app, schedule)
 }
+
+// ---------------------------------------------------------------------------------------------- sticky notes
+
+#[tauri::command]
+pub fn sticky_list(app: AppHandle) -> Vec<crate::stickies::Sticky> {
+    crate::stickies::load(&app)
+}
+
+#[tauri::command]
+pub async fn sticky_save(app: AppHandle, note: crate::stickies::Sticky) -> Result<Vec<crate::stickies::Sticky>, String> {
+    blocking(move || crate::stickies::save(&app, note)).await
+}
+
+#[tauri::command]
+pub async fn sticky_delete(app: AppHandle, id: String) -> Result<Vec<crate::stickies::Sticky>, String> {
+    crate::stickies::delete(&app, &id)
+}
+
+/// On the desktop in its own window (`out`), or back in the bar only.
+#[tauri::command]
+pub async fn sticky_set_out(app: AppHandle, id: String, out: bool) -> Result<Vec<crate::stickies::Sticky>, String> {
+    crate::stickies::set_out(&app, &id, out)
+}
+
+#[tauri::command]
+pub async fn sticky_set_on_top(app: AppHandle, id: String, on_top: bool) -> Result<Vec<crate::stickies::Sticky>, String> {
+    crate::stickies::set_on_top(&app, &id, on_top)
+}
+
+#[tauri::command]
+pub async fn sticky_restore(app: AppHandle) {
+    crate::stickies::restore(&app);
+}

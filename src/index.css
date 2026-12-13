@@ -2587,3 +2587,27 @@ html[data-hidden="true"] *::after {
   line-height: 18px;
   text-align: center;
 }
+/* Sticky notes (build 111) */
+.lb-sticky-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+}
+.lb-sticky-btn:hover {
+  background: rgb(0 0 0 / 0.08);
+}
+.lb-sticky-text::placeholder {
+  color: currentColor;
+  opacity: 0.45;
+}
+html[data-window="sticky"],
+html[data-window="sticky"] body {
+  background: transparent;
+  overflow: hidden;
+}

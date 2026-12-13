@@ -406,6 +406,23 @@ export function DockContainer() {
     persist(next);
   }, [full, vertical, rawLayout, persist]);
 
+  // Sticky notes (build 111), asked for by Richard: added once to an existing full bar, just before the right-hand
+  // cluster (requested features ship on, existing layout included). Removing it later is respected.
+  useEffect(() => {
+    if (!full || vertical || !rawLayout) return;
+    const FLAG = "lucent.migrated.stickyWidget";
+    try {
+      if (localStorage.getItem(FLAG)) return;
+      localStorage.setItem(FLAG, "1");
+    } catch {
+      return;
+    }
+    if (rawLayout.some((i) => i.widgetId === "sticky")) return;
+    const item = { instanceId: `sticky-${Date.now().toString(36)}`, widgetId: "sticky", span: "1x1" } as LayoutItem;
+    const at = rawLayout.findIndex((i) => RIGHT_ZONE.has(i.widgetId));
+    persist(at < 0 ? [...rawLayout, item] : [...rawLayout.slice(0, at), item, ...rawLayout.slice(at)]);
+  }, [full, vertical, rawLayout, persist]);
+
   // ------------------------------------------------------------ liquid glass capture rect
 
   useEffect(() => {

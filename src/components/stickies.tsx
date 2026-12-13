@@ -1,0 +1,106 @@
+/**
+ * Sticky notes (build 111): the shared parts of the bar widget's popover and the desktop note window.
+ * Notes live in the backend (`stickies.rs`, one kv row); every window hears `stickies:changed`, so an edit in one
+ * place shows everywhere without polling. Typing saves 500 ms after the last key.
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ipc, subscribe, type Sticky, type StickyColor } from "../lib/ipc";
+
+/** Close to Windows Sticky Notes: a light page and a stronger strip per color; charcoal is dark. */
+export const STICKY_COLORS: Record<StickyColor, { page: string; strip: string; ink: string }> = {
+  yellow: { page: "#fff7d1", strip: "#ffe66e", ink: "#1f1f1f" },
+  green: { page: "#e4f9e0", strip: "#a1ef9b", ink: "#1f1f1f" },
+  pink: { page: "#ffe4f1", strip: "#ffafdf", ink: "#1f1f1f" },
+  purple: { page: "#f2e6ff", strip: "#d7afff", ink: "#1f1f1f" },
+  blue: { page: "#e2f1ff", strip: "#9edfff", ink: "#1f1f1f" },
+  gray: { page: "#f3f2f1", strip: "#e0e0e0", ink: "#1f1f1f" },
+  charcoal: { page: "#3b3b3b", strip: "#696969", ink: "#f5f5f5" },
+};
+export const COLOR_ORDER = Object.keys(STICKY_COLORS) as StickyColor[];
+
+export function newId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** All notes, kept current from `stickies:changed`. */
+export function useStickies(enabled = true): [Sticky[] | null, (next: Sticky[]) => void] {
+  const [notes, setNotes] = useState<Sticky[] | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    ipc
+      .stickyList()
+      .then((n) => live && setNotes(n))
+      .catch(() => live && setNotes([]));
+    const off = subscribe("stickies:changed", (n) => setNotes(n));
+    return () => {
+      live = false;
+      off();
+    };
+  }, [enabled]);
+  return [notes, setNotes];
+}
+
+/**
+ * The text of one note, editable. Local while typing (a broadcast of an older save never overwrites keystrokes),
+ * saved 500 ms after the last one and when the editor goes away.
+ */
+export function NoteText({ note, autoFocus, className, style, placeholder }: { note: Sticky; autoFocus?: boolean; className?: string; style?: React.CSSProperties; placeholder: string }) {
+  const [text, setText] = useState(note.text);
+  const dirty = useRef(false);
+  const timer = useRef<number | undefined>(undefined);
+  const latest = useRef(note);
+  latest.current = note;
+  const textRef = useRef(text);
+  textRef.current = text;
+
+  // Someone else changed it (the same note open in the bar and on the desktop): follow, unless mid-edit here.
+  useEffect(() => {
+    if (!dirty.current) setText(note.text);
+  }, [note.text]);
+
+  const flush = useCallback(() => {
+    window.clearTimeout(timer.current);
+    if (!dirty.current) return;
+    dirty.current = false;
+    void ipc.stickySave({ ...latest.current, text: textRef.current, updated: Date.now() }).catch(() => undefined);
+  }, []);
+  useEffect(() => flush, [flush]);
+
+  return (
+    <textarea
+      autoFocus={autoFocus}
+      value={text}
+      placeholder={placeholder}
+      spellCheck
+      className={className}
+      style={style}
+      onChange={(e) => {
+        dirty.current = true;
+        setText(e.target.value);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(flush, 500);
+      }}
+      onBlur={flush}
+    />
+  );
+}
+
+export function ColorDots({ value, onPick, label }: { value: StickyColor; onPick: (c: StickyColor) => void; label: string }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="flex items-center gap-1">
+      {COLOR_ORDER.map((c) => (
+        <button
+          key={c}
+          type="button"
+          role="radio"
+          aria-checked={c === value}
+          aria-label={c}
+          className="lb-focus h-4 w-4 rounded-full border-none p-0"
+          style={{ background: STICKY_COLORS[c].strip, boxShadow: c === value ? "0 0 0 2px var(--lb-accent)" : "inset 0 0 0 1px rgb(0 0 0 / .15)" }}
+          onClick={() => onPick(c)}
+        />
+      ))}
+    </div>
+  );
+}
