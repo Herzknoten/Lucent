@@ -7,7 +7,7 @@ import { Camera, Monitor as MonitorIcon, Moon, RotateCcw, Settings } from "lucid
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc } from "../lib/ipc";
-import type { DisplaysState } from "../lib/ipc";
+import type { BrightnessSchedule, DisplaysState, MonitorDetails } from "../lib/ipc";
 
 const selectClass = "lb-focus min-w-0 flex-1 truncate rounded-md border-none px-2 py-1 text-[11.5px]";
 const selectStyle = { background: "var(--lb-track)", color: "var(--lb-text)" } as const;
@@ -150,11 +150,143 @@ function CameraSection({ open, cameraApp }: { open: boolean; cameraApp: string |
 
 const TOPOLOGIES = ["internal", "clone", "extend", "external"] as const;
 
+const LINK_KEY = "lucent.brightness.linked";
+
+/** Contrast and input source of one external monitor (DDC/CI). Read once when shown: the bus is slow. */
+function MonitorDdc({ id }: { id: string }) {
+  const { t } = useI18n();
+  const [d, setD] = useState<MonitorDetails | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    ipc.monitorDetails(id).then((x) => live && setD(x)).catch((e) => live && setError(errorMessage(e)));
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  const timer = useRef<number | undefined>(undefined);
+  if (error) return null;
+  if (!d) return <div className="px-0.5 text-[10.5px] lb-muted">{t("av.ddcReading")}</div>;
+  return (
+    <>
+      {d.contrast != null && (
+        <Row label={t("av.contrast")}>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={d.contrast}
+            className="lb-range min-w-0 flex-1"
+            style={{ accentColor: "var(--lb-accent)" }}
+            aria-label={t("av.contrast")}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setD({ ...d, contrast: v });
+              // The bus is slow: send the value once the slider rests.
+              window.clearTimeout(timer.current);
+              timer.current = window.setTimeout(() => void ipc.monitorSetContrast(id, v).catch(() => undefined), 150);
+            }}
+          />
+        </Row>
+      )}
+      {d.inputs.length > 1 && (
+        <Row label={t("av.monitorInput")}>
+          <select
+            data-testid="av-input"
+            className={selectClass}
+            style={selectStyle}
+            value={d.input ?? ""}
+            title={t("av.inputHint")}
+            onChange={(e) => {
+              const code = Number(e.target.value);
+              setD({ ...d, input: code });
+              void ipc.monitorSetInput(id, code).catch((err) => setError(errorMessage(err)));
+            }}
+          >
+            {d.input == null && <option value="">–</option>}
+            {d.inputs.map((i) => (
+              <option key={i.code} value={i.code}>
+                {i.name}
+              </option>
+            ))}
+          </select>
+        </Row>
+      )}
+    </>
+  );
+}
+
+/** Day / night brightness for every screen; applied only when the phase changes, so a manual change stays. */
+function BrightnessScheduleRow() {
+  const { t } = useI18n();
+  const [s, setS] = useState<BrightnessSchedule | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    ipc.brightnessScheduleGet().then(setS).catch(() => undefined);
+  }, []);
+  if (!s) return null;
+  const save = (next: BrightnessSchedule) => {
+    setS(next);
+    ipc
+      .brightnessScheduleSet(next)
+      .then((x) => (setS(x), setError(null)))
+      .catch((e) => setError(errorMessage(e)));
+  };
+  const field = "lb-focus rounded-md border-none px-1.5 py-0.5 text-[11px]";
+  return (
+    <div className="flex flex-col gap-1 rounded-lg px-2 py-1.5" style={{ border: "1px solid var(--lb-track)" }}>
+      <Row label={t("av.schedule")}>
+        <span className="flex-1" />
+        <Toggle testId="av-schedule" label={t("av.schedule")} checked={s.on} onChange={(on) => save({ ...s, on })} />
+      </Row>
+      {s.on && (
+        <div className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1 text-[11px]">
+          {(["day", "night"] as const).map((k) => (
+            <div key={k} className="contents">
+              <span className="lb-muted">{t(k === "day" ? "av.day" : "av.night")}</span>
+              <input
+                type="time"
+                className={field}
+                style={selectStyle}
+                value={k === "day" ? s.dayAt : s.nightAt}
+                onChange={(e) => save(k === "day" ? { ...s, dayAt: e.target.value } : { ...s, nightAt: e.target.value })}
+              />
+              <span className="flex items-center gap-1">
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  className={`${field} w-[52px]`}
+                  style={selectStyle}
+                  value={k === "day" ? s.day : s.night}
+                  onChange={(e) => {
+                    const v = Math.max(0, Math.min(100, Math.round(Number(e.target.value) || 0)));
+                    save(k === "day" ? { ...s, day: v } : { ...s, night: v });
+                  }}
+                />
+                %
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      {error && <div className="text-[10.5px]" style={{ color: "#f85149" }}>{error}</div>}
+    </div>
+  );
+}
+
 function DisplaysSection({ open }: { open: boolean }) {
   const { t } = useI18n();
   const [state, setState] = useState<DisplaysState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [linked, setLinked] = useState(() => {
+    try {
+      return localStorage.getItem(LINK_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const load = useCallback(() => {
     ipc
@@ -216,6 +348,25 @@ function DisplaysSection({ open }: { open: boolean }) {
           ))}
         </div>
       )}
+      {state.monitors.filter((m) => m.brightnessId).length > 1 && (
+        <Row label={t("av.linkBrightness")}>
+          <span className="flex-1" />
+          <Toggle
+            testId="av-link-brightness"
+            label={t("av.linkBrightness")}
+            checked={linked}
+            onChange={(v) => {
+              setLinked(v);
+              try {
+                localStorage.setItem(LINK_KEY, v ? "1" : "0");
+              } catch {
+                /* storage unavailable */
+              }
+            }}
+          />
+        </Row>
+      )}
+      {state.monitors.some((m) => m.brightnessId) && <BrightnessScheduleRow />}
       {state.monitors.map((m) => {
         const res = `${m.width}x${m.height}`;
         return (
@@ -247,12 +398,15 @@ function DisplaysSection({ open }: { open: boolean }) {
                   aria-label={t("av.brightness")}
                   onChange={(e) => {
                     const v = Number(e.target.value);
-                    setState({ ...state, monitors: state.monitors.map((x) => (x.device === m.device ? { ...x, brightness: v } : x)) });
-                    void ipc.setBrightness(m.brightnessId!, v).catch(() => undefined);
+                    // Linked: every screen follows (build 104).
+                    const follows = (x: (typeof state.monitors)[number]) => x.device === m.device || (linked && !!x.brightnessId && x.brightness != null);
+                    setState({ ...state, monitors: state.monitors.map((x) => (follows(x) ? { ...x, brightness: v } : x)) });
+                    for (const x of state.monitors) if (follows(x) && x.brightnessId) void ipc.setBrightness(x.brightnessId, v).catch(() => undefined);
                   }}
                 />
               </Row>
             )}
+            {m.brightnessId?.startsWith("ddc:") && <MonitorDdc id={m.brightnessId} />}
             <Row label={t("av.resolution")}>
               <select
                 data-testid="av-resolution"

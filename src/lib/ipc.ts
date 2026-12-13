@@ -351,9 +351,29 @@ export const ipc = {
   updatesInstall: () => invoke<void>("updates_install"),
   updatesCheck: () => invoke<void>("updates_check"),
   updatesSetQuiet: (on: boolean) => invoke<boolean>("updates_set_quiet", { on }),
+  /** External monitors over DDC/CI (build 104): contrast, input source, a day / night brightness schedule. */
+  monitorDetails: (id: string) => invoke<MonitorDetails>("monitor_details", { id }),
+  monitorSetContrast: (id: string, percent: number) => invoke<void>("monitor_set_contrast", { id, percent }),
+  monitorSetInput: (id: string, code: number) => invoke<void>("monitor_set_input", { id, code }),
+  brightnessScheduleGet: () => invoke<BrightnessSchedule>("brightness_schedule_get"),
+  brightnessScheduleSet: (schedule: BrightnessSchedule) => invoke<BrightnessSchedule>("brightness_schedule_set", { schedule }),
 };
 
 /** Events crossing window boundaries. */
+export interface MonitorDetails {
+  contrast: number | null;
+  input: number | null;
+  inputs: { code: number; name: string }[];
+}
+
+export interface BrightnessSchedule {
+  on: boolean;
+  dayAt: string;
+  day: number;
+  nightAt: string;
+  night: number;
+}
+
 export type UpdateState =
   | { state: "off" }
   | { state: "idle"; checkedAt: string }

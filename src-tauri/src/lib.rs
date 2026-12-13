@@ -403,6 +403,11 @@ pub fn run() {
             commands::updates_install,
             commands::updates_check,
             commands::updates_set_quiet,
+            commands::monitor_details,
+            commands::monitor_set_contrast,
+            commands::monitor_set_input,
+            commands::brightness_schedule_get,
+            commands::brightness_schedule_set,
             commands::bluetooth_nearby,
             commands::virtual_desktops,
             commands::switch_desktop,
@@ -592,6 +597,7 @@ pub fn run() {
             url_actions::register_scheme();
             url_actions::serve(handle.clone());
             self_update::start(handle.clone());
+            win32::monitor_controls::start(handle.clone());
             if let Some(url) = url_actions::url_arg() {
                 // Started by a link: let the windows come up first.
                 let h = handle.clone();

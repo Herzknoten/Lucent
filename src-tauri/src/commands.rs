@@ -2202,3 +2202,30 @@ pub fn updates_set_quiet(app: AppHandle, on: bool) -> Result<bool, String> {
     crate::self_update::set_quiet(&app, on)?;
     Ok(crate::self_update::quiet(&app))
 }
+
+// ------------------------------------------------------------------ monitor controls (DDC/CI, build 104)
+
+#[tauri::command]
+pub async fn monitor_details(id: String) -> Result<crate::win32::monitor_controls::Details, String> {
+    blocking(move || crate::win32::monitor_controls::details(&id)).await
+}
+
+#[tauri::command]
+pub async fn monitor_set_contrast(id: String, percent: u32) -> Result<(), String> {
+    blocking(move || crate::win32::monitor_controls::set_contrast(&id, percent)).await
+}
+
+#[tauri::command]
+pub async fn monitor_set_input(id: String, code: u8) -> Result<(), String> {
+    blocking(move || crate::win32::monitor_controls::set_input(&id, code)).await
+}
+
+#[tauri::command]
+pub fn brightness_schedule_get(app: AppHandle) -> crate::win32::monitor_controls::Schedule {
+    crate::win32::monitor_controls::schedule(&app)
+}
+
+#[tauri::command]
+pub fn brightness_schedule_set(app: AppHandle, schedule: crate::win32::monitor_controls::Schedule) -> Result<crate::win32::monitor_controls::Schedule, String> {
+    crate::win32::monitor_controls::set_schedule(&app, schedule)
+}
