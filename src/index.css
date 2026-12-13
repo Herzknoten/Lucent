@@ -2632,7 +2632,7 @@ html[data-window="sticky"] body {
 :root[data-quiet] .lb-pill[data-full] :is([data-widget="sticky"], [data-widget="keep-awake"]) .lb-card svg {
   color: var(--lb-text) !important;
 }
-:root[data-quiet] .lb-pill[data-full] [data-zone="2"] .lb-card:not([data-alert]) :is(img, .rounded-\[7px\]) {
+:root[data-quiet] .lb-pill[data-full] [data-zone="2"] .lb-card:not([data-alert]) :is(img, .lb-brand, .rounded-\[7px\]) {
   filter: grayscale(1);
 }
 :root[data-quiet] .lb-pill[data-full] [data-zone="2"] .lb-card:not([data-fit]) {

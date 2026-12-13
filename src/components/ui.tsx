@@ -486,14 +486,17 @@ export function BrandGlyph(props: { id: string; size?: number }) {
   switch (props.id) {
     case "claude":
       return (
-        <Tile bg="#D97757" size={s}>
-          <svg width={inner} height={inner} viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round">
+        // One SVG, badge and rays in the same coordinates: a separate inner SVG landed off centre at 125% scaling
+        // (18 px tile, 12 px glyph: fractional margins). Richard, 2026-12-13: « claude icon is not centered ».
+        <svg className="lb-brand shrink-0" width={s} height={s} viewBox="0 0 24 24" aria-hidden>
+          <rect width="24" height="24" rx="7.6" fill="#D97757" />
+          <g stroke="#fff" strokeWidth="1.5" strokeLinecap="round">
             {Array.from({ length: 8 }, (_, i) => {
               const a = (i * Math.PI) / 4;
-              return <line key={i} x1={12 + Math.cos(a) * 3} y1={12 + Math.sin(a) * 3} x2={12 + Math.cos(a) * 10} y2={12 + Math.sin(a) * 10} />;
+              return <line key={i} x1={12 + Math.cos(a) * 2} y1={12 + Math.sin(a) * 2} x2={12 + Math.cos(a) * 6.6} y2={12 + Math.sin(a) * 6.6} />;
             })}
-          </svg>
-        </Tile>
+          </g>
+        </svg>
       );
     case "gemini":
       return (

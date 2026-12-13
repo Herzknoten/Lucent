@@ -45,7 +45,7 @@ import {
   WifiOff,
   type LucideIcon,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { AppIcon } from "./AppIcon";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -1007,6 +1007,30 @@ function MenuGlass() {
 }
 
 /** Natural width / height of `url` (null until loaded, or with no url); the decoded picture is dropped at once. */
+/** The full bar's Start mark (build 123; Richard: « windows logo is not professional enough »): four crisp squares with
+ *  a thin gap and one light-to-accent gradient across all four, like the taskbar's own, instead of flat rounded tiles. */
+function StartMark() {
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  return (
+    <svg viewBox="0 0 20 20" shapeRendering="geometricPrecision" style={{ width: "calc(var(--lb-icon) - 3px)", height: "calc(var(--lb-icon) - 3px)" }}>
+      <defs>
+        <linearGradient id={`start-${id}`} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="20" y2="20">
+          <stop offset="0" stopColor="color-mix(in srgb, var(--lb-accent) 55%, #9fe3ff)" />
+          <stop offset="1" stopColor="var(--lb-accent)" />
+        </linearGradient>
+      </defs>
+      {[
+        [0, 0],
+        [10.4, 0],
+        [0, 10.4],
+        [10.4, 10.4],
+      ].map(([x, y]) => (
+        <rect key={`${x}-${y}`} x={x} y={y} width="9.6" height="9.6" rx="0.5" fill={`url(#start-${id})`} />
+      ))}
+    </svg>
+  );
+}
+
 export function WindowsButton() {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -1135,32 +1159,14 @@ export function WindowsButton() {
             </span>
             {/* Full bar: a plain four-tile Start mark at app-icon size, like the taskbar's first button. */}
             <span className="lb-start-grid shrink-0 items-center justify-center" aria-hidden>
-              <svg viewBox="0 0 20 20" style={{ width: "calc(var(--lb-icon) - 4px)", height: "calc(var(--lb-icon) - 4px)" }}>
-                {[
-                  [0, 0],
-                  [10.5, 0],
-                  [0, 10.5],
-                  [10.5, 10.5],
-                ].map(([x, y]) => (
-                  <rect key={`${x}-${y}`} x={x} y={y} width="9.5" height="9.5" rx="1.6" fill="var(--lb-accent)" />
-                ))}
-              </svg>
+              <StartMark />
             </span>
           </>
         ) : !url ? (
           <>
             <img src={appCapsuleUrl(iconTheme ?? undefined)} alt="" draggable={false} className="lb-start-brand aspect-square h-full shrink-0" />
             <span className="lb-start-grid shrink-0 items-center justify-center" aria-hidden>
-              <svg viewBox="0 0 20 20" style={{ width: "calc(var(--lb-icon) - 4px)", height: "calc(var(--lb-icon) - 4px)" }}>
-                {[
-                  [0, 0],
-                  [10.5, 0],
-                  [0, 10.5],
-                  [10.5, 10.5],
-                ].map(([x, y]) => (
-                  <rect key={`${x}-${y}`} x={x} y={y} width="9.5" height="9.5" rx="1.6" fill="var(--lb-accent)" />
-                ))}
-              </svg>
+              <StartMark />
             </span>
           </>
         ) : hidden ? null : eco && !hover && mayAnimate(shown) ? (

@@ -101,10 +101,22 @@ pub fn save(app: &AppHandle, note: Sticky) -> Result<Vec<Sticky>, String> {
     if !valid_id(&note.id) {
         return Err("bad note id".into());
     }
+    // The desktop window is named after the note, so Alt+Tab tells notes apart.
+    if let Some(w) = app.get_webview_window(&label(&note.id)) {
+        let _ = w.set_title(&window_title(&note.text));
+    }
     edit(app, |notes| {
         upsert(notes, note);
         Ok(())
     })
+}
+
+/// Pure: « Note: first line » (60 characters at most), or « Sticky note » while empty.
+pub fn window_title(text: &str) -> String {
+    match text.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some(line) => format!("Note: {}", line.chars().take(60).collect::<String>()),
+        None => "Sticky note".to_string(),
+    }
 }
 
 pub fn delete(app: &AppHandle, id: &str) -> Result<Vec<Sticky>, String> {
@@ -173,7 +185,7 @@ fn open_window(app: &AppHandle, n: &Sticky) -> Result<(), String> {
         return Ok(());
     }
     let mut builder = WebviewWindowBuilder::new(app, &lbl, WebviewUrl::App(format!("index.html?window=sticky&id={}", n.id).into()))
-        .title("Sticky note")
+        .title(window_title(&n.text))
         .inner_size(260.0, 260.0)
         .min_inner_size(170.0, 120.0)
         .decorations(false)
@@ -183,7 +195,8 @@ fn open_window(app: &AppHandle, n: &Sticky) -> Result<(), String> {
         .resizable(true)
         .maximizable(false)
         .minimizable(false)
-        .skip_taskbar(true)
+        // In Alt+Tab (Richard, 2026-12-13: a note out of the widget « is not in alt tab ... I couldn't find it anymore »).
+        .skip_taskbar(false)
         .always_on_top(n.on_top)
         .visible(false);
     if let Some(args) = crate::win32::window_manager::shared_browser_args(app) {
