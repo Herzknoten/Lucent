@@ -44,6 +44,7 @@ pub const HOTKEY_SEARCH_ID: i32 = 0x4C53; // "LS"
 pub const HOTKEY_REPORT_ID: i32 = 0x4C52; // "LR"
 pub const HOTKEY_PRESENT_ID: i32 = 0x4C50; // "LP"
 pub const HOTKEY_SESSION_ID: i32 = 0x4C4A; // "LJ"
+pub const HOTKEY_MIC_ID: i32 = 0x4C4D; // "LM"
 /// Apply the wanted appbars (`appbar::sync`) on this thread.
 const WM_APP_APPBARS: u32 = WM_APP + 0x30;
 /// Register (wParam 1) or release (0) Alt+Space on this thread: a hotkey belongs to the thread of its window.
@@ -69,6 +70,8 @@ pub enum SentinelEvent {
     PresentingHotkey,
     /// Win+Alt+C: go to the Claude session that has waited longest for Richard (again: the next one).
     SessionHotkey,
+    /// Win+Alt+M: microphone mute on / off (calls and the default recording device).
+    MicHotkey,
     /// The foreground input language or IME mode changed (`keyboard_label`).
     KeyboardChanged,
     /// A taskbar window appeared, closed, minimized / restored or changed its title.
@@ -417,6 +420,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             dispatch(SentinelEvent::SessionHotkey);
             LRESULT(0)
         }
+        WM_HOTKEY if wparam.0 as i32 == HOTKEY_MIC_ID => {
+            dispatch(SentinelEvent::MicHotkey);
+            LRESULT(0)
+        }
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_SEARCH_ID => {
             dispatch(SentinelEvent::SearchHotkey);
             LRESULT(0)
@@ -640,6 +647,10 @@ pub fn start(callback: Callback) {
                 eprintln!("[lucent] could not register Win+Alt+C: {err}");
                 super::exit_log(&format!("Win+Alt+C (next Claude session) not registered: {err}"));
             }
+            // Build 96: a mute key for interviews and calls (Teams' Win+Alt+K only works inside Teams).
+            if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_MIC_ID, MOD_WIN | MOD_ALT | MOD_NOREPEAT, u32::from(b'M')) {
+                super::exit_log(&format!("Win+Alt+M (microphone mute) not registered: {err}"));
+            }
 
             // Out of context: Windows posts the event to this thread's queue, nothing is loaded
             // into other processes.
@@ -678,6 +689,7 @@ pub fn start(callback: Callback) {
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_REPORT_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_PRESENT_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_SESSION_ID);
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_MIC_ID);
             let _ = DestroyWindow(hwnd);
         })
         .expect("spawn sentinel thread");

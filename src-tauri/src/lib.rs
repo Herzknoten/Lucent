@@ -8,6 +8,7 @@ mod lru;
 mod providers;
 mod storage;
 mod updater;
+mod url_actions;
 mod net_probe;
 mod web_panel;
 mod win32;
@@ -150,6 +151,12 @@ pub fn run() {
     win32::exit_log(&format!("start {} ({} s after boot)", env!("CARGO_PKG_VERSION"), since_boot));
     // Invariant 4: refuse to start (and touch nothing) when another instance is running.
     let Some(instance_guard) = win32::acquire_single_instance() else {
+        // Opened by a lucent:// link: the running Lucent does it.
+        if let Some(url) = url_actions::url_arg() {
+            let sent = url_actions::forward(&url);
+            win32::exit_log(&format!("link handed to the running Lucent (delivered: {sent})"));
+            return;
+        }
         win32::exit_log("start refused: another Lucent holds the single-instance mutex");
         return;
     };
@@ -498,6 +505,9 @@ pub fn run() {
                     // One dock decides (each dock's page would otherwise jump once): the main dock.
                     let _ = sentinel_handle.emit_to("dock", "sessions:jump", ());
                 }
+                SentinelEvent::MicHotkey => {
+                    url_actions::run(&sentinel_handle, url_actions::Action::Mic(url_actions::Mic::Toggle));
+                }
                 SentinelEvent::SearchHotkey => {
                     diagnostics::action("hotkey", "search hotkey");
                     let h = sentinel_handle.clone();
@@ -574,6 +584,16 @@ pub fn run() {
             win32::syncfit::start(handle.clone());
             win32::syncthing::start(handle.clone());
             win32::dwm_guard::start();
+            url_actions::register_scheme();
+            url_actions::serve(handle.clone());
+            if let Some(url) = url_actions::url_arg() {
+                // Started by a link: let the windows come up first.
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    url_actions::open(&h, &url);
+                });
+            }
             providers::claude_local::start(handle.clone());
             history::load(&handle.state::<AppState>().db);
             win32::telemetry::start(handle.clone());
