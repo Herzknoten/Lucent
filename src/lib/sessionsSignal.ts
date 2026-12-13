@@ -92,9 +92,16 @@ let lastJump: { id: string; at: number } | null = null;
 /** A second press within this long goes to the next session instead of the same one. */
 const CYCLE_MS = 20_000;
 
-/** Pure: the sessions that need him, the one waiting longest first (a question or prompt, or an unread reply). */
-export function needsYou(sessions: ClaudeSession[], unreadIds: ReadonlyMap<string, string>): ClaudeSession[] {
-  return sessions.filter((s) => s.state === "waiting" || (s.state === "done" && unreadIds.has(s.id))).sort((a, b) => b.idleS - a.idleS);
+/** Pure: the sessions that need him, the one waiting longest first: a question or a permission prompt only. A session
+ *  that just finished does NOT need him (Richard, 2026-12-13: « the installation session is yellow when it is not, it
+ *  just finished and doesn't need me »; it was amber and counted until he opened it). */
+export function needsYou(sessions: ClaudeSession[], _unreadIds?: ReadonlyMap<string, string>): ClaudeSession[] {
+  return sessions.filter((s) => s.state === "waiting").sort((a, b) => b.idleS - a.idleS);
+}
+
+/** Pure: finished with a reply he has not looked at, newest first. Shown as a bright dot, never as « needs you ». */
+export function unreadReplies(sessions: ClaudeSession[], unreadIds: ReadonlyMap<string, string>): ClaudeSession[] {
+  return sessions.filter((s) => s.state === "done" && unreadIds.has(s.id)).sort((a, b) => a.idleS - b.idleS);
 }
 
 /** Pure: which session a press goes to: the longest-waiting one, or the one after the last jump when pressed again soon. */
@@ -111,7 +118,9 @@ export function pickJump(list: ClaudeSession[], last: { id: string; at: number }
  *  session that has waited longest for him; pressing again within 20 s goes to the next one. */
 async function jump() {
   const sessions = latest ?? (await ipc.claudeSessions().then((d) => d.sessions).catch(() => []));
-  const list = needsYou(sessions, unread);
+  // Those that wait on him first; with none, the replies he has not read yet.
+  const waiting = needsYou(sessions, unread);
+  const list = waiting.length > 0 ? waiting : unreadReplies(sessions, unread);
   const target = pickJump(list, lastJump, Date.now());
   if (!target) {
     void ipc.pushToast({ id: `sessions-jump-${Date.now()}`, kind: "system", title: "No Claude session needs you", subtitle: "Nothing is waiting on a reply or a question" }).catch(() => undefined);

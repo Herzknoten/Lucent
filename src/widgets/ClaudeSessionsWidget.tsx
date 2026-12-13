@@ -24,7 +24,7 @@ function pulseInStep() {
     for (const a of el.getAnimations()) if (a.startTime !== 0) a.startTime = 0;
   }
 }
-const STATE_LABEL: Record<ReturnType<typeof dotState>, string> = { waiting: "Needs you", reply: "Replied, not read yet", working: "Working", seen: "Finished", idle: "Idle" };
+const STATE_LABEL: Record<ReturnType<typeof dotState>, string> = { waiting: "Needs you", reply: "Finished, not read yet", working: "Working", seen: "Finished", idle: "Idle" };
 
 const SAMPLE: ClaudeSessionsData = {
   generatedAt: "",
@@ -162,7 +162,7 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
 function GroupDot({ node }: { node: SessionNode }) {
   const unread = useUnread();
   const kids = barChildren(node);
-  const needs = (c: ClaudeSession) => c.state === "waiting" || unread.has(c.id);
+  const needs = (c: ClaudeSession) => c.state === "waiting";
   const childWaiting = !needs(node.session) && kids.some(needs);
   // A parent that is idle itself but has busy children still shows: as a hollow dot.
   return (
@@ -228,8 +228,7 @@ function Row({ s, child }: { s: ClaudeSession; child?: boolean }) {
 /** A session and, under it, the sessions it started: indented on a thin tree line, foldable. */
 function Group({ node }: { node: SessionNode }) {
   const kids = node.children;
-  const unread = useUnread();
-  const needsYou = kids.some((c) => c.state === "waiting" || unread.has(c.id));
+  const needsYou = kids.some((c) => c.state === "waiting");
   const [open, setOpen] = useState(() => kids.some((c) => c.state !== "idle"));
   return (
     <div className="flex flex-col">
