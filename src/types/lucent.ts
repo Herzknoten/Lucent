@@ -198,6 +198,9 @@ export interface Settings {
   privateInCalls: boolean;
   /** Build 121: one text size, one-colour icons at rest on the full bar. */
   quietBar?: boolean;
+  /** Build 133: the microphone / output a call switches to (endpoint ids; empty = leave as is). */
+  callInput?: string;
+  callOutput?: string;
   /** Clock format: "auto" follows the language, "12h" / "24h" in any language. */
   timeFormat: "auto" | "12h" | "24h";
   /** Start button picture: a stored media file name (wgmedia://), null = the default mark. */

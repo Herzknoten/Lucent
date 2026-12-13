@@ -1131,6 +1131,68 @@ pub fn on_call_changed(app: &AppHandle, active: bool) {
     if !active {
         on_share(app, None);
     }
+    call_devices(app, active);
+}
+
+/// What a call switched away from: (previous default id, the call device it switched to), per direction.
+static CALL_DEVICES_BEFORE: parking_lot::Mutex<(Option<(String, String)>, Option<(String, String)>)> = parking_lot::Mutex::new((None, None));
+
+/// Pure: the switch a call start makes for one direction. `(id, is_default)` endpoints; `wanted` from Settings.
+/// None when nothing is chosen, the device is not connected, or it is the default already.
+pub fn call_switch(endpoints: &[(String, bool)], wanted: &str) -> Option<(String, String)> {
+    if wanted.is_empty() || !endpoints.iter().any(|(id, _)| id == wanted) {
+        return None;
+    }
+    let current = endpoints.iter().find(|(_, d)| *d).map(|(id, _)| id.clone())?;
+    (current != wanted).then(|| (current, wanted.to_string()))
+}
+
+/// Pure: what a call end restores. Only when the call's device is still the default (he did not pick another one
+/// during the call) and the previous one is still connected.
+pub fn call_restore(endpoints: &[(String, bool)], before: &(String, String)) -> Option<String> {
+    let (previous, call_device) = before;
+    let still = endpoints.iter().any(|(id, d)| *d && id == call_device);
+    (still && endpoints.iter().any(|(id, _)| id == previous)).then(|| previous.clone())
+}
+
+/// Build 133 (Richard picked « call device profile », 2026-12-13): a call switches to the microphone and output
+/// chosen in Settings, and its end puts the previous ones back.
+fn call_devices(app: &AppHandle, active: bool) {
+    use crate::win32::av_mixer;
+    let (want_in, want_out) = {
+        let state = app.state::<AppState>();
+        let s = state.settings.read();
+        (s.call_input.clone(), s.call_output.clone())
+    };
+    let had = { let g = CALL_DEVICES_BEFORE.lock(); g.0.is_some() || g.1.is_some() };
+    if (active && want_in.is_empty() && want_out.is_empty()) || (!active && !had) {
+        return;
+    }
+    let Ok(st) = av_mixer::state() else { return };
+    let ids = |list: &[av_mixer::Endpoint]| list.iter().map(|e| (e.id.clone(), e.is_default)).collect::<Vec<_>>();
+    let (inputs, outputs) = (ids(&st.inputs), ids(&st.outputs));
+    let mut before = CALL_DEVICES_BEFORE.lock();
+    if active {
+        if let Some(sw) = call_switch(&inputs, &want_in) {
+            if av_mixer::set_input_device(&sw.1).is_ok() {
+                before.0 = Some(sw);
+            }
+        }
+        if let Some(sw) = call_switch(&outputs, &want_out) {
+            if crate::win32::audio::set_default_device(sw.1.clone()).is_ok() {
+                before.1 = Some(sw);
+            }
+        }
+        crate::win32::exit_log(&format!("call devices: switched input {} output {}", before.0.is_some(), before.1.is_some()));
+    } else {
+        if let Some(prev) = before.0.take().and_then(|b| call_restore(&inputs, &b)) {
+            let _ = av_mixer::set_input_device(&prev);
+        }
+        if let Some(prev) = before.1.take().and_then(|b| call_restore(&outputs, &b)) {
+            let _ = crate::win32::audio::set_default_device(prev);
+        }
+        crate::win32::exit_log("call devices: previous devices back");
+    }
 }
 
 /// The bars that are private because their monitor is being shared.
@@ -1570,6 +1632,23 @@ pub fn clear_done_todos(state: State<'_, AppState>, list: String) -> Result<Vec<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_call_switches_devices_and_puts_them_back() {
+        let e = |v: &[(&str, bool)]| v.iter().map(|(i, d)| (i.to_string(), *d)).collect::<Vec<_>>();
+        let at_desk = e(&[("laptop", true), ("headset", false)]);
+        assert_eq!(call_switch(&at_desk, "headset"), Some(("laptop".into(), "headset".into())));
+        assert_eq!(call_switch(&at_desk, ""), None);
+        assert_eq!(call_switch(&at_desk, "laptop"), None);
+        assert_eq!(call_switch(&e(&[("laptop", true)]), "headset"), None);
+        let before = ("laptop".to_string(), "headset".to_string());
+        let in_call = e(&[("laptop", false), ("headset", true)]);
+        assert_eq!(call_restore(&in_call, &before), Some("laptop".into()));
+        // He picked another device during the call: leave it.
+        assert_eq!(call_restore(&e(&[("laptop", false), ("headset", false), ("airpods", true)]), &before), None);
+        // The previous one is gone.
+        assert_eq!(call_restore(&e(&[("headset", true)]), &before), None);
+    }
+
     #[test]
     fn zoom_links_become_app_links_and_nothing_else_does() {
         assert_eq!(zoom_app_link("https://upenn.zoom.us/j/91234567890?pwd=AbC.123_x-y"), Some("zoommtg://upenn.zoom.us/join?action=join&confno=91234567890&pwd=AbC.123_x-y".into()));

@@ -55,7 +55,7 @@ import { AI_PROVIDERS, useHub } from "../engine/DataHub";
 import { appIconUrl, DEFAULT_FROST_LEVEL, GLASS_STYLE_ORDER, GLASS_STYLES, GLASS_TINT_ORDER, GLASS_TINTS, SIZE_ORDER, SIZES, THEMES, THEME_ORDER, activeGlassStyle } from "../engine/ThemeEngine";
 import { patchSettings, useSettings } from "../lib/hooks";
 import { clamp, formatPercent } from "../lib/format";
-import { broadcast, errorMessage, ipc, subscribe } from "../lib/ipc";
+import { broadcast, errorMessage, ipc, subscribe, type AvEndpoint, type AvMixerState } from "../lib/ipc";
 import { useAmbientColors } from "../lib/useAmbient";
 import { usePresenting } from "../lib/presenting";
 import { useBarContext } from "../lib/barContext";
@@ -107,6 +107,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: Tr
   { tab: "bar", label: "Day timeline", hint: "Today's meetings as a hairline along the bar's inner edge" },
   { tab: "bar", label: "Edge glow", hint: "One soft colour for the most urgent signal" },
   { tab: "bar", label: "Quiet bar", hint: "One text size, one-colour icons" },
+  { tab: "bar", label: "Call devices", hint: "Microphone and output a call switches to" },
   { tab: "bar", label: "Presenting mode", hint: "Ctrl+Alt+Shift+P" },
   { tab: "bar", label: "Private on the shared screen" },
   { tab: "bar", label: "Where you are", hint: "At the desk or away" },
@@ -467,6 +468,38 @@ function SearchHotkeyRow({ on }: { on: boolean }) {
 
 /** Every switch for what the bar does on its own (Richard, 2026-12-09): the edge, privacy, where you are, drop verbs.
  * The bar's right-click menu (« Bar extras ») flips the same settings. */
+/** Build 133: the microphone and output a call switches to; the previous ones come back when it ends. */
+function CallDevices({ s }: { s: Settings }) {
+  const [mixer, setMixer] = useState<AvMixerState | null>(null);
+  useEffect(() => {
+    void ipc.avMixerState().then(setMixer).catch(() => undefined);
+  }, []);
+  const pick = (label: string, list: AvEndpoint[], value: string, set: (id: string) => void) => (
+    <Row label={label}>
+      <select
+        className="lb-focus max-w-[210px] rounded-full border-none px-3 py-1.5 text-[12px]"
+        style={{ colorScheme: "light" }}
+        aria-label={label}
+        value={value}
+        onChange={(e) => set(e.target.value)}
+      >
+        <option value="">Leave as it is</option>
+        {/* A chosen device that is unplugged right now stays chosen. */}
+        {value && !list.some((d) => d.id === value) && <option value={value}>Not connected now</option>}
+        {list.map((d) => (
+          <option key={d.id} value={d.id}>{d.name}</option>
+        ))}
+      </select>
+    </Row>
+  );
+  return (
+    <Section title="Call devices" description="When a call starts, Lucent switches to these. When it ends, the ones you had before come back.">
+      {pick("Microphone", mixer?.inputs ?? [], s.callInput ?? "", (id) => update((x) => ({ ...x, callInput: id })))}
+      {pick("Speakers or headset", mixer?.outputs ?? [], s.callOutput ?? "", (id) => update((x) => ({ ...x, callOutput: id })))}
+    </Section>
+  );
+}
+
 function BarFeaturesTab({ s }: { s: Settings }) {
   const presenting = usePresenting();
   const context = useBarContext(s.barContext);
@@ -485,6 +518,7 @@ function BarFeaturesTab({ s }: { s: Settings }) {
           <Toggle label="Quiet bar" checked={s.quietBar !== false} onChange={(v) => update((x) => ({ ...x, quietBar: v }))} />
         </Row>
       </Section>
+      <CallDevices s={s} />
       <Section title="Privacy" description="Presenting hides the content of private tiles (tasks, mail, sessions, revenue…) and keeps their shape.">
         <Row label="Presenting mode" hint="Ctrl+Alt+Shift+P from anywhere">
           <Toggle label="Presenting mode" checked={presenting} onChange={(v) => void ipc.setPresenting(v)} />

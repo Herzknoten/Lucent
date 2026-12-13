@@ -313,6 +313,10 @@ pub struct Settings {
     /// Build 121 « quiet bar » (Richard: the bar lacked the Windows taskbar's professional feel): one text size, icons
     /// in one colour at rest, colour only for what needs him.
     pub quiet_bar: bool,
+    /// Build 133, call devices: the microphone and the output a call switches to (endpoint ids; empty = leave as is).
+    /// The previous ones come back when the call ends.
+    pub call_input: String,
+    pub call_output: String,
     /// Clock format: "auto" (the language decides) | "12h" | "24h" (any language).
     pub time_format: String,
     /// The dock's Start button picture: a `storage::media` file name (GIF / PNG / JPG / WebP in `widget_media`),
@@ -405,6 +409,8 @@ impl Default for Settings {
             bar_context: "auto".into(),
             private_in_calls: true,
             quiet_bar: true,
+            call_input: String::new(),
+            call_output: String::new(),
             time_format: "auto".into(),
             start_button_image_path: None,
             start_button_width: 1.0,
