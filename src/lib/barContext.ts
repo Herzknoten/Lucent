@@ -4,7 +4,7 @@
 
 import { useSyncExternalStore } from "react";
 import { ipc, subscribe } from "./ipc";
-import type { LayoutItem } from "../types/lucent";
+import type { LayoutItem, Span } from "../types/lucent";
 
 export type BarContext = "desk" | "away";
 
@@ -44,6 +44,16 @@ export function useBarContext(setting: string | undefined): BarContext {
     () => screens,
   );
   return contextFrom(setting, n);
+}
+
+/** Layout memory (build 134): a size picked on the laptop alone is kept apart from the one picked at the desk. */
+export function spanIn(item: LayoutItem, context: BarContext): Span {
+  return context === "away" && item.awaySpan ? item.awaySpan : item.span;
+}
+
+/** The layout item with a new size for this context only. */
+export function withSpan(item: LayoutItem, context: BarContext, span: Span): LayoutItem {
+  return context === "away" ? { ...item, awaySpan: span } : { ...item, span };
 }
 
 export function shownIn(item: LayoutItem, context: BarContext): boolean {

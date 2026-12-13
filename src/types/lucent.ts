@@ -296,6 +296,8 @@ export interface LayoutItem {
   span: Span;
   /** Contexts: shown only at the desk or only away from it (absent: always). */
   only?: "desk" | "away";
+  /** Build 134, layout memory: the size chosen while away from the desk (absent: same as `span`). */
+  awaySpan?: Span;
 }
 
 export interface WidgetProps {

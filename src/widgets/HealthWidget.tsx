@@ -19,6 +19,7 @@ export function HealthWidget({ span }: WidgetProps) {
   const [open, setOpen] = useState(false);
   const [issues, setIssues] = useState<HealthIssue[]>([]);
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
+  const logged = useRef<string | null>(null);
   const stalls = useRef<Record<string, { pct: number; since: number }>>({});
 
   const check = async () => {
@@ -30,7 +31,14 @@ export function HealthWidget({ span }: WidgetProps) {
     ]);
     stalls.current = trackStalls(stalls.current, sync, nowMs);
     const stalledSince = Object.fromEntries(Object.entries(stalls.current).map(([id, s]) => [id, s.since]));
-    setIssues(healthIssues({ sync, syncError, disk, stalledSince, nowMs }));
+    const found = healthIssues({ sync, syncError, disk, stalledSince, nowMs });
+    setIssues(found);
+    // One log line per change of state, kinds only.
+    const kinds = found.map((i) => i.id.split(":")[0]);
+    if (logged.current !== kinds.join()) {
+      logged.current = kinds.join();
+      void ipc.healthNote(kinds).catch(() => undefined);
+    }
     setCheckedAt(nowMs);
   };
   useEffect(() => {

@@ -2471,6 +2471,13 @@ pub async fn sticky_set_out(app: AppHandle, id: String, out: bool) -> Result<Vec
 
 /// Health tile: free and total GB of the system drive (one call, no sampling).
 #[tauri::command]
+pub fn health_note(kinds: Vec<String>) {
+    // Kinds only (« sync », « disk », …): no folder names or paths reach the log.
+    let kinds: Vec<String> = kinds.into_iter().take(8).map(|k| k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(24).collect()).collect();
+    crate::win32::exit_log(&if kinds.is_empty() { "health: ok".to_string() } else { format!("health: {} items ({})", kinds.len(), kinds.join(", ")) });
+}
+
+#[tauri::command]
 pub async fn disk_free() -> Result<serde_json::Value, String> {
     let (free, total) = telemetry::disk();
     Ok(serde_json::json!({ "freeGb": free, "totalGb": total }))

@@ -413,6 +413,7 @@ pub fn run() {
             commands::sticky_set_out,
             commands::sticky_show_all,
             commands::disk_free,
+            commands::health_note,
             commands::sticky_set_on_top,
             commands::sticky_restore,
             commands::display_confirm,

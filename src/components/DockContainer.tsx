@@ -24,7 +24,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DropVerbs } from "./DropVerbs";
-import { shownIn, useBarContext } from "../lib/barContext";
+import { shownIn, spanIn, useBarContext, withSpan } from "../lib/barContext";
 import { BarEdge } from "./BarEdge";
 import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
 import { setMeeting, useMeeting } from "../lib/meeting";
@@ -187,11 +187,11 @@ export function DockContainer() {
     () =>
       full
         ? (layout ?? [])
-            .filter((it) => zoneOrder(it.widgetId) === 2 && (it.span === "2x1" || it.span === "3x1") && getWidget(it.widgetId)?.sizes.includes("1x1"))
+            .filter((it) => zoneOrder(it.widgetId) === 2 && ["2x1", "3x1"].includes(spanIn(it, barContext)) && getWidget(it.widgetId)?.sizes.includes("1x1"))
             .map((it) => it.instanceId)
             .reverse()
         : [],
-    [layout, full],
+    [layout, full, barContext],
   );
   const [drag, setDrag] = useState<Drag | null>(null);
   const [instant, setInstant] = useState(false);
@@ -693,8 +693,9 @@ export function DockContainer() {
           submenu: def.sizes.map((s: Span) => ({
             id: `size-${s}`,
             label: s,
-            checked: inst.span === s,
-            onSelect: () => persist(layout.map((l) => (l.instanceId === inst.instanceId ? { ...l, span: s } : l))),
+            checked: spanIn(inst, barContext) === s,
+            // Layout memory: a size picked away from the desk does not change the desk's size, and the reverse.
+            onSelect: () => persist(layout.map((l) => (l.instanceId === inst.instanceId ? withSpan(l, barContext, s) : l))),
           })),
         });
       }
@@ -925,7 +926,8 @@ export function DockContainer() {
     if (full && compact && item.widgetId === "claude-sessions") return [];
     // Side dock: every tile at 1x1; widgets that only exist wide stay in the layout but are not shown.
     const squeezed = full && squeezable.indexOf(item.instanceId) >= 0 && squeezable.indexOf(item.instanceId) < squeeze;
-    const span = squeezed ? "1x1" : !vertical || item.span === "auto" ? item.span : def.sizes.includes("1x1") ? "1x1" : null;
+    const own = spanIn(item, barContext);
+    const span = squeezed ? "1x1" : !vertical || own === "auto" ? own : def.sizes.includes("1x1") ? "1x1" : null;
     if (!span) return [];
     const Component = def.component;
     const node = (
