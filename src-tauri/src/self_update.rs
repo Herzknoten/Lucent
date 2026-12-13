@@ -50,8 +50,18 @@ pub fn state() -> UpdateState {
     STATE.lock().clone()
 }
 
+/// Every change is also written where the helper session can read it (2026-12-12: quiet mode failed with no trace):
+/// `%APPDATA%\lucent\quiet-update.json` (the state now) and a line in exit.log when the kind of state changes.
 fn set(app: &AppHandle, next: UpdateState) {
+    let changed = std::mem::discriminant(&*STATE.lock()) != std::mem::discriminant(&next) || matches!(next, UpdateState::Failed { .. });
     *STATE.lock() = next.clone();
+    if let Some(dir) = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("lucent")) {
+        let doc = serde_json::json!({ "at": chrono::Local::now().to_rfc3339(), "quiet": quiet(app), "status": &next });
+        let _ = std::fs::write(dir.join("quiet-update.json"), doc.to_string());
+    }
+    if changed {
+        crate::win32::exit_log(&format!("quiet update: {}", serde_json::to_string(&next).unwrap_or_default()));
+    }
     let _ = app.emit(EVENT, next);
 }
 
@@ -81,15 +91,45 @@ fn repo() -> PathBuf {
     std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join(r"src\lucent-fork")
 }
 
+const GIT_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// git without a window, never waiting on a credential prompt (none can show: it would hang the check), killed after
+/// 90 s. Found on PATH, else in Git for Windows' usual folders.
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .output()
+    let spawn = |exe: &str| {
+        Command::new(exe)
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    };
+    let mut child = spawn("git")
+        .or_else(|_| spawn(r"C:\Program Files\Git\cmd\git.exe"))
+        .or_else(|_| {
+            let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+            spawn(&format!(r"{local}\Programs\Git\cmd\git.exe"))
+        })
         .map_err(|e| format!("git could not run: {e}"))?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() > GIT_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("git {} took over {} s (a credential prompt?)", args.first().unwrap_or(&""), GIT_TIMEOUT.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) => return Err(format!("git: {e}")),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         return Err(format!("git {} failed: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")));
     }
