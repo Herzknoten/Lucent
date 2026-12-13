@@ -190,10 +190,15 @@ fn start_keeper(app: &AppHandle) {
             std::thread::sleep(std::time::Duration::from_millis(100));
             // Read-only queries here; moving or hiding a window happens on the main thread that owns it (a
             // cross-thread SetWindowPos waits for that thread, which may itself be waiting for this lock).
-            if SLOTS.lock().iter().any(|(dock, slot)| needs_update(*dock, slot)) {
-                let _ = app.run_on_main_thread(|| {
+            // While DWM is fragile (after a resume, unlock or dwm restart) the acrylic is only ever hidden, never
+            // moved or re-stacked: those SetWindowPos calls repeated every ~2 s there (dwm-trace.log, build 110).
+            let quiet = super::dwm_guard::quiet();
+            let due = |dock: isize, slot: &Slot| needs_update(dock, slot) && (!quiet || target(dock, slot).is_none());
+            if SLOTS.lock().iter().any(|(dock, slot)| due(*dock, slot)) {
+                let _ = app.run_on_main_thread(move || {
+                    let quiet = super::dwm_guard::quiet();
                     for (dock, slot) in SLOTS.lock().iter_mut() {
-                        if needs_update(*dock, slot) {
+                        if needs_update(*dock, slot) && (!quiet || target(*dock, slot).is_none()) {
                             update(*dock, slot);
                         }
                     }

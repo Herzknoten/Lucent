@@ -325,6 +325,8 @@ pub fn run_helper(args: &[String]) {
     let num = |i: usize| args.get(i).and_then(|a| a.parse::<i64>().ok());
     let (Some(target), Some(dock), Some(pid)) = (num(0), num(1), num(2)) else { return };
     HELPER_MODE.store(num(3).map_or(MODE_LONE_WIN | MODE_DIGITS, |m| m as u8), Ordering::SeqCst);
+    wlog_start();
+    wlog(format!("helper started, pid {}, mode {}, Win down per Windows: {}", std::process::id(), HELPER_MODE.load(Ordering::SeqCst), async_win()));
     unsafe {
         // Lucent gone (quit, crash, hard kill): so is the hook.
         let Ok(lucent) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid as u32) else { return };
@@ -343,6 +345,9 @@ pub fn run_helper(args: &[String]) {
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(700));
                 let now = input_desktop_is_default();
+                if now != was_default {
+                    wlog(format!("input desktop {}", if now { "back to Default" } else { "left Default (lock / UAC)" }));
+                }
                 if now && !was_default {
                     let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(hook_tid, WM_UNLOCKED, WPARAM(0), LPARAM(0));
                 }
@@ -362,6 +367,7 @@ pub fn run_helper(args: &[String]) {
         // This thread must stay free to answer the hook at once: Windows skips (and then drops) a busy one.
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_UNLOCKED {
+                wlog(format!("unlock handled (source {}), hook state down {:#x} chord {} used {}, Win down per Windows: {}", msg.wParam.0, WIN_DOWN.load(Ordering::SeqCst), WIN_CHORD.load(Ordering::SeqCst), WIN_DIGITS.load(Ordering::SeqCst), async_win()));
                 unlocked();
                 continue;
             }
@@ -387,12 +393,16 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let pressed = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let is_win = info.vkCode == VK_LWIN || info.vkCode == VK_RWIN;
+        if is_win && pressed && info.flags.0 & LLKHF_INJECTED.0 == 0 {
+            PHYS_WIN_SINCE_UNLOCK.store(true, Ordering::SeqCst);
+        }
         // Win+L: the lock screen will take the Win release. Released for Windows right after the L press (which
         // locks), while the normal desktop still has the keyboard, so nothing is held down on the way back.
         if pressed && info.vkCode == VK_L && info.flags.0 & LLKHF_INJECTED.0 == 0 && win_down_anywhere() && !modifier_held() {
+            wlog("Win+L seen: releasing Win in 40 ms".into());
             let _ = std::thread::Builder::new().name("lucent-winkey-lock".into()).spawn(|| {
                 std::thread::sleep(std::time::Duration::from_millis(40));
-                forget_win();
+                forget_win("after Win+L");
             });
         }
         // A Win release after a long hold (see `LONG_HOLD_MS`), read before the edge below resets the state.
@@ -446,9 +456,13 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
                     return LRESULT(1);
                 }
                 // Injected from inside the hook, before the release goes on: Windows sees Win, mask, Win up.
-                Verdict::MaskRelease => send(&[(VK_MASK, 0, false, false), (VK_MASK, 0, true, false)]),
+                Verdict::MaskRelease => {
+                    let _ = send(&[(VK_MASK, 0, false, false), (VK_MASK, 0, true, false)]);
+                }
                 // Win held to look at the badges: masked the same way, Start stays closed. A quick tap still opens it.
-                Verdict::Pass if held_long => send(&[(VK_MASK, 0, false, false), (VK_MASK, 0, true, false)]),
+                Verdict::Pass if held_long => {
+                    let _ = send(&[(VK_MASK, 0, false, false), (VK_MASK, 0, true, false)]);
+                }
                 _ => {}
             }
             return unsafe { CallNextHookEx(None, code, wp, lp) };
@@ -464,6 +478,20 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
             FG_AT_WIN_DOWN.store(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize, Ordering::SeqCst);
         }
         let (next, verdict) = state.event(info.vkCode, pressed, info.flags.0, info.dwExtraInfo, take_over);
+        if is_win || info.vkCode == VK_L || verdict != Verdict::Pass || recently_unlocked() {
+            wlog(format!(
+                "key {:#04x} {} {}{} state {:#x}/{} -> {:?} -> {:#x}/{}",
+                info.vkCode,
+                if pressed { "down" } else { "up" },
+                if info.flags.0 & LLKHF_INJECTED.0 != 0 { "injected" } else { "physical" },
+                if info.dwExtraInfo == OWN_INPUT { " (ours)" } else { "" },
+                state.down,
+                state.chord,
+                verdict,
+                next.down,
+                next.chord
+            ));
+        }
         WIN_DOWN.store(next.down, Ordering::SeqCst);
         WIN_CHORD.store(next.chord, Ordering::SeqCst);
         WIN_DIGITS.store(next.used, Ordering::SeqCst);
@@ -480,7 +508,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
             Verdict::Swallow => return LRESULT(1),
             // Injected from inside the hook, so Windows has the Win press before this key; the injected
             // event comes back through this hook flagged LLKHF_INJECTED and passes.
-            Verdict::ReplayWin => send(&[(state.down as u16, 0, false, true)]),
+            Verdict::ReplayWin => {
+                    let _ = send(&[(state.down as u16, 0, false, true)]);
+                }
             // Held long: a look, not a tap. Windows never had the press, so swallowing it opens nothing.
             Verdict::Toggle if held_long => return LRESULT(1),
             Verdict::Toggle => {
@@ -613,11 +643,78 @@ pub fn input_desktop_is_default() -> bool {
 /// Back on the desktop: forget the press, drop the badges, and release any Win key Windows still thinks is down
 /// (a masking tap first, so Start does not open).
 fn unlocked() {
-    forget_win();
-    // Once more a moment later: the first pass can run before the desktop has the keyboard back.
-    let _ = std::thread::Builder::new().name("lucent-winkey-unlock2".into()).spawn(|| {
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        forget_win();
+    UNLOCKED_AT.store(now_ms(), Ordering::SeqCst);
+    PHYS_WIN_SINCE_UNLOCK.store(false, Ordering::SeqCst);
+    forget_win("unlock");
+    // Build 110 (Richard, 2026-12-13: still stuck on 109): an injected release is dropped while the lock screen
+    // still has the keyboard, so for 10 s Windows' own key state is checked every 500 ms and Win released whenever it
+    // still shows down, unless he has pressed Win himself since the unlock.
+    let epoch = UNLOCK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = std::thread::Builder::new().name("lucent-winkey-unlock2".into()).spawn(move || {
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if UNLOCK_GEN.load(Ordering::SeqCst) != epoch || PHYS_WIN_SINCE_UNLOCK.load(Ordering::SeqCst) {
+                return;
+            }
+            if input_desktop_is_default() && (async_down(VK_LWIN) || async_down(VK_RWIN) || WIN_DOWN.load(Ordering::SeqCst) != 0) {
+                forget_win("still down after unlock");
+            }
+        }
+        wlog(format!("10 s after unlock: Win down per Windows: {}", async_win()));
+    });
+}
+
+static UNLOCKED_AT: AtomicU64 = AtomicU64::new(0);
+static UNLOCK_GEN: AtomicU64 = AtomicU64::new(0);
+static PHYS_WIN_SINCE_UNLOCK: AtomicBool = AtomicBool::new(false);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The first 15 s after an unlock: every key is logged.
+fn recently_unlocked() -> bool {
+    now_ms().saturating_sub(UNLOCKED_AT.load(Ordering::SeqCst)) < 15_000
+}
+
+fn async_down(vk: u32) -> bool {
+    (unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) }) < 0
+}
+
+fn async_win() -> String {
+    format!("L {} R {}", async_down(VK_LWIN), async_down(VK_RWIN))
+}
+
+// ------------------------------------------------------------------------------------------------ winkey.log
+// Build 110 diagnostic: the helper's own log, %APPDATA%\lucent\winkey.log. The hook only pushes a line to a buffer
+// (a low-level hook must answer fast); a thread writes it out every 300 ms.
+
+static WLOG: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
+fn wlog(text: String) {
+    let mut b = WLOG.lock();
+    if b.len() < 2000 {
+        b.push(format!("{} {text}", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ")));
+    }
+}
+
+fn wlog_start() {
+    let _ = std::thread::Builder::new().name("lucent-winkey-log".into()).spawn(|| {
+        use std::io::Write;
+        let Some(path) = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("lucent").join("winkey.log")) else { return };
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let lines: Vec<String> = std::mem::take(&mut *WLOG.lock());
+            if lines.is_empty() {
+                continue;
+            }
+            let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 2 << 20);
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(!big).write(true).truncate(big).open(&path) {
+                for l in lines {
+                    let _ = writeln!(f, "{l}");
+                }
+            }
+        }
     });
 }
 
@@ -633,8 +730,11 @@ static SESSION_HOOK_TID: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "system" fn session_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, PostThreadMessageW, WM_WTSSESSION_CHANGE, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK};
+    if msg == WM_WTSSESSION_CHANGE {
+        wlog(format!("session event {} ({})", wp.0, match wp.0 as u32 { 7 => "lock", 8 => "unlock", 5 => "logon", 1 => "console connect", 2 => "console disconnect", _ => "other" }));
+    }
     if msg == WM_WTSSESSION_CHANGE && (wp.0 as u32 == WTS_SESSION_UNLOCK || wp.0 as u32 == WTS_SESSION_LOGON) {
-        let _ = unsafe { PostThreadMessageW(SESSION_HOOK_TID.load(Ordering::SeqCst), WM_UNLOCKED, WPARAM(0), LPARAM(0)) };
+        let _ = unsafe { PostThreadMessageW(SESSION_HOOK_TID.load(Ordering::SeqCst), WM_UNLOCKED, WPARAM(1), LPARAM(0)) };
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
@@ -651,9 +751,11 @@ fn session_events(hook_tid: u32) {
         let class = WNDCLASSW { lpfnWndProc: Some(session_proc), hInstance: instance.into(), lpszClassName: w!("LucentWinkeySession"), ..Default::default() };
         RegisterClassW(&class);
         let Ok(hwnd) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("LucentWinkeySession"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(instance.into()), None) else { return };
-        if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_err() {
+        if let Err(e) = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) {
+            wlog(format!("session events unavailable: {e}"));
             return;
         }
+        wlog("session events registered".into());
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             DispatchMessageW(&msg);
@@ -662,9 +764,10 @@ fn session_events(hook_tid: u32) {
 }
 
 /// Forget any Win press and make sure Windows has none down: a masking tap first, so the release opens no Start.
-fn forget_win() {
+fn forget_win(why: &str) {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
+    let before = async_win();
     WIN_DOWN.store(0, Ordering::SeqCst);
     WIN_CHORD.store(false, Ordering::SeqCst);
     WIN_DIGITS.store(false, Ordering::SeqCst);
@@ -679,10 +782,12 @@ fn forget_win() {
     if unsafe { GetAsyncKeyState(VK_RWIN as i32) } < 0 {
         keys.push((VK_RWIN as u16, 0, true, true));
     }
-    send(&keys);
+    let sent = send(&keys);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    wlog(format!("release ({why}): Win down per Windows before {before}, after {}; {sent} of {} injected events accepted, input desktop Default: {}", async_win(), keys.len(), input_desktop_is_default()));
 }
 
-fn send(keys: &[(u16, u16, bool, bool)]) {
+fn send(keys: &[(u16, u16, bool, bool)]) -> u32 {
     use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY};
     let inputs: Vec<INPUT> = keys
         .iter()
@@ -701,7 +806,7 @@ fn send(keys: &[(u16, u16, bool, bool)]) {
         })
         .collect();
     unsafe {
-        SendInput(&inputs, size_of::<INPUT>() as i32);
+        SendInput(&inputs, size_of::<INPUT>() as i32)
     }
 }
 

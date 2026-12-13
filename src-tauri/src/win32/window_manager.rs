@@ -1842,7 +1842,10 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                         let was = extra_hidden.insert(window.label().to_string(), hide).unwrap_or(false);
                         if hide && !was {
                             hide_overlay(&window);
-                        } else if !hide && (was || foreground_changed) {
+                        } else if !hide && (was || (foreground_changed && !super::dwm_guard::quiet())) {
+                            // Re-raised on a foreground change only outside a DWM quiet period: right after a
+                            // resume the foreground flips every few seconds (lock screen, shell), and each raise made
+                            // the acrylic re-stack under it, a z-order churn seen in dwm-trace.log (build 110).
                             show_no_activate(&window);
                         }
                     }
