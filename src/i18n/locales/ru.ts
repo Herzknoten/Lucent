@@ -469,6 +469,7 @@ export const ru: Dictionary = {
   "volume.unmute": "Включить звук",
   "volume.output": "Устройство вывода",
   "volume.unknownDevice": "Неизвестное устройство",
+  "volume.soundSettings": "Параметры звука",
   "volume.unavailable": "Нет вывода звука",
   "volume.apps": "Громкость приложений",
   "volume.systemSounds": "Системные звуки",

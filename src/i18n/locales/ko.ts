@@ -469,6 +469,7 @@ export const ko: Dictionary = {
   "volume.unmute": "음소거 해제",
   "volume.output": "출력 장치",
   "volume.unknownDevice": "알 수 없는 장치",
+  "volume.soundSettings": "소리 설정",
   "volume.unavailable": "오디오 출력 없음",
   "volume.apps": "앱 볼륨",
   "volume.systemSounds": "시스템 소리",

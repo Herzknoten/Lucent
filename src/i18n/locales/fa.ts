@@ -469,6 +469,7 @@ export const fa: Dictionary = {
   "volume.unmute": "وصل صدا",
   "volume.output": "دستگاه خروجی",
   "volume.unknownDevice": "دستگاه ناشناخته",
+  "volume.soundSettings": "تنظیمات صدا",
   "volume.unavailable": "خروجی صدا نیست",
   "volume.apps": "صدای برنامه‌ها",
   "volume.systemSounds": "صداهای سیستم",

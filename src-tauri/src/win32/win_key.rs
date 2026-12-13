@@ -150,6 +150,8 @@ const WM_DIGIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x35;
 /// Helper -> dock process: the Windows key went physically down (`wParam` 1) or up (0), with Win+digit on: the
 /// bar shows its 1 … 9, 0 badges while it is held (Richard, 2026-12-10).
 const WM_WIN_HELD: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x36;
+/// Helper: the input desktop came back from the lock screen (or a UAC prompt): reset the Win key (see `unlocked`).
+const WM_UNLOCKED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x37;
 /// Helper: `KBDLLHOOKSTRUCT.time` of the physical Win press (ms, wraps).
 static WIN_DOWN_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Held this long, Win was held to look (the bar's number badges show after 450 ms), not tapped: its release opens
@@ -334,6 +336,19 @@ pub fn run_helper(args: &[String]) {
         let mut msg = MSG::default();
         let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
         HOOK_THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
+        // Back from the lock screen: tell the hook thread (see `unlocked`).
+        let hook_tid = GetCurrentThreadId();
+        let _ = std::thread::Builder::new().name("lucent-winkey-unlock".into()).spawn(move || {
+            let mut was_default = true;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                let now = input_desktop_is_default();
+                if now && !was_default {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(hook_tid, WM_UNLOCKED, WPARAM(0), LPARAM(0));
+                }
+                was_default = now;
+            }
+        });
         TARGET_THREAD.store(target as u32, Ordering::SeqCst);
         DOCK.store(dock as isize, Ordering::SeqCst);
         // Out of context: posted to this thread's queue, Lucent's own windows included.
@@ -342,6 +357,10 @@ pub fn run_helper(args: &[String]) {
         let Ok(mut hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(instance.into()), 0) else { return };
         // This thread must stay free to answer the hook at once: Windows skips (and then drops) a busy one.
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_UNLOCKED {
+                unlocked();
+                continue;
+            }
             if msg.message == WM_REHOOK {
                 // New hook first, then drop the old one: no gap where the key would reach Windows.
                 if let Ok(fresh) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(instance.into()), 0) {
@@ -395,6 +414,13 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         let mode = HELPER_MODE.load(Ordering::SeqCst);
         if mode & MODE_LONE_WIN == 0 {
             let injected = info.flags.0 & LLKHF_INJECTED.0 != 0;
+            // Digits-only: Windows saw the Win press, so it knows whether Win is down. A digit while this hook
+            // thinks Win is held but Windows does not is a release this hook never saw (lock screen): forget it.
+            let held = WIN_DOWN.load(Ordering::SeqCst);
+            if pressed && !injected && held != 0 && digit(info.vkCode).is_some() && unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(held as i32) } >= 0 {
+                WIN_DOWN.store(0, Ordering::SeqCst);
+                WIN_DIGITS.store(false, Ordering::SeqCst);
+            }
             let (down, used, verdict) = digits_only(WIN_DOWN.load(Ordering::SeqCst), WIN_DIGITS.load(Ordering::SeqCst), info.vkCode, pressed, injected, || {
                 !modifier_held() && can_take_over()
             });
@@ -552,6 +578,43 @@ fn foreground_accepts_input() -> bool {
     }
 }
 
+/// Whether the keyboard goes to the normal desktop: false on the lock screen and the UAC prompt (the secure
+/// desktop, which a user process cannot even open).
+pub fn input_desktop_is_default() -> bool {
+    use windows::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME};
+    unsafe {
+        let Ok(desk) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) else { return false };
+        let mut name = [0u16; 64];
+        let ok = GetUserObjectInformationW(windows::Win32::Foundation::HANDLE(desk.0), UOI_NAME, Some(name.as_mut_ptr() as *mut _), (name.len() * 2) as u32, None).is_ok();
+        let _ = CloseDesktop(desk);
+        ok && super::from_wide(&name).eq_ignore_ascii_case("Default")
+    }
+}
+
+/// Richard, 2026-12-12: « win key keeps being pressed down when unlocking windows, it feels stuck ». Win+L: the Win
+/// press and L go down here, then the lock screen takes the keyboard, so the Win *release* never reaches this hook
+/// nor the normal desktop. The hook kept thinking Win was held (Win+digit took digits, the badges stayed up) and,
+/// with the lone-Win menu on, Windows kept the Win press this hook had replayed, so letters became Win shortcuts.
+/// Back on the desktop: forget the press, drop the badges, and release any Win key Windows still thinks is down
+/// (a masking tap first, so Start does not open).
+fn unlocked() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
+    WIN_DOWN.store(0, Ordering::SeqCst);
+    WIN_CHORD.store(false, Ordering::SeqCst);
+    WIN_DIGITS.store(false, Ordering::SeqCst);
+    OWNED_DIGITS.store(0, Ordering::SeqCst);
+    if WIN_HELD.swap(false, Ordering::SeqCst) {
+        let tid = TARGET_THREAD.load(Ordering::SeqCst);
+        let _ = unsafe { PostThreadMessageW(tid, WM_WIN_HELD, WPARAM(0), LPARAM(0)) };
+    }
+    for vk in [VK_LWIN, VK_RWIN] {
+        if unsafe { GetAsyncKeyState(vk as i32) } < 0 {
+            send(&[(VK_MASK, 0, false, false), (VK_MASK, 0, true, false), (vk as u16, 0, true, true)]);
+        }
+    }
+}
+
 fn send(keys: &[(u16, u16, bool, bool)]) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY};
     let inputs: Vec<INPUT> = keys
@@ -588,14 +651,23 @@ pub fn take_foreground(hwnd: HWND) {
 /// Off the hook thread, after a lone Win press-and-release that Windows never saw: the dock takes the foreground
 /// and its menu toggles.
 fn open_search() {
-    let dock = DOCK.load(Ordering::SeqCst);
-    if dock != 0 {
-        take_foreground(HWND(dock as *mut core::ffi::c_void));
-    }
     let Some(app) = APP.get() else { return };
+    // Richard, 2026-12-12: « when I click the Windows menu it shows in the main monitor, not the one the cursor is
+    // on ». The dock on the cursor's screen takes the keyboard, and only that dock opens its menu (`target`).
+    let target = super::window_manager::dock_under_cursor(app);
+    match &target {
+        Some((_, hwnd)) => take_foreground(*hwnd),
+        None => {
+            let dock = DOCK.load(Ordering::SeqCst);
+            if dock != 0 {
+                take_foreground(HWND(dock as *mut core::ffi::c_void));
+            }
+        }
+    }
     let press = PRESSES.fetch_add(1, Ordering::SeqCst) + 1;
     crate::diagnostics::action("winkey", "Win key: Lucent menu toggled");
-    let _ = app.emit("winkey:press", press);
+    let target = target.map_or_else(|| "dock".to_string(), |(label, _)| label);
+    let _ = app.emit("winkey:press", serde_json::json!({ "press": press, "target": target }));
     std::thread::sleep(ANSWER_WAIT);
     if ANSWERED.load(Ordering::SeqCst) < press {
         // Nothing on screen takes the key (with the taskbar hidden, the PC had no Start at all): Windows gets it back

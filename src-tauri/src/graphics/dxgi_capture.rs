@@ -587,6 +587,10 @@ fn find_output(target: &RECT) -> Option<(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPU
 
 impl Capture {
     fn create(target: &RECT) -> Result<Capture, String> {
+        // Desktop Duplication starts only once DWM has settled after a resume / unlock / display change.
+        if crate::win32::dwm_guard::quiet() {
+            return Err("waiting for the displays to settle".into());
+        }
         let (adapter, output, desc) = find_output(target).ok_or("no DXGI output under the dock")?;
         if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
             return Err("rotated displays are not supported by liquid glass".into());

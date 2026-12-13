@@ -1609,24 +1609,29 @@ fn sample_extra(window: &WebviewWindow, edge: DockEdge) -> Option<(AutoHideSampl
 /// widget or the floating search above the bar (`search:summon` names the dock). Nothing over a fullscreen app.
 /// Off the sentinel thread: reading a window handle waits on the main thread.
 pub fn summon_search(app: &AppHandle) {
+    let Some((label, hwnd)) = dock_under_cursor(app) else { return };
+    if label == "dock" && MAIN_FULLSCREEN.load(Ordering::SeqCst) {
+        return;
+    }
+    super::win_key::take_foreground(hwnd);
+    let _ = app.emit("search:summon", label);
+}
+
+/// The dock on the cursor's monitor ("dock" or an extra "dock-N"), else the main dock. Waits on the main thread.
+pub fn dock_under_cursor(app: &AppHandle) -> Option<(String, HWND)> {
     let mut cursor = POINT::default();
     let _ = unsafe { GetCursorPos(&mut cursor) };
-    let docks: Vec<(String, HWND)> = app
+    let mut docks: Vec<(String, HWND)> = app
         .webview_windows()
         .into_iter()
         .filter(|(label, _)| is_dock_label(label))
         .filter_map(|(label, w)| Some((label, HWND(w.hwnd().ok()?.0))))
         .collect();
-    let target = docks
+    let at = docks
         .iter()
-        .find(|(_, hwnd)| monitor_rect_of(*hwnd).is_some_and(|m| contains(&m, cursor)))
-        .or_else(|| docks.iter().find(|(label, _)| label == "dock"));
-    let Some((label, hwnd)) = target else { return };
-    if label == "dock" && MAIN_FULLSCREEN.load(Ordering::SeqCst) {
-        return;
-    }
-    super::win_key::take_foreground(*hwnd);
-    let _ = app.emit("search:summon", label.clone());
+        .position(|(_, hwnd)| monitor_rect_of(*hwnd).is_some_and(|m| contains(&m, cursor)))
+        .or_else(|| docks.iter().position(|(label, _)| label == "dock"))?;
+    Some(docks.swap_remove(at))
 }
 
 /// Put the dock on another monitor (same edge) and remember it, like a drag-snap does. A move already asked

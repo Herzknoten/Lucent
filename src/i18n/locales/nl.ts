@@ -469,6 +469,7 @@ export const nl: Dictionary = {
   "volume.unmute": "Dempen opheffen",
   "volume.output": "Uitvoerapparaat",
   "volume.unknownDevice": "Onbekend apparaat",
+  "volume.soundSettings": "Geluidsinstellingen",
   "volume.unavailable": "Geen audio-uitvoer",
   "volume.apps": "App-volume",
   "volume.systemSounds": "Systeemgeluiden",

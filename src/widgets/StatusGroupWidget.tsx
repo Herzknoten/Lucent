@@ -6,7 +6,7 @@
 
 import { RefreshCw, BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { BluetoothView, WifiView } from "../components/SystemMenu";
+import { AudioOutputView, BluetoothView, WifiView } from "../components/SystemMenu";
 import { Popover, Sparkline, useBarCompact, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
@@ -77,7 +77,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const audio = useAudio();
   const ref = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery" | "network" | "power">("main");
+  const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery" | "network" | "power" | "audio">("main");
   // The sixth tile: Windows' power mode (Dell's thermal mode follows it when synced); its page has Dell's settings.
   const power = usePowerMode(open && !preview);
   const history = useTelemetry();
@@ -215,6 +215,8 @@ export function StatusGroupWidget({ span }: WidgetProps) {
           />
         ) : page === "power" ? (
           <PowerView open={open && page === "power"} onBack={() => setPage("main")} />
+        ) : page === "audio" ? (
+          <AudioOutputView openPage={openPage} onBack={() => setPage("main")} />
         ) : page === "bluetooth" ? (
           <BluetoothView radioOn={state("bluetooth")} openPage={openPage} radio={radio("bluetooth")} onBack={() => setPage("main")} />
         ) : (
@@ -254,6 +256,9 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                   label={t("volume.title")}
                 />
                 <span className="w-9 shrink-0 text-end text-[11.5px] font-semibold tabular-nums">{audio.muted ? "0%" : `${audio.volume}%`}</span>
+                <button data-testid="cc-audio-output" className="lb-icon-btn lb-focus h-8 w-6 shrink-0" title={audio.deviceName || t("volume.output")} aria-label={t("volume.output")} onClick={() => setPage("audio")}>
+                  <ChevronRight size={14} className="rtl-flip" />
+                </button>
               </div>
             )}
             {brightness && (
@@ -276,6 +281,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                   label={brightness.name}
                 />
                 <span className="w-9 shrink-0 text-end text-[11.5px] font-semibold tabular-nums">{brightness.percent}%</span>
+                {audio.available && <span className="w-6 shrink-0" aria-hidden />}
               </div>
             )}
             <button

@@ -469,6 +469,7 @@ export const de: Dictionary = {
   "volume.unmute": "Ton an",
   "volume.output": "Ausgabegerät",
   "volume.unknownDevice": "Unbekanntes Gerät",
+  "volume.soundSettings": "Soundeinstellungen",
   "volume.unavailable": "Keine Audioausgabe",
   "volume.apps": "App-Lautstärke",
   "volume.systemSounds": "Systemsounds",

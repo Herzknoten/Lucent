@@ -310,6 +310,10 @@ pub fn busy() -> bool {
 
 /// Minimize `hwnd` into `icon` (screen px). Returns at once; the animation runs on its own thread.
 pub fn minimize(hwnd: HWND, icon: RECT) {
+    // The genie registers DWM thumbnails: not while DWM settles after a resume / unlock (see dwm_guard).
+    if super::dwm_guard::quiet() {
+        return minimize_window(hwnd);
+    }
     let style = style();
     if style == Style::Instant {
         return spawn(hwnd, |h| {
@@ -438,6 +442,16 @@ pub fn restore_window(hwnd: HWND) {
 
 /// Restore `hwnd` out of `icon`, then focus it with `focus`.
 pub fn restore(hwnd: HWND, icon: RECT, focus: fn(HWND)) {
+    if super::dwm_guard::quiet() {
+        let raw = hwnd.0 as isize;
+        // Off the caller's thread, like the animated paths (focusing can wait on the target window).
+        std::thread::spawn(move || {
+            let h = HWND(raw as *mut core::ffi::c_void);
+            restore_window(h);
+            focus(h);
+        });
+        return;
+    }
     let style = style();
     if style == Style::Instant {
         return spawn(hwnd, move |h| {

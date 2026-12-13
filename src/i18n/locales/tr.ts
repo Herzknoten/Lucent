@@ -469,6 +469,7 @@ export const tr: Dictionary = {
   "volume.unmute": "Sesi aç",
   "volume.output": "Çıkış aygıtı",
   "volume.unknownDevice": "Bilinmeyen aygıt",
+  "volume.soundSettings": "Ses ayarları",
   "volume.unavailable": "Ses çıkışı yok",
   "volume.apps": "Uygulama ses düzeyi",
   "volume.systemSounds": "Sistem sesleri",

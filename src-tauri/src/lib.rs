@@ -368,6 +368,7 @@ pub fn run() {
             commands::wifi_disconnect,
             commands::bluetooth_devices,
             commands::bluetooth_pair,
+            commands::bluetooth_audio_connect,
             commands::bluetooth_nearby,
             commands::virtual_desktops,
             commands::switch_desktop,
@@ -549,6 +550,7 @@ pub fn run() {
             win32::calls::start(handle.clone());
             win32::syncfit::start(handle.clone());
             win32::syncthing::start(handle.clone());
+            win32::dwm_guard::start();
             providers::claude_local::start(handle.clone());
             history::load(&handle.state::<AppState>().db);
             win32::telemetry::start(handle.clone());

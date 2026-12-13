@@ -120,7 +120,9 @@ pub fn set_hit_regions(window: WebviewWindow, rects: Vec<HitRect>, capture_all: 
 #[tauri::command]
 pub fn set_bar_backdrop(app: AppHandle, window: WebviewWindow, rect: Option<[f64; 4]>, css_width: f64, radius: f64) {
     let on = app.state::<AppState>().settings.read().acrylic_backdrop;
-    crate::win32::backdrop::set(&app, &window, rect.filter(|_| on), css_width, radius);
+    // Right after a resume / unlock DWM is fragile (udwm.dll crashes): acrylic waits for it to settle.
+    let key = format!("backdrop:{}", window.label());
+    crate::win32::dwm_guard::when_settled(&key, move || crate::win32::backdrop::set(&app, &window, rect.filter(|_| on), css_width, radius));
 }
 
 /// "off" | "on" | "taken": whether Alt+Space is Lucent's (`searchHotkey`), or another program holds it.
@@ -1727,6 +1729,12 @@ pub async fn bluetooth_pair(id: String) -> Result<(), String> {
     blocking(move || crate::win32::bluetooth::pair(&id)).await
 }
 
+/// Connect (`true`) or disconnect a paired Bluetooth audio device; `Err("not-audio")` for other kinds.
+#[tauri::command]
+pub async fn bluetooth_audio_connect(id: String, connect: bool) -> Result<u32, String> {
+    blocking(move || crate::win32::bluetooth::set_audio_connected(&id, connect)).await
+}
+
 #[tauri::command]
 pub async fn virtual_desktops() -> Result<crate::win32::desktops::Desktops, String> {
     blocking(|| Ok(crate::win32::desktops::list())).await
@@ -1754,7 +1762,9 @@ pub async fn app_window_command(hwnd: i64, action: String) -> Result<(), String>
 pub fn set_live_thumbnails(app: AppHandle, window: WebviewWindow, items: Vec<(i64, [f64; 4])>, css_width: f64) -> Result<(), String> {
     let dest = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
     let on = app.state::<AppState>().settings.read().live_thumbnails;
-    crate::win32::window_previews::set_live(dest, css_width, if on { items } else { Vec::new() })
+    // While DWM settles after a resume / unlock, the still image shows instead of a live thumbnail.
+    let live = on && !crate::win32::dwm_guard::quiet();
+    crate::win32::window_previews::set_live(dest, css_width, if live { items } else { Vec::new() })
 }
 
 #[tauri::command]

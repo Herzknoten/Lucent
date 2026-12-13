@@ -469,6 +469,7 @@ export const ar: Dictionary = {
   "volume.unmute": "إلغاء الكتم",
   "volume.output": "جهاز الإخراج",
   "volume.unknownDevice": "جهاز غير معروف",
+  "volume.soundSettings": "إعدادات الصوت",
   "volume.unavailable": "لا يوجد إخراج صوتي",
   "volume.apps": "صوت التطبيقات",
   "volume.systemSounds": "أصوات النظام",

@@ -14,6 +14,7 @@ pub mod audio_viz;
 pub mod audio;
 pub mod battery;
 pub mod dpapi;
+pub mod dwm_guard;
 pub mod drop_verbs;
 pub mod bar_drop;
 pub mod file_drag;

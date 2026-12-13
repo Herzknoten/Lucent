@@ -4,6 +4,7 @@
 // disturb) and Windows settings, and the user + power footer (lock, sleep, restart and shut down, the last two behind an
 // in-menu confirmation). Closes on an outside click or Escape.
 
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowLeft,
   Bluetooth,
@@ -34,6 +35,8 @@ import {
   RotateCcw,
   Search,
   Settings,
+  Speaker,
+  Check,
   ShieldCheck,
   SlidersHorizontal,
   User,
@@ -50,6 +53,7 @@ import { LiquidGlassToggle } from "./LiquidGlassToggle";
 import { PanelBackdrop, type BackdropState } from "./PanelBackdrop";
 import { Popover, openSettings } from "./ui";
 import { useI18n } from "../i18n";
+import { setAudio, useAudio } from "../widgets/VolumeWidget";
 import { patchSettings, useSettings } from "../lib/hooks";
 import { acquireWinKey, canElevate, errorMessage, ipc, isExtraDock, subscribe } from "../lib/ipc";
 import { uninstallItem } from "../lib/uninstall";
@@ -471,6 +475,50 @@ const BT_ICONS: Record<string, LucideIcon> = { audio: Headphones, mouse: Mouse, 
 /** « Bluetooth … »: paired devices and whether each is connected, then the devices nearby with « Pair ». Windows has
  *  no public API for another app to connect a paired device, so a paired row opens Windows' Bluetooth page; a device
  *  that needs a PIN to pair does too. */
+/** « Sound output »: the volume row's chevron in the control center, like Windows' Quick Settings. Picking a device
+ * makes it Windows' default output (every role). Richard, 2026-12-12: « audio needs to be able to be changed through
+ * the panel in the taskbar ». */
+export function AudioOutputView({ onBack, openPage }: { onBack?: () => void; openPage: (uri: string) => void }) {
+  const { t } = useI18n();
+  const audio = useAudio();
+  const [error, setError] = useState<string | null>(null);
+  const pick = (id: string) => {
+    if (id === audio.deviceId) return;
+    ipc
+      .audioSetDevice(id)
+      .then((s) => {
+        setAudio(s);
+        setError(null);
+      })
+      .catch((e) => setError(errorMessage(e)));
+  };
+  return (
+    <div role="dialog" aria-label={t("volume.output")} data-testid="audio-view">
+      <SubHeader title={t("volume.output")} onBack={onBack} action={{ label: t("volume.soundSettings"), icon: Settings, onClick: () => openPage("ms-settings:sound") }} />
+      <Separator />
+      {error && <div className="px-2.5 py-1 text-[11px]" style={{ color: "var(--lb-danger, #e5484d)" }}>{error}</div>}
+      <div role="list" aria-label={t("volume.output")} className="max-h-[296px] overflow-y-auto">
+        {audio.devices.length === 0 && <div className="px-2.5 py-5 text-center text-[12px] lb-muted">{t("common.loading")}</div>}
+        {audio.devices.map((d) => (
+          <button
+            key={d.id}
+            role="listitem"
+            data-testid="audio-device"
+            data-active={d.isDefault}
+            className="lb-row lb-focus flex w-full items-center gap-2.5 border-none bg-transparent px-2 py-[7px] text-start"
+            style={{ borderRadius: INNER, color: "var(--lb-text)" }}
+            onClick={() => pick(d.id)}
+          >
+            <Speaker size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: d.isDefault ? "var(--lb-accent)" : "var(--lb-muted)" }} />
+            <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{d.name || t("volume.unknownDevice")}</span>
+            {d.isDefault && <Check size={14} strokeWidth={STROKE} className="shrink-0" style={{ color: "var(--lb-accent)" }} />}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function BluetoothView({ radioOn, onBack, openPage, radio }: { radioOn: boolean | null; onBack?: () => void; openPage: (uri: string) => void; radio?: RadioSwitch }) {
   const { t } = useI18n();
   const [devices, setDevices] = useState<BtDevice[] | null>(null);
@@ -506,6 +554,26 @@ export function BluetoothView({ radioOn, onBack, openPage, radio }: { radioOn: b
       .catch((e) => (errorMessage(e) === "pin" ? openPage("ms-settings:bluetooth") : setError(errorMessage(e))))
       .finally(() => setPairing(null));
   };
+  // Headphones / speakers connect and disconnect here (Windows' own Quick Settings does the same); the link takes a few
+  // seconds, so the list is read again after it.
+  const [linking, setLinking] = useState<string | null>(null);
+  const link = (d: BtDevice) => {
+    setLinking(d.id);
+    ipc
+      .bluetoothAudioConnect(d.id, !d.connected)
+      .then(() => {
+        window.setTimeout(load, 2500);
+        window.setTimeout(() => {
+          load();
+          setLinking(null);
+        }, 6000);
+      })
+      .catch((e) => {
+        setLinking(null);
+        if (errorMessage(e) === "not-audio") openPage("ms-settings:bluetooth");
+        else setError(errorMessage(e));
+      });
+  };
   const paired = devices?.filter((d) => d.paired) ?? [];
   const scanning = found === null && radioOn !== false;
   const nearby = radioOn === false ? [] : (found ?? []);
@@ -528,6 +596,25 @@ export function BluetoothView({ radioOn, onBack, openPage, radio }: { radioOn: b
         <div role="list" aria-label={t("bt.devices")}>
           {paired.map((d) => {
             const Icon = BT_ICONS[d.kind] ?? Bluetooth;
+            if (d.kind === "audio")
+              return (
+                <div key={d.id} role="listitem" data-testid="bt-device" className="lb-row flex items-center gap-2.5 px-2 py-[5px]" style={{ borderRadius: INNER }}>
+                  <Icon size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: d.connected ? "var(--lb-accent)" : "var(--lb-muted)" }} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] font-medium">{d.name}</span>
+                    <span className="block text-[10.5px] lb-muted">{d.connected ? t("sysmenu.connected") : t("bt.paired")}</span>
+                  </span>
+                  <button
+                    data-testid="bt-link"
+                    className="lb-focus shrink-0 border-none px-2.5 py-1 text-[11px] font-semibold"
+                    style={{ borderRadius: INNER - 4, background: d.connected ? "var(--lb-track)" : "var(--lb-accent)", color: d.connected ? "var(--lb-text)" : "#fff" }}
+                    disabled={linking !== null}
+                    onClick={() => link(d)}
+                  >
+                    {linking === d.id ? "…" : d.connected ? t("net.disconnect") : t("net.connect")}
+                  </button>
+                </div>
+              );
             return (
               <button
                 key={d.id}
@@ -926,12 +1013,23 @@ export function WindowsButton() {
   const ref = useRef<HTMLButtonElement | null>(null);
   const settings = useSettings();
   const glass = settings ? (THEMES[settings.theme]?.usesGlassShader ?? false) && !settings.clearMode : false;
-  const winKey = settings?.winKeyMenu === true && !isExtraDock;
+  const winKey = settings?.winKeyMenu === true;
   // « La touche Windows ouvre le menu Lucent »: every lone Win press toggles this menu like Start (the backend
   // already brought the dock to the front, so the search box gets the caret). It flips the real open state, so a
   // menu closed by a click outside or Esc opens again on the next press. Windows Start never opens from a lone press.
-  useEffect(() => (winKey ? acquireWinKey() : undefined), [winKey]);
-  useEffect(() => (winKey ? subscribe("winkey:press", () => setOpen((o) => !o)) : undefined), [winKey]);
+  // Only the main dock holds the key; the press opens the menu on the dock of the cursor's screen (`target`) and
+  // closes it on the others.
+  useEffect(() => (winKey && !isExtraDock ? acquireWinKey() : undefined), [winKey]);
+  useEffect(
+    () =>
+      winKey
+        ? subscribe("winkey:press", ({ target }) => {
+            if (target === getCurrentWindow().label) setOpen((o) => !o);
+            else setOpen(false);
+          })
+        : undefined,
+    [winKey],
+  );
 
   // Custom picture (right-click menu): a GIF / PNG / JPG / WebP stored like the Image Frame widget's
   // (`widget_media`, served by wgmedia://, settings keep only the file name). Square tile or a wide banner.

@@ -63,12 +63,20 @@ fn restore_transparency(hwnd: HWND) -> bool {
     }
 }
 
+static ALL_FIXED_AT: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+
 /// Re-applies the transparency of every Lucent window (all of them are created transparent).
 pub fn recover(app: &AppHandle) {
+    super::dwm_guard::hush("dwm restarted", super::dwm_guard::AFTER_DWM_RESTART_S);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        // The +6 s pass is only for a slow restart: skip it when the +2 s pass already fixed every window.
+        if ALL_FIXED_AT.lock().is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(10)) {
+            return;
+        }
         let windows = handle.webview_windows();
         let fixed = windows.values().filter_map(|w| w.hwnd().ok()).filter(|raw| restore_transparency(HWND(raw.0))).count();
+        *ALL_FIXED_AT.lock() = (fixed == windows.len()).then(std::time::Instant::now);
         eprintln!("[lucent] DWM restarted: transparency re-applied on {fixed} of {} windows", windows.len());
         super::exit_log(&format!("dwm restarted: transparency re-applied on {fixed} of {} windows", windows.len()));
     });

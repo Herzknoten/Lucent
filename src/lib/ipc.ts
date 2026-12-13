@@ -289,6 +289,8 @@ export const ipc = {
   bluetoothDevices: () => invoke<BtDevice[]>("bluetooth_devices"),
   bluetoothNearby: () => invoke<BtDevice[]>("bluetooth_nearby"),
   bluetoothPair: (id: string) => invoke<void>("bluetooth_pair", { id }),
+  /** Paired audio device only: `"not-audio"` error for other kinds. */
+  bluetoothAudioConnect: (id: string, connect: boolean) => invoke<number>("bluetooth_audio_connect", { id, connect }),
   virtualDesktops: () => invoke<Desktops>("virtual_desktops"),
   /** index = go there; step = -1 / +1; neither = new desktop. */
   switchDesktop: (target: { index?: number; step?: number }) => invoke<Desktops>("switch_desktop", { index: target.index ?? null, step: target.step ?? null }),
@@ -393,7 +395,8 @@ export interface AppEvents {
   /** The music tile was pulled out of the bar: detach it into the floating player. */
   "miniplayer:detach": null;
   /** A lone Windows key press (backend `win_key`): the Lucent menu (`winKeyMenu`) toggles, or the Search widget opens. */
-  "winkey:press": number;
+  /** `target`: the dock label on the cursor's screen, the one that opens its menu. */
+  "winkey:press": { press: number; target: string };
   /** Alt+Space (`searchHotkey`): the dock with this label, on the cursor's screen, opens its search. */
   "search:summon": string;
 }
@@ -434,7 +437,7 @@ export function acquireWinKey(): () => void {
   if (winKeyUsers++ === 0) {
     void ipc.setWinKeySearch(true).catch(() => undefined);
     // Every press is answered: a page that stopped answering (crashed, hung) gets Start handed back to Windows.
-    winKeyAnswer = subscribe("winkey:press", (press) => void ipc.winKeyAck(press).catch(() => undefined));
+    winKeyAnswer = subscribe("winkey:press", ({ press }) => void ipc.winKeyAck(press).catch(() => undefined));
   }
   return () => {
     if (--winKeyUsers > 0) return;

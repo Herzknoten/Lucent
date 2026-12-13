@@ -1,8 +1,9 @@
 //! « Bluetooth … » list (Start menu quick settings, Quick Toggles flyout): paired Bluetooth Classic and LE devices with
 //! their connection state and kind (from their device nodes, instant), then the unpaired ones Windows sees nearby
 //! (association-endpoint watcher, a few seconds). A nearby device can be paired from Lucent (`pair`, no-PIN pairing; one that
-//! needs a PIN fails and the UI opens Windows' page). Windows has no public API to connect / disconnect a paired
-//! device for another app: a click opens Windows' Bluetooth page. Battery levels are not exposed by a documented endpoint property, so none is shown.
+//! needs a PIN fails and the UI opens Windows' page). A paired audio device (headphones, speakers) connects and
+//! disconnects from Lucent (`set_audio_connected`, the Bluetooth audio driver's one-shot reconnect / disconnect, as
+//! Windows' own Quick Settings does); other kinds have no public API for it: a click opens Windows' Bluetooth page. Battery levels are not exposed by a documented endpoint property, so none is shown.
 
 use serde::Serialize;
 use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind};
@@ -186,4 +187,75 @@ mod tests {
         println!("{} paired in {:?}", paired.len(), t.elapsed());
         assert!(paired.iter().all(|d| d.paired) && t.elapsed() < std::time::Duration::from_secs(2));
     }
+}
+
+/// DEVPKEY / PKEY_Device_ContainerId: the physical device an audio endpoint belongs to.
+const PKEY_DEVICE_CONTAINER_ID: windows::Win32::Foundation::PROPERTYKEY =
+    windows::Win32::Foundation::PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c), pid: 2 };
+
+/// Richard, 2026-12-12: « bluetooth as well, you fixed wifi, didn't fix these »: connect / disconnect a paired
+/// Bluetooth audio device from the panel. Its audio endpoints (found by container id, connected or not) lead through
+/// their device topology to the Bluetooth audio driver's kernel-streaming filters, which take a one-shot
+/// reconnect / disconnect. Returns how many filters took it; `Err("not-audio")` when the device has no audio endpoint.
+pub fn set_audio_connected(id: &str, connect: bool) -> Result<u32, String> {
+    use windows::Win32::Media::Audio::{
+        DEVICE_STATE_ACTIVE, DEVICE_STATE_UNPLUGGED, IDeviceTopology, IMMDeviceEnumerator, IPart, MMDeviceEnumerator, eAll,
+    };
+    use windows::Win32::Media::KernelStreaming::{
+        IKsControl, KSIDENTIFIER, KSIDENTIFIER_0, KSIDENTIFIER_0_0, KSPROPERTY_ONESHOT_DISCONNECT, KSPROPERTY_ONESHOT_RECONNECT, KSPROPERTY_TYPE_GET,
+        KSPROPSETID_BtAudio,
+    };
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
+    let id = id.to_string();
+    with_com(move || unsafe {
+        let info = DeviceInformation::CreateFromIdAsyncAdditionalProperties(&HSTRING::from(id.as_str()), &keys(&["System.Devices.ContainerId"]))?.join()?;
+        let Some(container) = prop::<windows::core::GUID>(&info.Properties()?, "System.Devices.ContainerId") else {
+            return Err(windows::core::Error::new(windows::core::HRESULT(0x80070490u32 as i32), "not-audio"));
+        };
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let endpoints = enumerator.EnumAudioEndpoints(eAll, windows::Win32::Media::Audio::DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0))?;
+        let mut filters: Vec<String> = Vec::new();
+        for i in 0..endpoints.GetCount()? {
+            let Ok(endpoint) = endpoints.Item(i) else { continue };
+            let same = endpoint
+                .OpenPropertyStore(STGM_READ)
+                .and_then(|store| store.GetValue(&PKEY_DEVICE_CONTAINER_ID))
+                .and_then(|value| PropVariantToGUID(&value))
+                .is_ok_and(|g| g == container);
+            if !same {
+                continue;
+            }
+            // Endpoint -> its connector -> the connector it plugs into, on the driver's filter.
+            let filter = (|| -> windows::core::Result<String> {
+                let topology: IDeviceTopology = endpoint.Activate(CLSCTX_ALL, None)?;
+                let part: IPart = topology.GetConnector(0)?.GetConnectedTo()?.cast()?;
+                let raw = part.GetTopologyObject()?.GetDeviceId()?;
+                let s = raw.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(raw.0 as *const _));
+                Ok(s)
+            })();
+            if let Ok(f) = filter {
+                if !f.is_empty() && !filters.contains(&f) {
+                    filters.push(f);
+                }
+            }
+        }
+        if filters.is_empty() {
+            return Err(windows::core::Error::new(windows::core::HRESULT(0x80070490u32 as i32), "not-audio"));
+        }
+        let which = if connect { KSPROPERTY_ONESHOT_RECONNECT } else { KSPROPERTY_ONESHOT_DISCONNECT };
+        let mut done = 0;
+        for f in &filters {
+            let wide: Vec<u16> = f.encode_utf16().chain(Some(0)).collect();
+            let Ok(device) = enumerator.GetDevice(windows::core::PCWSTR(wide.as_ptr())) else { continue };
+            let Ok(control) = device.Activate::<IKsControl>(CLSCTX_ALL, None) else { continue };
+            let property = KSIDENTIFIER { Anonymous: KSIDENTIFIER_0 { Anonymous: KSIDENTIFIER_0_0 { Set: KSPROPSETID_BtAudio, Id: which.0 as u32, Flags: KSPROPERTY_TYPE_GET } } };
+            let mut returned = 0u32;
+            if control.KsProperty(&property, std::mem::size_of::<KSIDENTIFIER>() as u32, std::ptr::null_mut(), 0, &mut returned).is_ok() {
+                done += 1;
+            }
+        }
+        Ok(done)
+    })
 }
