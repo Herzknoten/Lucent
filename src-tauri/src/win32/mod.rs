@@ -4,6 +4,7 @@ pub mod backdrop;
 pub mod bluetooth;
 pub mod calls;
 pub mod mic_watch;
+pub mod win_layouts;
 pub mod zoom_ctl;
 pub mod camera_access;
 pub mod brightness;

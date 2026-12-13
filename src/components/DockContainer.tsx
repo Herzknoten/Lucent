@@ -183,6 +183,20 @@ export function DockContainer() {
     if (full && rawLayout) setBarWidgets(rawLayout.map((i) => i.widgetId));
   }, [full, rawLayout]);
   /** Middle-zone tiles that can shrink to 1x1 when the full bar overflows, rightmost first. */
+  const windowLayout = (what: "save" | "restore") => {
+    const toast = (title: string, subtitle: string) => void ipc.pushToast({ id: `windows-${Date.now()}`, kind: "system", title, subtitle }).catch(() => undefined);
+    if (what === "save") {
+      void ipc
+        .windowLayoutSave(barContext)
+        .then((n) => toast("Window arrangement remembered", `${n} window${n === 1 ? "" : "s"}, for when you are ${barContext === "desk" ? "at the desk" : "away"}`))
+        .catch((e) => toast("Could not remember the windows", String(e)));
+    } else {
+      void ipc
+        .windowLayoutRestore(barContext)
+        .then(([moved, open]) => toast("Windows put back", `${moved} of ${open} open windows moved`))
+        .catch((e) => toast("Windows not moved", String(e)));
+    }
+  };
   const squeezable = useMemo(
     () =>
       full
@@ -784,6 +798,9 @@ export function DockContainer() {
                   checked: meeting?.on ?? false,
                   onSelect: () => setMeeting(!(meeting?.on ?? false)),
                 },
+                // Window layouts (build 135): one saved arrangement per context; restoring moves open windows only.
+                { id: "windows-save", separatorBefore: true, label: `Windows: remember this arrangement (${barContext === "desk" ? "desk" : "away"})`, onSelect: () => windowLayout("save") },
+                { id: "windows-restore", label: `Windows: put them back (${barContext === "desk" ? "desk" : "away"})`, onSelect: () => windowLayout("restore") },
               ],
             } satisfies MenuItem,
           ]

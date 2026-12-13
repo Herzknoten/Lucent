@@ -2477,6 +2477,18 @@ pub fn health_note(kinds: Vec<String>) {
     crate::win32::exit_log(&if kinds.is_empty() { "health: ok".to_string() } else { format!("health: {} items ({})", kinds.len(), kinds.join(", ")) });
 }
 
+/// Window layouts (build 135): `slot` is "desk" or "away". Returns how many windows were saved.
+#[tauri::command]
+pub async fn window_layout_save(app: AppHandle, slot: String) -> Result<usize, String> {
+    crate::win32::win_layouts::save(&app.state::<AppState>().db, &slot)
+}
+
+/// Returns (windows moved, windows open).
+#[tauri::command]
+pub async fn window_layout_restore(app: AppHandle, slot: String) -> Result<(usize, usize), String> {
+    crate::win32::win_layouts::restore(&app.state::<AppState>().db, &slot)
+}
+
 #[tauri::command]
 pub async fn disk_free() -> Result<serde_json::Value, String> {
     let (free, total) = telemetry::disk();
