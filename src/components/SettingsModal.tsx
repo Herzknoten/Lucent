@@ -106,6 +106,7 @@ const TABS = NAV.flatMap((g) => g.items);
 const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: TranslationKey | string }> = [
   { tab: "bar", label: "Day timeline", hint: "Today's meetings as a hairline along the bar's inner edge" },
   { tab: "bar", label: "Edge glow", hint: "One soft colour for the most urgent signal" },
+  { tab: "bar", label: "Quiet bar", hint: "One text size, one-colour icons" },
   { tab: "bar", label: "Presenting mode", hint: "Ctrl+Alt+Shift+P" },
   { tab: "bar", label: "Private on the shared screen" },
   { tab: "bar", label: "Where you are", hint: "At the desk or away" },
@@ -479,6 +480,9 @@ function BarFeaturesTab({ s }: { s: Settings }) {
         </Row>
         <Row label="Edge glow" hint="One soft colour for the most urgent signal: a meeting in 5 min, a finished Claude session (clears when you open Claude), a failing check, a focus session">
           <Toggle label="Edge glow" checked={s.edgeGlow !== false} onChange={(v) => update((x) => ({ ...x, edgeGlow: v }))} />
+        </Row>
+        <Row label="Quiet bar" hint="One text size, icons in one colour at rest. Colour is kept for what needs you: warnings, overdue, muted">
+          <Toggle label="Quiet bar" checked={s.quietBar !== false} onChange={(v) => update((x) => ({ ...x, quietBar: v }))} />
         </Row>
       </Section>
       <Section title="Privacy" description="Presenting hides the content of private tiles (tasks, mail, sessions, revenue…) and keeps their shape.">
@@ -2172,6 +2176,7 @@ const APPEARANCE_DEFAULTS: Partial<Settings> = {
   edgeGlow: true,
   barContext: "auto",
   privateInCalls: true,
+  quietBar: true,
   dockRadius: 22,
   glassRefraction: 1,
 };

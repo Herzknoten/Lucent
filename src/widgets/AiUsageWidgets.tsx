@@ -142,7 +142,7 @@ function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?:
   return (
     <div className="flex min-w-0 items-center gap-1.5" style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
       <span className="w-[44px] shrink-0 truncate lb-muted">{label}</span>
-      <ProgressBar value={tier.percent} color={usageColor(tier.percent, GREEN)} height={4} className="min-w-[14px] flex-1" />
+      <ProgressBar value={tier.percent} color={usageColor(tier.percent, `var(--lb-usage-ok, ${GREEN})`)} height={4} className="min-w-[14px] flex-1" />
       {pace && (
         <span className="shrink-0" title={i18n.t("ai.pace")}>
           <AlertTriangle size={9} style={{ color: "var(--lb-amber)" }} />

@@ -355,6 +355,11 @@ export function DockContainer() {
   useEffect(() => {
     document.documentElement.dataset.bar = full ? "full" : "float";
   }, [full]);
+  // Build 121: the quiet bar (on unless switched off in Settings, Bar).
+  useEffect(() => {
+    if (settings?.quietBar === false) delete document.documentElement.dataset.quiet;
+    else document.documentElement.dataset.quiet = "";
+  }, [settings?.quietBar]);
 
   useEffect(() => {
     if (clear) setGlassActive(false);

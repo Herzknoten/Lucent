@@ -2611,3 +2611,44 @@ html[data-window="sticky"] body {
   background: transparent;
   overflow: hidden;
 }
+
+/* ── Quiet bar (build 121; Richard, 2026-12-13: the bar lacked the Windows taskbar's professional feel) ───────────
+   The taskbar is calm because it keeps to a few rules; this applies them to the full bar's widgets (zones 2 and 4;
+   app icons keep their colours, as on Windows). On by default, Settings › Bar › Quiet bar.
+   1. Two weights only (600 values, 400 labels) on the existing 12 / 11 px scale.
+   2. One colour at rest: decorative greens / purples / the accent become the text colour. Amber and red stay, they
+      mean « needs you ». The Now capsule keeps the accent: it is the one live thing.
+   3. The same inner padding for every tile; the update chip is a flat tile like the others. */
+:root[data-quiet] .lb-pill[data-full] :is([data-zone="2"], [data-zone="4"]) .font-bold {
+  font-weight: 600;
+}
+:root[data-quiet] .lb-pill[data-full] [data-widget]:is([data-zone="2"], [data-zone="4"]):not([data-widget="now"]) .lb-card:not([data-alert]) {
+  --lb-usage-ok: color-mix(in srgb, var(--lb-text) 58%, transparent);
+  --lb-green: color-mix(in srgb, var(--lb-text) 58%, transparent);
+  --lb-purple: color-mix(in srgb, var(--lb-text) 58%, transparent);
+  --lb-accent: color-mix(in srgb, var(--lb-text) 78%, transparent);
+}
+/* Icons tinted with a fixed colour (the note's paper colour, the lit coffee cup, brand marks): one colour at rest. */
+:root[data-quiet] .lb-pill[data-full] :is([data-widget="sticky"], [data-widget="keep-awake"]) .lb-card svg {
+  color: var(--lb-text) !important;
+}
+:root[data-quiet] .lb-pill[data-full] [data-zone="2"] .lb-card:not([data-alert]) :is(img, .rounded-\[7px\]) {
+  filter: grayscale(1);
+}
+:root[data-quiet] .lb-pill[data-full] [data-zone="2"] .lb-card:not([data-fit]) {
+  padding-inline: 10px;
+}
+:root[data-quiet] .lb-pill[data-full] .lb-update-chip {
+  border-radius: 0;
+  background: transparent;
+}
+:root[data-quiet] .lb-pill[data-full] .lb-update-chip:hover {
+  background: var(--lb-card-hover);
+}
+:root[data-quiet] .lb-pill[data-full] .lb-update-chip .font-semibold,
+:root[data-quiet] .lb-pill[data-full] .lb-update-chip .font-bold {
+  font-weight: 400;
+}
+:root[data-quiet] .lb-pill[data-full] .lb-update-chip .lb-update-note {
+  display: none;
+}

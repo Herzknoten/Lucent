@@ -310,6 +310,9 @@ pub struct Settings {
     pub bar_context: String,
     /// Meeting mode: presenting mode switches itself on while a call holds the microphone, and off after.
     pub private_in_calls: bool,
+    /// Build 121 « quiet bar » (Richard: the bar lacked the Windows taskbar's professional feel): one text size, icons
+    /// in one colour at rest, colour only for what needs him.
+    pub quiet_bar: bool,
     /// Clock format: "auto" (the language decides) | "12h" | "24h" (any language).
     pub time_format: String,
     /// The dock's Start button picture: a `storage::media` file name (GIF / PNG / JPG / WebP in `widget_media`),
@@ -401,6 +404,7 @@ impl Default for Settings {
             edge_glow: true,
             bar_context: "auto".into(),
             private_in_calls: true,
+            quiet_bar: true,
             time_format: "auto".into(),
             start_button_image_path: None,
             start_button_width: 1.0,

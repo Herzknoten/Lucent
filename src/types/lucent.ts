@@ -196,6 +196,8 @@ export interface Settings {
   barContext: "auto" | "desk" | "away";
   /** Meeting mode: presenting mode on by itself during calls. */
   privateInCalls: boolean;
+  /** Build 121: one text size, one-colour icons at rest on the full bar. */
+  quietBar?: boolean;
   /** Clock format: "auto" follows the language, "12h" / "24h" in any language. */
   timeFormat: "auto" | "12h" | "24h";
   /** Start button picture: a stored media file name (wgmedia://), null = the default mark. */
