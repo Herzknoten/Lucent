@@ -1169,6 +1169,8 @@ mod tests {
     #[test]
     fn real_tray_enumeration_is_silent_and_includes_lucent() {
         let before = shell_state();
+        // Running before or after the listing: an app that exits mid-list (a call ending) is not a failure (build 114).
+        let procs_before: HashSet<String> = processes().into_iter().map(|(_, p)| p).collect();
         let icons = list();
         let after = shell_state();
         for t in &icons {
@@ -1179,7 +1181,8 @@ mod tests {
         assert_eq!(before.0, after.0, "Shell_TrayWnd visibility changed while listing");
         assert!(before.1 || !after.1, "listing opened the hidden-icons flyout");
         assert!(before.2 || !after.2, "listing opened the legacy overflow window");
-        let procs: HashSet<String> = processes().into_iter().map(|(_, p)| p).collect();
+        let mut procs: HashSet<String> = processes().into_iter().map(|(_, p)| p).collect();
+        procs.extend(procs_before);
         let mut ids = HashSet::new();
         for t in &icons {
             assert!(ids.insert(t.id.clone()), "duplicate id {}", t.id);

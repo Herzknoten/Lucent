@@ -6,7 +6,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ClipboardCopy, FolderInput, FolderSync, Inbox, ListTodo, Send, Smartphone } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { errorMessage, ipc } from "../lib/ipc";
+import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useNow, useSettings } from "../lib/hooks";
 import { syncfitRunning, useSyncfit } from "../lib/syncfit";
 
@@ -39,10 +39,12 @@ export function DropVerbs() {
   const syncfitOn = !!syncfit?.canSend && syncfitRunning(syncfit, nowMs);
   const [dragging, setDragging] = useState(false);
   const [hover, setHover] = useState<VerbId | null>(null);
+  // A link or selected text (not files): only « Task » makes sense, and a drop anywhere on the bar is one.
+  const [textDrag, setTextDrag] = useState(false);
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
   const noteTimer = useRef<number | undefined>(undefined);
 
-  const verbs: { id: VerbId; label: string; icon: React.ReactNode }[] = [
+  const allVerbs: { id: VerbId; label: string; icon: React.ReactNode }[] = [
     { id: "shelf", label: "Shelf", icon: <Inbox size={15} /> },
     { id: "path", label: "Copy path", icon: <ClipboardCopy size={15} /> },
     { id: "todoist", label: "Task", icon: <ListTodo size={15} /> },
@@ -50,6 +52,31 @@ export function DropVerbs() {
     ...(syncfitOn ? [{ id: "syncfit" as const, label: "syncfit", icon: <FolderSync size={15} /> }] : []),
     ...devices.map((d) => ({ id: `taildrop:${d}` as const, label: `To ${d}`, icon: /phone|pad|pixel|galaxy/i.test(d) ? <Smartphone size={15} /> : <Send size={15} /> })),
   ];
+
+  const verbs = textDrag ? allVerbs.filter((v) => v.id === "todoist") : allVerbs;
+
+  useEffect(
+    () =>
+      subscribe("bar:text-drag", ({ phase, text }) => {
+        if (phase === "enter" || phase === "over") {
+          setTextDrag(true);
+          setDragging(true);
+          setHover("todoist");
+          return;
+        }
+        setTextDrag(false);
+        setDragging(false);
+        setHover(null);
+        if (phase === "drop" && text) {
+          ipc.todoistQuickAdd(text).then(
+            () => say("Task added to Todoist"),
+            (e) => say(errorMessage(e), true),
+          );
+        }
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   const say = (text: string, error = false) => {
     setNote({ text, error });

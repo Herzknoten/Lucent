@@ -18,8 +18,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, POINTL};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::{
-    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+    CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
 };
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::EnumChildWindows;
@@ -32,6 +33,39 @@ struct BarDropTarget {
     /// The dock's top-level window: positions are reported in its client coordinates, like Tauri's.
     top: HWND,
     valid: Cell<bool>,
+    /// This drag carries text or a link, not files (Now slot plan: drop a link or selected text, get a task).
+    text: Cell<bool>,
+}
+
+/// Longest text taken from a drop (a task, not a document).
+const MAX_TEXT: usize = 2000;
+
+fn text_of(data: Option<&IDataObject>) -> Option<String> {
+    let data = data?;
+    let format = FORMATETC { cfFormat: CF_UNICODETEXT.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    unsafe {
+        let mut medium = data.GetData(&format).ok()?;
+        let global = medium.u.hGlobal;
+        let ptr = GlobalLock(global) as *const u16;
+        let text = if ptr.is_null() {
+            None
+        } else {
+            let mut n = 0usize;
+            while n < 1 << 20 && *ptr.add(n) != 0 {
+                n += 1;
+            }
+            Some(String::from_utf16_lossy(std::slice::from_raw_parts(ptr, n)))
+        };
+        let _ = GlobalUnlock(global);
+        ReleaseStgMedium(&mut medium);
+        text.map(|t| clean_text(&t)).filter(|t| !t.is_empty())
+    }
+}
+
+/// One line, trimmed, at most `MAX_TEXT` characters.
+pub fn clean_text(raw: &str) -> String {
+    let one: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    one.chars().take(MAX_TEXT).collect()
 }
 
 fn paths_of(data: Option<&IDataObject>) -> Vec<PathBuf> {
@@ -70,15 +104,22 @@ impl IDropTarget_Impl for BarDropTarget_Impl {
     fn DragEnter(&self, data: windows::core::Ref<'_, IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         let paths = paths_of(data.as_ref());
         self.valid.set(!paths.is_empty());
+        self.text.set(false);
         if self.valid.get() {
             self.emit("tauri://drag-enter", json!({ "paths": paths, "position": self.position(pt) }));
+        } else if text_of(data.as_ref()).is_some() {
+            self.valid.set(true);
+            self.text.set(true);
+            self.emit("bar:text-drag", json!({ "phase": "enter", "text": null, "position": self.position(pt) }));
         }
         unsafe { *effect = if self.valid.get() { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
         Ok(())
     }
 
     fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        if self.valid.get() {
+        if self.text.get() {
+            self.emit("bar:text-drag", json!({ "phase": "over", "text": null, "position": self.position(pt) }));
+        } else if self.valid.get() {
             self.emit("tauri://drag-over", json!({ "position": self.position(pt) }));
         }
         unsafe { *effect = if self.valid.get() { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
@@ -87,13 +128,22 @@ impl IDropTarget_Impl for BarDropTarget_Impl {
 
     fn DragLeave(&self) -> windows::core::Result<()> {
         if self.valid.replace(false) {
-            self.emit("tauri://drag-leave", json!(null));
+            if self.text.replace(false) {
+                self.emit("bar:text-drag", json!({ "phase": "leave", "text": null, "position": null }));
+            } else {
+                self.emit("tauri://drag-leave", json!(null));
+            }
         }
         Ok(())
     }
 
     fn Drop(&self, data: windows::core::Ref<'_, IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        if self.valid.replace(false) {
+        if self.valid.get() && self.text.replace(false) {
+            self.valid.set(false);
+            let text = text_of(data.as_ref());
+            self.emit("bar:text-drag", json!({ "phase": "drop", "text": text, "position": self.position(pt) }));
+            unsafe { *effect = DROPEFFECT_COPY };
+        } else if self.valid.replace(false) {
             let paths = paths_of(data.as_ref());
             self.emit("tauri://drag-drop", json!({ "paths": paths, "position": self.position(pt) }));
             unsafe { *effect = DROPEFFECT_COPY };
@@ -127,7 +177,7 @@ pub fn rearm(app: &AppHandle) {
             let top = HWND(raw.0 as *mut core::ffi::c_void);
             let mut armed = 0;
             for child in children(top) {
-                let target: IDropTarget = BarDropTarget { app: handle.clone(), label: label.clone(), top, valid: Cell::new(false) }.into();
+                let target: IDropTarget = BarDropTarget { app: handle.clone(), label: label.clone(), top, valid: Cell::new(false), text: Cell::new(false) }.into();
                 unsafe {
                     let _ = RevokeDragDrop(child);
                     if RegisterDragDrop(child, &target).is_ok() {
@@ -148,4 +198,16 @@ pub fn arm_after_startup(app: AppHandle) {
             rearm(&app);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_text;
+
+    #[test]
+    fn dropped_text_becomes_one_bounded_line() {
+        assert_eq!(clean_text("  Read this\r\n  https://example.com/a  "), "Read this https://example.com/a");
+        assert_eq!(clean_text(&"x".repeat(5000)).len(), 2000);
+        assert_eq!(clean_text(" \n "), "");
+    }
 }

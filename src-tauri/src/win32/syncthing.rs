@@ -272,6 +272,13 @@ pub async fn overview(app: &AppHandle) -> R<Overview> {
     let auto = autos(db);
     let edits = edits();
     let mut folders = Vec::new();
+    {
+        let mut p = PROGRESS.lock();
+        for f in cfg.as_array().into_iter().flatten() {
+            let label = s(f, "label");
+            p.labels.insert(s(f, "id"), label);
+        }
+    }
     for f in cfg.as_array().into_iter().flatten() {
         let id = s(f, "id");
         if owned_by_syncfit(&id) && !shown_locked(&id) {
@@ -497,6 +504,122 @@ pub async fn edit_folder(id: &str, label: Option<String>, kind: Option<String>, 
 // Live updates: Syncthing's event long-poll (started when the panel first asks)
 // ---------------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------------
+// Sync progress for the Now slot (Richard, 2026-12-13), from the same event stream: no extra requests
+// ---------------------------------------------------------------------------------------------
+
+/// An upload whose remote completion has not moved for this long is not « in progress » (an offline device).
+const UPLOAD_STALE: Duration = Duration::from_secs(90);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncProgress {
+    /// The folder's label, or "3 folders".
+    pub label: String,
+    /// Whole percent, the average of the folders (each folder at its slowest side).
+    pub pct: f64,
+    pub count: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct Progress {
+    /// Folders pulling here (state « syncing »), with their local completion once a summary arrived.
+    local: HashMap<String, Option<f64>>,
+    /// (folder, device) → the device's completion of our data and when it last changed: uploads.
+    remote: HashMap<(String, String), (f64, Instant)>,
+    labels: HashMap<String, String>,
+    last: Option<SyncProgress>,
+}
+
+static PROGRESS: Lazy<Mutex<Progress>> = Lazy::new(|| Mutex::new(Progress::default()));
+
+fn num(v: &Value, k: &str) -> f64 {
+    v.get(k).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+impl Progress {
+    pub fn note(&mut self, e: &Value, now: Instant) {
+        let Some(data) = e.get("data") else { return };
+        let folder = s(data, "folder");
+        if folder.is_empty() || owned_by_syncfit(&folder) {
+            return;
+        }
+        match e.get("type").and_then(Value::as_str).unwrap_or("") {
+            "StateChanged" => {
+                if s(data, "to") == "syncing" {
+                    self.local.entry(folder).or_insert(None);
+                } else {
+                    self.local.remove(&folder);
+                }
+            }
+            "FolderSummary" => {
+                if let (Some(sum), Some(slot)) = (data.get("summary"), self.local.get_mut(&folder)) {
+                    let global = num(sum, "globalBytes");
+                    *slot = Some(if global <= 0.0 { 100.0 } else { (num(sum, "inSyncBytes") / global * 100.0).clamp(0.0, 100.0) });
+                }
+            }
+            "FolderCompletion" => {
+                let key = (folder, s(data, "device"));
+                let completion = num(data, "completion");
+                if completion < 100.0 && num(data, "needBytes") > 0.0 {
+                    let moved = self.remote.get(&key).is_none_or(|(c, _)| (*c - completion).abs() > f64::EPSILON);
+                    let since = if moved { now } else { self.remote[&key].1 };
+                    self.remote.insert(key, (completion, since));
+                } else {
+                    self.remote.remove(&key);
+                }
+            }
+            "FolderPaused" => {
+                self.local.remove(&folder);
+                self.remote.retain(|(f, _), _| *f != folder);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn summary(&self, now: Instant) -> Option<SyncProgress> {
+        // Each folder at its slowest side.
+        let mut per: BTreeMap<&str, f64> = BTreeMap::new();
+        let live = self.remote.iter().filter(|(_, (_, at))| now.duration_since(*at) < UPLOAD_STALE).map(|((f, _), (pct, _))| (f.as_str(), *pct));
+        for (f, pct) in self.local.iter().map(|(f, p)| (f.as_str(), p.unwrap_or(0.0))).chain(live) {
+            let e = per.entry(f).or_insert(100.0);
+            *e = e.min(pct);
+        }
+        if per.is_empty() {
+            return None;
+        }
+        let count = per.len();
+        let pct = (per.values().sum::<f64>() / count as f64).round();
+        let label = if count == 1 {
+            let id = *per.keys().next().unwrap();
+            self.labels.get(id).filter(|l| !l.is_empty()).cloned().unwrap_or_else(|| id.to_string())
+        } else {
+            format!("{count} folders")
+        };
+        Some(SyncProgress { label, pct, count })
+    }
+}
+
+/// Feeds one batch of events, emits `syncthing:progress` when the summary changed.
+fn progress_update(app: &AppHandle, events: &[Value], now: Instant) {
+    let changed = {
+        let mut p = PROGRESS.lock();
+        for e in events {
+            p.note(e, now);
+        }
+        let next = p.summary(now);
+        if next == p.last {
+            None
+        } else {
+            p.last = next.clone();
+            Some(next)
+        }
+    };
+    if let Some(next) = changed {
+        let _ = app.emit("syncthing:progress", &next);
+    }
+}
+
 fn start_events(app: AppHandle) {
     if EVENTS_STARTED.swap(true, Ordering::Relaxed) {
         return;
@@ -528,6 +651,8 @@ fn start_events(app: AppHandle) {
                         }
                         since = last;
                     }
+                    // Every answer, an empty one too (the 60 s timeout): uploads that went quiet expire.
+                    progress_update(&app, &list, Instant::now());
                     if !list.is_empty() {
                         if list.iter().any(|e| e.get("type").and_then(Value::as_str) == Some("ConfigSaved")) {
                             REFRESH.store(true, Ordering::Relaxed);
@@ -1043,6 +1168,38 @@ pub fn start_syncthing() -> R<()> {
 
 #[cfg(test)]
 mod tests {
+
+    fn ev(kind: &str, data: Value) -> Value {
+        json!({ "type": kind, "data": data })
+    }
+
+    #[test]
+    fn progress_from_events_covers_pulls_and_uploads() {
+        let t0 = Instant::now();
+        let mut p = Progress::default();
+        p.labels.insert("nclh".into(), "NCLH Pitch Comp".into());
+        assert_eq!(p.summary(t0), None);
+
+        // An upload: rec-dev has 40 % of the folder.
+        p.note(&ev("FolderCompletion", json!({"folder": "nclh", "device": "REC", "completion": 40.0, "needBytes": 900})), t0);
+        assert_eq!(p.summary(t0), Some(SyncProgress { label: "NCLH Pitch Comp".into(), pct: 40.0, count: 1 }));
+
+        // A pull elsewhere at 80 %: two folders, averaged.
+        p.note(&ev("StateChanged", json!({"folder": "mktg", "from": "idle", "to": "syncing"})), t0);
+        p.note(&ev("FolderSummary", json!({"folder": "mktg", "summary": {"globalBytes": 1000, "inSyncBytes": 800}})), t0);
+        assert_eq!(p.summary(t0), Some(SyncProgress { label: "2 folders".into(), pct: 60.0, count: 2 }));
+
+        // The pull ends; the upload stalls (device went offline) and expires.
+        p.note(&ev("StateChanged", json!({"folder": "mktg", "from": "syncing", "to": "idle"})), t0);
+        assert_eq!(p.summary(t0 + Duration::from_secs(60)).map(|s| s.count), Some(1));
+        assert_eq!(p.summary(t0 + UPLOAD_STALE), None);
+
+        // Done uploading, and syncfit's own folders never show.
+        p.note(&ev("FolderCompletion", json!({"folder": "nclh", "device": "REC", "completion": 100.0, "needBytes": 0})), t0);
+        p.note(&ev("StateChanged", json!({"folder": "rec-dev-outbox", "to": "syncing"})), t0);
+        assert_eq!(p.summary(t0), None);
+    }
+
     use super::*;
 
     #[test]

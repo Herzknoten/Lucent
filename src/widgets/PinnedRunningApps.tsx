@@ -309,19 +309,14 @@ function AppButton(props: {
           icon: X,
           onSelect: closeAll,
         },
-        // Like Windows 11's taskbar (#33). Confirmed in a one-item submenu: unsaved work is lost.
+        // Like Windows 11's taskbar (#33): ends it on the click, as Windows does (Richard, 2026-12-13: the confirm
+        // submenu was one click too many).
         {
           id: "end-task",
           label: t("apps.endTask"),
           icon: OctagonX,
           danger: true,
-          submenu: [{
-            id: "end-task-confirm",
-            label: t("apps.endTaskConfirm", { name: app.name }),
-            icon: OctagonX,
-            danger: true,
-            onSelect: () => void ipc.endAppTask(app.windows.map((w) => w.hwnd)).catch((e) => onError(errorMessage(e))),
-          }],
+          onSelect: () => void ipc.endAppTask(app.windows.map((w) => w.hwnd)).catch((e) => onError(errorMessage(e))),
         }]
       : []),
     pinned

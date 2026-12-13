@@ -17,7 +17,30 @@ export interface MenuItem {
   disabled?: boolean;
   separatorBefore?: boolean;
   submenu?: MenuItem[];
+  /** A one-item submenu that is a deliberate confirmation step (Uninstall): kept, not flattened. */
+  confirm?: boolean;
   onSelect?: () => void;
+}
+
+/**
+ * Richard, 2026-12-13: « no need for a secondary menu after that if there's only one option ». A submenu with a single
+ * item is that item, one click away; only an explicit `confirm` step keeps its second click.
+ */
+export function flattenSingles(items: MenuItem[]): MenuItem[] {
+  return items.map((item) => {
+    const only = item.submenu?.length === 1 && !item.confirm ? item.submenu[0] : null;
+    if (!only) return item;
+    return {
+      ...only,
+      id: item.id,
+      label: only.label === item.label ? item.label : `${item.label}: ${only.label}`,
+      icon: item.icon ?? only.icon,
+      danger: item.danger || only.danger,
+      disabled: item.disabled || only.disabled,
+      separatorBefore: item.separatorBefore,
+      submenu: undefined,
+    };
+  });
 }
 
 /** Menu width that fits its longest label (French labels run longer than English ones). */
@@ -27,7 +50,8 @@ function menuWidth(items: MenuItem[], min: number): number {
 }
 
 function MenuList(props: { items: MenuItem[]; onClose: () => void; style: CSSProperties; listRef?: React.RefObject<HTMLDivElement | null> }) {
-  const { items, onClose, style, listRef } = props;
+  const { onClose, style, listRef } = props;
+  const items = flattenSingles(props.items);
   const [openSub, setOpenSub] = useState<string | null>(null);
   const [subStyle, setSubStyle] = useState<CSSProperties>({});
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());

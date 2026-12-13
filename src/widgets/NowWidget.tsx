@@ -11,6 +11,7 @@ import { usePresenting } from "../lib/presenting";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
 import { clockText, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
+import { useSyncProgress } from "../lib/syncProgress";
 import type { CalendarData, TodoistData, TodoistTask, WidgetProps } from "../types/lucent";
 
 const TODOIST_RED = "#E44332";
@@ -35,6 +36,7 @@ export function NowWidget({ span }: WidgetProps) {
   const media = useMedia();
   const rawCall = useCallState();
   const meeting = useMeeting();
+  const sync = useSyncProgress(!preview);
   // Meeting mode also covers Granola alone (in person), a manual « on », and the 30 s after hanging up: the capsule
   // shows it as the call it stands for.
   const call = useMemo(
@@ -58,9 +60,9 @@ export function NowWidget({ span }: WidgetProps) {
   const taskTotal = Math.max(0, (todoist.data?.total ?? 0) - done.size);
   const timers = useMemo(() => readStoredTimers(nowMs), [nowMs]);
   const items = useMemo(
-    () => rankNow({ events: calendar.data?.events ?? null, tasks, taskTotal, media, timers, call }, nowMs),
+    () => rankNow({ events: calendar.data?.events ?? null, tasks, taskTotal, media, timers, call, sync }, nowMs),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs, call],
+    [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs, call, sync],
   );
   const top = items[0];
   // The 1 s tick only while the capsule itself counts down (a timer outranked by a meeting needs none).
@@ -181,7 +183,7 @@ export function NowWidget({ span }: WidgetProps) {
       <Popover anchor={cardRef} open={open || peek} onClose={() => (setOpen(false), setPeek(false), setAdding(false))} width={340} testId="now-flyout">
         <div className="flex flex-col gap-1" onMouseEnter={peekHold} onMouseLeave={peekOut}>
           {items
-            .filter((it) => it.kind === "call" || it.kind === "meeting" || it.kind === "later" || it.kind === "timer")
+            .filter((it) => it.kind === "call" || it.kind === "meeting" || it.kind === "later" || it.kind === "timer" || it.kind === "sync")
             .map((it) => (
               <PanelRow key={it.key} item={it} nowMs={nowMs} />
             ))}
@@ -307,6 +309,16 @@ function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof
         <>
           <span className="tabular-nums">{left !== null ? clockText(left) : clockText(nowMs - (t.startedAt ?? nowMs))}</span>
           <span className="lb-muted font-normal"> · {t.label}</span>
+        </>,
+      );
+    }
+    case "sync": {
+      const s = item.sync!;
+      return line(
+        <ProgressRing value={s.pct / 100} />,
+        <>
+          Syncing {s.label}
+          <span className="lb-muted font-normal tabular-nums"> · {Math.round(s.pct)}%</span>
         </>,
       );
     }
@@ -437,6 +449,16 @@ function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
       </>
     );
   }
+  if (item.kind === "sync") {
+    const s = item.sync!;
+    return (
+      <div className="lb-row flex items-center gap-2.5 rounded-lg px-2 py-1.5" data-testid="now-sync">
+        <ProgressRing value={s.pct / 100} />
+        <span className="min-w-0 flex-1 truncate text-[12.5px]">Syncing {s.label}</span>
+        <span className="text-[12.5px] font-semibold tabular-nums">{Math.round(s.pct)}%</span>
+      </div>
+    );
+  }
   if (item.kind === "timer") {
     const t = item.timer!;
     const left = t.endsAt !== null ? t.endsAt - nowMs : null;
@@ -496,6 +518,8 @@ function tooltip(item: NowItem, nowMs: number): string {
       return `Next task: ${item.task!.content}. Click the circle to complete it; middle-click to add a task.`;
     case "later":
       return `Next: ${item.event!.title} at ${timeOf(item.event!.start)}`;
+    case "sync":
+      return `Syncthing: ${item.sync!.label} syncing, ${Math.round(item.sync!.pct)}% done`;
     default:
       return "Nothing needs you right now. Middle-click to add a task.";
   }

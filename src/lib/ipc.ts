@@ -444,6 +444,10 @@ export interface AppEvents {
   "claude:foreground": { claude: boolean; session: string | null };
   "sessions:jump": null;
   "now:quick-add": null;
+  /** Syncthing folders syncing now (pulls and uploads), from its event stream; null when none. */
+  "syncthing:progress": import("./syncProgress").SyncProgress | null;
+  /** Text or a link dragged over the bar (`bar_drop.rs`); `text` only on the drop. */
+  "bar:text-drag": { phase: "enter" | "over" | "leave" | "drop"; text: string | null; position: { x: number; y: number } | null };
   /** HSHELL_FLASH: this window asks for attention. */
   "apps:flash": number;
   /** Presenting mode on / off (Ctrl+Alt+Shift+P, the bar menu). */

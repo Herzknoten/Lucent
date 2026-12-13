@@ -3,8 +3,9 @@
 // something needs him). Pure ranking here; NowWidget.tsx draws it.
 
 import type { CalendarEvent, CallState, MediaState, TodoistTask } from "../types/lucent";
+import type { SyncProgress } from "./syncProgress";
 
-export type NowKind = "call" | "meeting" | "timer" | "task" | "media" | "later" | "clear";
+export type NowKind = "call" | "meeting" | "timer" | "sync" | "task" | "media" | "later" | "clear";
 
 export interface NowTimer {
   /** "Focus 2", "Break", "Timer", "Stopwatch". */
@@ -31,6 +32,8 @@ export interface NowItem {
   /** Call: the live state, minutes on the call, and minutes past the scheduled end of its calendar event. */
   call?: CallState;
   callMin?: number;
+  /** Sync: Syncthing folders syncing now. */
+  sync?: SyncProgress;
   overMin?: number;
 }
 
@@ -42,6 +45,8 @@ export interface NowInputs {
   timers: NowTimer[];
   /** Meeting mode (microphone held by a call app); null outside the app or before the first read. */
   call?: CallState | null;
+  /** Syncthing folders syncing now, if any. */
+  sync?: SyncProgress | null;
 }
 
 const MIN = 60_000;
@@ -100,6 +105,11 @@ export function rankNow(input: NowInputs, nowMs: number): NowItem[] {
     if (timer.endsAt !== null && timer.endsAt <= nowMs - MIN) return; // finished a while ago
     items.push({ kind: "timer", score: 80, timer, key: `timer:${i}:${timer.label}` });
   });
+
+  // Long-running work: above the top task (even an overdue one), below a timer or a meeting about to start.
+  if (input.sync) {
+    items.push({ kind: "sync", score: 55, sync: input.sync, key: "sync" });
+  }
 
   const tasks = input.tasks ?? [];
   if (tasks[0]) {
