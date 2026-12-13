@@ -12,6 +12,7 @@ pub mod compositor;
 pub mod apps_enum;
 pub mod audio_viz;
 pub mod audio;
+pub mod av_mixer;
 pub mod battery;
 pub mod dpapi;
 pub mod dwm_guard;

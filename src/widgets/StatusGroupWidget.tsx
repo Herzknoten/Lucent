@@ -6,7 +6,8 @@
 
 import { RefreshCw, BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { AudioOutputView, BluetoothView, WifiView } from "../components/SystemMenu";
+import { BluetoothView, WifiView } from "../components/SystemMenu";
+import { AvPanel } from "../components/AvPanel";
 import { Popover, Sparkline, useBarCompact, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
@@ -216,7 +217,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
         ) : page === "power" ? (
           <PowerView open={open && page === "power"} onBack={() => setPage("main")} />
         ) : page === "audio" ? (
-          <AudioOutputView openPage={openPage} onBack={() => setPage("main")} />
+          <AvPanel openPage={openPage} onBack={() => setPage("main")} />
         ) : page === "bluetooth" ? (
           <BluetoothView radioOn={state("bluetooth")} openPage={openPage} radio={radio("bluetooth")} onBack={() => setPage("main")} />
         ) : (
@@ -256,7 +257,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                   label={t("volume.title")}
                 />
                 <span className="w-9 shrink-0 text-end text-[11.5px] font-semibold tabular-nums">{audio.muted ? "0%" : `${audio.volume}%`}</span>
-                <button data-testid="cc-audio-output" className="lb-icon-btn lb-focus h-8 w-6 shrink-0" title={audio.deviceName || t("volume.output")} aria-label={t("volume.output")} onClick={() => setPage("audio")}>
+                <button data-testid="cc-audio-output" className="lb-icon-btn lb-focus h-8 w-6 shrink-0" title={t("av.title")} aria-label={t("av.title")} onClick={() => setPage("audio")}>
                   <ChevronRight size={14} className="rtl-flip" />
                 </button>
               </div>

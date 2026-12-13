@@ -2020,3 +2020,52 @@ mod upgrade_tests {
         assert_eq!(recipe_file_name(&"x".repeat(80)).chars().count(), 60);
     }
 }
+
+// ---------------------------------------------------------------- « Audio & Video » page, Audio tab
+
+#[tauri::command]
+pub async fn av_mixer_state() -> Result<crate::win32::av_mixer::MixerState, String> {
+    blocking(crate::win32::av_mixer::state).await
+}
+
+#[tauri::command]
+pub async fn av_set_balance(balance: i32) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_balance(balance)).await
+}
+
+#[tauri::command]
+pub async fn av_set_input_device(id: String) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_input_device(&id)).await
+}
+
+#[tauri::command]
+pub async fn av_set_input_volume(volume: u32) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_input_volume(volume)).await
+}
+
+#[tauri::command]
+pub async fn av_set_input_mute(muted: bool) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_input_mute(muted)).await
+}
+
+#[tauri::command]
+pub async fn av_set_listen(on: bool) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_listen(on)).await
+}
+
+/// `device`: an output id, or null for Windows' default.
+#[tauri::command]
+pub async fn av_set_app_route(pids: Vec<u32>, device: Option<String>) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_app_route(&pids, device.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn av_set_ducking(mode: u32) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_ducking(mode)).await
+}
+
+/// The Audio tab is open (heartbeat every few seconds) or closed: live meters on `av:levels`.
+#[tauri::command]
+pub fn av_levels_subscribe(app: AppHandle, window: WebviewWindow, on: bool) {
+    crate::win32::av_mixer::subscribe(&app, window.label(), on);
+}

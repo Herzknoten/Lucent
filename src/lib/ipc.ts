@@ -290,6 +290,15 @@ export const ipc = {
   bluetoothNearby: () => invoke<BtDevice[]>("bluetooth_nearby"),
   bluetoothPair: (id: string) => invoke<void>("bluetooth_pair", { id }),
   /** Paired audio device only: `"not-audio"` error for other kinds. */
+  avMixerState: () => invoke<AvMixerState>("av_mixer_state"),
+  avSetBalance: (balance: number) => invoke<void>("av_set_balance", { balance: Math.round(balance) }),
+  avSetInputDevice: (id: string) => invoke<void>("av_set_input_device", { id }),
+  avSetInputVolume: (volume: number) => invoke<void>("av_set_input_volume", { volume: Math.round(Math.min(100, Math.max(0, volume))) }),
+  avSetInputMute: (muted: boolean) => invoke<void>("av_set_input_mute", { muted }),
+  avSetListen: (on: boolean) => invoke<void>("av_set_listen", { on }),
+  avSetAppRoute: (pids: number[], device: string | null) => invoke<void>("av_set_app_route", { pids, device }),
+  avSetDucking: (mode: number) => invoke<void>("av_set_ducking", { mode }),
+  avLevelsSubscribe: (on: boolean) => invoke<void>("av_levels_subscribe", { on }),
   bluetoothAudioConnect: (id: string, connect: boolean) => invoke<number>("bluetooth_audio_connect", { id, connect }),
   virtualDesktops: () => invoke<Desktops>("virtual_desktops"),
   /** index = go there; step = -1 / +1; neither = new desktop. */
@@ -397,6 +406,7 @@ export interface AppEvents {
   /** A lone Windows key press (backend `win_key`): the Lucent menu (`winKeyMenu`) toggles, or the Search widget opens. */
   /** `target`: the dock label on the cursor's screen, the one that opens its menu. */
   "winkey:press": { press: number; target: string };
+  "av:levels": AvLevels;
   /** Alt+Space (`searchHotkey`): the dock with this label, on the cursor's screen, opens its search. */
   "search:summon": string;
 }
@@ -450,3 +460,31 @@ export function acquireWinKey(): () => void {
 /** « Run as administrator » applies to desktop apps: not to internet shortcuts, web apps or Store apps. */
 export const canElevate = (path: string, exe?: string | null) =>
   !/\.url$/i.test(path) && !(/^shell:/i.test(path) && /_crx_|!/.test(path)) && !/\\WindowsApps\\/i.test(exe ?? "");
+
+/** « Audio & Video » page, Audio tab (`av_mixer_state`). */
+export interface AvEndpoint {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+export interface AvMixerState {
+  outputs: AvEndpoint[];
+  inputs: AvEndpoint[];
+  /** -100 (left) … 100 (right); null on a mono output. */
+  balance: number | null;
+  inputVolume: number;
+  inputMuted: boolean;
+  /** « Listen to this device »; null when unreadable. */
+  listen: boolean | null;
+  apps: (AppAudio & { route: string | null })[];
+  /** Per-app routing works on this Windows build. */
+  routing: boolean;
+  /** 0 mute others, 1 reduce 80 %, 2 reduce 50 %, 3 do nothing. */
+  ducking: number;
+}
+/** Peaks 0..1; `apps` keyed by process id. */
+export interface AvLevels {
+  output: number;
+  input: number;
+  apps: Record<string, number>;
+}

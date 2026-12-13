@@ -301,7 +301,7 @@ impl IMMNotificationClient_Impl for DeviceCallback_Impl {
 // ---------------------------------------------------------------------------------------------
 
 #[allow(non_snake_case, dead_code, clippy::missing_safety_doc)]
-mod policy {
+pub(crate) mod policy {
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Media::Audio::ERole;
     use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, PCWSTR, interface};
@@ -327,7 +327,7 @@ mod policy {
     }
 }
 
-fn set_default_endpoint(id: &str) -> Result<(), String> {
+pub(crate) fn set_default_endpoint(id: &str) -> Result<(), String> {
     let wid = super::wide(id);
     unsafe {
         let config: policy::IPolicyConfig =
