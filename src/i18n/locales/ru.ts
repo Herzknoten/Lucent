@@ -519,6 +519,8 @@ export const ru: Dictionary = {
   "av.topo.external": "Только второй экран",
   "av.main": "Основной",
   "av.makeMain": "Сделать основным",
+  "av.detach": "Отключить",
+  "av.detachHint": "Перестаёт использовать этот экран; он вернётся через 15 с, если не сохранить изменение",
   "av.brightness": "Яркость",
   "av.resolution": "Разрешение",
   "av.refresh": "Частота обновления",

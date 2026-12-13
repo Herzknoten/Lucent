@@ -519,6 +519,8 @@ export const it: Dictionary = {
   "av.topo.external": "Solo secondo schermo",
   "av.main": "Principale",
   "av.makeMain": "Rendi principale",
+  "av.detach": "Spegni",
+  "av.detachHint": "Smette di usare questo schermo; torna dopo 15 s se non mantieni la modifica",
   "av.brightness": "Luminosità",
   "av.resolution": "Risoluzione",
   "av.refresh": "Frequenza",

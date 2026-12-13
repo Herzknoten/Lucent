@@ -519,6 +519,8 @@ export const nl: Dictionary = {
   "av.topo.external": "Alleen tweede scherm",
   "av.main": "Hoofd",
   "av.makeMain": "Hoofdscherm maken",
+  "av.detach": "Uitzetten",
+  "av.detachHint": "Stopt met dit scherm; het komt na 15 s terug tenzij je de wijziging houdt",
   "av.brightness": "Helderheid",
   "av.resolution": "Resolutie",
   "av.refresh": "Vernieuwingsfrequentie",

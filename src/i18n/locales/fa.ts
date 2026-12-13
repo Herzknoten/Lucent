@@ -519,6 +519,8 @@ export const fa: Dictionary = {
   "av.topo.external": "فقط صفحه دوم",
   "av.main": "اصلی",
   "av.makeMain": "اصلی کن",
+  "av.detach": "خاموش",
+  "av.detachHint": "استفاده از این صفحه را متوقف می‌کند؛ اگر تغییر را نگه ندارید پس از ۱۵ ثانیه برمی‌گردد",
   "av.brightness": "روشنایی",
   "av.resolution": "وضوح تصویر",
   "av.refresh": "نرخ تازه‌سازی",

@@ -235,10 +235,10 @@ function BrightnessScheduleRow() {
   const field = "lb-focus rounded-md border-none px-1.5 py-0.5 text-[11px]";
   return (
     <div className="flex flex-col gap-1 rounded-lg px-2 py-1.5" style={{ border: "1px solid var(--lb-track)" }}>
-      <Row label={t("av.schedule")}>
-        <span className="flex-1" />
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-[11px] lb-muted">{t("av.schedule")}</span>
         <Toggle testId="av-schedule" label={t("av.schedule")} checked={s.on} onChange={(on) => save({ ...s, on })} />
-      </Row>
+      </div>
       {s.on && (
         <div className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1 text-[11px]">
           {(["day", "night"] as const).map((k) => (
@@ -384,6 +384,18 @@ function DisplaysSection({ open }: { open: boolean }) {
                     {t("av.makeMain")}
                   </button>
                 )
+              )}
+              {state.monitors.length > 1 && (
+                <button
+                  data-testid="av-detach"
+                  disabled={busy}
+                  className="lb-focus rounded-md border-none px-1.5 py-0.5 text-[10px]"
+                  style={selectStyle}
+                  title={t("av.detachHint")}
+                  onClick={() => act(ipc.displayDetach(m.device))}
+                >
+                  {t("av.detach")}
+                </button>
               )}
             </div>
             {m.brightnessId && m.brightness != null && (

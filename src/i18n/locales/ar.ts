@@ -519,6 +519,8 @@ export const ar: Dictionary = {
   "av.topo.external": "الشاشة الثانية فقط",
   "av.main": "رئيسية",
   "av.makeMain": "جعلها رئيسية",
+  "av.detach": "إيقاف",
+  "av.detachHint": "يتوقف عن استخدام هذه الشاشة؛ تعود بعد 15 ث ما لم تحتفظ بالتغيير",
   "av.brightness": "السطوع",
   "av.resolution": "الدقة",
   "av.refresh": "معدل التحديث",

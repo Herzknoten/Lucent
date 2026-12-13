@@ -519,6 +519,8 @@ export const tr: Dictionary = {
   "av.topo.external": "Yalnızca ikinci ekran",
   "av.main": "Ana",
   "av.makeMain": "Ana yap",
+  "av.detach": "Kapat",
+  "av.detachHint": "Bu ekranı kullanmayı bırakır; değişikliği tutmazsanız 15 sn sonra geri gelir",
   "av.brightness": "Parlaklık",
   "av.resolution": "Çözünürlük",
   "av.refresh": "Yenileme hızı",

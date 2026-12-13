@@ -15,7 +15,7 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_TOPOLOGY_CLONE, DISPLAYCONFIG_TOPOLOGY_EXTEND, DISPLAYCONFIG_TOPOLOGY_EXTERNAL, DISPLAYCONFIG_TOPOLOGY_ID,
     DISPLAYCONFIG_TOPOLOGY_INTERNAL, DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes, QDC_DATABASE_CURRENT,
     QDC_ONLY_ACTIVE_PATHS, QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig, SDC_APPLY, SDC_TOPOLOGY_CLONE, SDC_TOPOLOGY_EXTEND, SDC_TOPOLOGY_EXTERNAL,
-    SDC_TOPOLOGY_INTERNAL, SET_DISPLAY_CONFIG_FLAGS, SetDisplayConfig,
+    SDC_TOPOLOGY_INTERNAL, SDC_ALLOW_CHANGES, SDC_SAVE_TO_DATABASE, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SET_DISPLAY_CONFIG_FLAGS, SetDisplayConfig,
 };
 use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Gdi::{
@@ -407,6 +407,62 @@ pub fn set_primary(device: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The active display configuration with its modes, as Windows hands it out.
+fn active_config() -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
+    unsafe {
+        let (mut np, mut nm) = (0u32, 0u32);
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).ok().ok()?;
+        let mut p = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut m = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, p.as_mut_ptr(), &mut nm, m.as_mut_ptr(), None).ok().ok()?;
+        p.truncate(np as usize);
+        m.truncate(nm as usize);
+        Some((p, m))
+    }
+}
+
+fn apply_config(paths: &[DISPLAYCONFIG_PATH_INFO], modes: &[DISPLAYCONFIG_MODE_INFO]) -> i32 {
+    unsafe { SetDisplayConfig(Some(paths), Some(modes), SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE) }
+}
+
+/// Path and mode records hold no pointers: safe to move to the undo thread.
+struct SendConfig(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>);
+unsafe impl Send for SendConfig {}
+
+/// Index of the path that drives `device`'s monitor, among `paths`.
+pub fn path_index(paths: &[(LUID, u32)], adapter: LUID, id: u32) -> Option<usize> {
+    paths.iter().position(|(a, i)| a.LowPart == adapter.LowPart && a.HighPart == adapter.HighPart && *i == id)
+}
+
+/// Turns one monitor off as a Windows display (build 105, the BetterDisplay « disconnect » idea): the desktop
+/// shrinks to the other screens, the monitor itself stays plugged in. Undone in `REVERT_AFTER` unless kept, and
+/// the undo puts the whole previous layout back (falling back to « Extend » if Windows refuses it).
+pub fn detach(device: &str) -> Result<(), String> {
+    let targets = targets();
+    let t = targets.iter().find(|(d, _)| d.eq_ignore_ascii_case(device)).map(|(_, t)| t).ok_or("unknown display")?;
+    let (paths, modes) = active_config().ok_or("Windows did not give its display layout")?;
+    if paths.len() < 2 {
+        return Err("this is the only screen".into());
+    }
+    let keys: Vec<(LUID, u32)> = paths.iter().map(|p| (p.targetInfo.adapterId, p.targetInfo.id)).collect();
+    let i = path_index(&keys, t.adapter, t.id).ok_or("unknown display")?;
+    let mut rest = paths.clone();
+    rest.remove(i);
+    let r = apply_config(&rest, &modes);
+    if r != 0 {
+        return Err(format!("Windows refused to turn this screen off ({r})"));
+    }
+    super::exit_log(&format!("display {device}: disconnected"));
+    let saved = SendConfig(paths, modes);
+    arm(Box::new(move || {
+        let saved = saved;
+        if apply_config(&saved.0, &saved.1) != 0 {
+            let _ = set_topology_raw("extend");
+        }
+    }));
+    Ok(())
+}
+
 pub fn set_hdr(device: &str, on: bool) -> Result<(), String> {
     let targets = targets();
     let t = targets.iter().find(|(d, _)| d.eq_ignore_ascii_case(device)).map(|(_, t)| t).ok_or("unknown display")?;
@@ -424,7 +480,18 @@ pub fn set_hdr(device: &str, on: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{shift_for_primary, tidy_resolutions};
+    use super::{path_index, shift_for_primary, tidy_resolutions};
+    use windows::Win32::Foundation::LUID;
+
+    #[test]
+    fn path_found_by_adapter_and_target() {
+        let a = LUID { LowPart: 7, HighPart: 0 };
+        let b = LUID { LowPart: 9, HighPart: 0 };
+        let keys = [(a, 1), (a, 2), (b, 1)];
+        assert_eq!(path_index(&keys, a, 2), Some(1));
+        assert_eq!(path_index(&keys, b, 1), Some(2));
+        assert_eq!(path_index(&keys, b, 2), None);
+    }
 
     #[test]
     fn resolutions_sorted_unique_and_rotated() {

@@ -519,6 +519,8 @@ export const ko: Dictionary = {
   "av.topo.external": "두 번째 화면만",
   "av.main": "주",
   "av.makeMain": "주 디스플레이로",
+  "av.detach": "끄기",
+  "av.detachHint": "이 화면 사용을 멈춥니다. 변경을 유지하지 않으면 15초 후 돌아옵니다",
   "av.brightness": "밝기",
   "av.resolution": "해상도",
   "av.refresh": "새로 고침 빈도",

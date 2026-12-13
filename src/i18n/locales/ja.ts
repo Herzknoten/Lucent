@@ -519,6 +519,8 @@ export const ja: Dictionary = {
   "av.topo.external": "セカンド スクリーンのみ",
   "av.main": "メイン",
   "av.makeMain": "メインにする",
+  "av.detach": "オフにする",
+  "av.detachHint": "この画面の使用を止めます。変更を保持しないと 15 秒で戻ります",
   "av.brightness": "明るさ",
   "av.resolution": "解像度",
   "av.refresh": "リフレッシュ レート",

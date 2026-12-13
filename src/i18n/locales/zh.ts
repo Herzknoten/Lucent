@@ -519,6 +519,8 @@ export const zh: Dictionary = {
   "av.topo.external": "仅第二屏幕",
   "av.main": "主",
   "av.makeMain": "设为主显示器",
+  "av.detach": "关闭",
+  "av.detachHint": "停用此屏幕；如不保留更改，15 秒后恢复",
   "av.brightness": "亮度",
   "av.resolution": "分辨率",
   "av.refresh": "刷新率",

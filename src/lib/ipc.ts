@@ -306,6 +306,7 @@ export const ipc = {
   displaySetTopology: (topology: string) => invoke<void>("display_set_topology", { topology }),
   displaySetPrimary: (device: string) => invoke<void>("display_set_primary", { device }),
   displaySetHdr: (device: string, on: boolean) => invoke<void>("display_set_hdr", { device, on }),
+  displayDetach: (device: string) => invoke<void>("display_detach", { device }),
   displayConfirm: () => invoke<void>("display_confirm"),
   displayRevert: () => invoke<void>("display_revert"),
   bluetoothAudioConnect: (id: string, connect: boolean) => invoke<number>("bluetooth_audio_connect", { id, connect }),

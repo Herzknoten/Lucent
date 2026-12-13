@@ -2104,6 +2104,12 @@ pub async fn display_set_hdr(device: String, on: bool) -> Result<(), String> {
     blocking(move || crate::win32::displays::set_hdr(&device, on)).await
 }
 
+/// Turns one monitor off as a display (undone in 15 s unless kept).
+#[tauri::command]
+pub async fn display_detach(device: String) -> Result<(), String> {
+    blocking(move || crate::win32::displays::detach(&device)).await
+}
+
 #[tauri::command]
 pub fn display_confirm() {
     crate::win32::displays::confirm();

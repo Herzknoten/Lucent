@@ -392,6 +392,7 @@ pub fn run() {
             commands::display_set_topology,
             commands::display_set_primary,
             commands::display_set_hdr,
+            commands::display_detach,
             commands::display_confirm,
             commands::display_revert,
             commands::web_state_get,
