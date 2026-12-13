@@ -2,7 +2,7 @@
 // (ranking in lib/nowSlot.ts). Click: everything waiting, with Todoist tick-off and quick add. Middle-click: straight
 // to quick add.
 
-import { BellOff, CalendarClock, Check, Mic, MicOff, Music, Phone, Plus, Sparkles, Timer, Video, VideoOff } from "lucide-react";
+import { BellOff, CalendarClock, Check, Mic, MicOff, Music, Phone, Sparkles, Timer, Video, VideoOff } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { toggleCallMute, toggleZoom, useCallState } from "../lib/calls";
@@ -12,7 +12,6 @@ import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
 import { clockText, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
 import { useSyncProgress } from "../lib/syncProgress";
-import { useBarHas } from "../lib/barWidgets";
 import type { CalendarData, TodoistData, TodoistTask, WidgetProps } from "../types/lucent";
 
 const TODOIST_RED = "#E44332";
@@ -38,8 +37,8 @@ export function NowWidget({ span }: WidgetProps) {
   const rawCall = useCallState();
   const meeting = useMeeting();
   const sync = useSyncProgress(!preview);
-  // The Tasks tile is on the bar: it owns the top task, Now does not repeat it (why Richard removed Now on 12-09).
-  const tasksTile = useBarHas("todoist") && !preview;
+  // Richard, 2026-12-13: « tasks should not be part of the now widget, focus on what's now ». Tasks live in the Tasks
+  // tile only; Now keeps the quick-add box (Win+Alt+T, middle-click, dropped text), nothing else of Todoist.
   // Meeting mode also covers Granola alone (in person), a manual « on », and the 30 s after hanging up: the capsule
   // shows it as the call it stands for.
   const call = useMemo(
@@ -59,13 +58,11 @@ export function NowWidget({ span }: WidgetProps) {
   const [error, setError] = useState<string | null>(null);
   const [ticking, setTicking] = useState<string | null>(null);
 
-  const tasks = (todoist.data?.tasks ?? []).filter((t) => !done.has(t.id));
-  const taskTotal = Math.max(0, (todoist.data?.total ?? 0) - done.size);
   const timers = useMemo(() => readStoredTimers(nowMs), [nowMs]);
   const items = useMemo(
-    () => rankNow({ events: calendar.data?.events ?? null, tasks: tasksTile ? [] : tasks, taskTotal, media, timers, call, sync }, nowMs),
+    () => rankNow({ events: calendar.data?.events ?? null, tasks: [], taskTotal: 0, media, timers, call, sync }, nowMs),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs, call, sync, tasksTile],
+    [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs, call, sync],
   );
   const top = items[0];
   // The 1 s tick only while the capsule itself counts down (a timer outranked by a meeting needs none).
@@ -201,12 +198,6 @@ export function NowWidget({ span }: WidgetProps) {
           )}
           {/* Meeting mode one click away even with no call (Richard, 2026-12-13: it was hidden in Bar extras). */}
           {!preview && !items.some((it) => it.kind === "call") && <MeetingSwitch />}
-          <div className="mt-1 flex items-center justify-between px-2 text-[11.5px] font-semibold lb-muted">
-            <span>Tasks{todoist.data ? ` · ${taskTotal}` : ""}</span>
-            <button className="lb-focus flex items-center gap-1 rounded-full border-none bg-transparent px-1.5 py-0.5 text-[11.5px] font-semibold" style={{ color: "var(--lb-accent)" }} onClick={() => setAdding((a) => !a)}>
-              <Plus size={13} /> Add
-            </button>
-          </div>
           {adding && (
             <form
               className="flex items-center gap-1.5 px-1.5"
@@ -232,21 +223,6 @@ export function NowWidget({ span }: WidgetProps) {
             </form>
           )}
           {error && <div className="px-2 text-[11.5px]" style={{ color: "var(--lb-red)" }}>{error}</div>}
-          {!todoist.data ? (
-            <div className="px-2 py-2 text-[12px] lb-muted">Connect Todoist in Settings, Integrations.</div>
-          ) : tasks.length === 0 ? (
-            <div className="px-2 py-2 text-[12px] lb-muted">Nothing left for today.</div>
-          ) : (
-            tasks.slice(0, 6).map((task) => (
-              <div key={task.id} className="lb-row flex items-center gap-2.5 rounded-lg px-2 py-1.5" data-ticking={ticking === task.id ? "" : undefined}>
-                <TaskCheck task={task} ticking={ticking === task.id} onComplete={() => complete(task)} />
-                <button className="lb-focus min-w-0 flex-1 truncate border-none bg-transparent p-0 text-start text-[12.5px]" onClick={() => void ipc.openTarget(task.url)} title={task.content}>
-                  {task.content}
-                </button>
-                {task.overdue && <span className="shrink-0 text-[11px] font-semibold" style={{ color: "var(--lb-amber)" }}>overdue</span>}
-              </div>
-            ))
-          )}
         </div>
       </Popover>
     </>
