@@ -153,7 +153,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
       <WidgetCard span={span} cardRef={cardRef} title={`syncfit: ${status}${holdText ? `\n${holdText}` : ""}`} onClick={() => setOpen((o) => !o)} className="cursor-pointer">
         <div className="relative flex h-full items-center justify-center gap-1.5" data-testid="syncfit" data-state={state} style={{ transform: dropping ? "scale(1.08)" : undefined, transition: "transform 160ms" }}>
           <span className="relative shrink-0">
-            <FolderSync size={17} strokeWidth={2.2} style={{ color, animation: state === "sending" ? "lb-pulse 1.6s ease-in-out infinite" : undefined }}  />
+            <FolderSync size={17} strokeWidth={2.2} className={state === "sending" ? "lb-stack-pulse" : undefined} style={{ color }}  />
             {span === "1x1" && (waiting > 0 || failed) && (
               <span
                 className="absolute -end-2 -top-1.5 min-w-[14px] rounded-full px-1 text-center text-[9px] font-bold leading-[14px]"

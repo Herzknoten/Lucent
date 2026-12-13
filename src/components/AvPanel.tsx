@@ -8,22 +8,34 @@ import { ArrowLeft, Ear, Mic, MicOff, Settings, Volume2, VolumeX } from "lucide-
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
-import type { AvLevels, AvMixerState } from "../lib/ipc";
+import type { AvMixerState } from "../lib/ipc";
 import { setAudio, useAudio, VolumeSlider } from "../widgets/VolumeWidget";
 import { AppIcon } from "./AppIcon";
 import { AvVideoTab } from "./AvVideoTab";
+import { MeterProcessor, type MeterReading } from "../lib/meter";
 
-/** Peak 0..1 -> meter fill 0..1 on a -60..0 dB scale (what OBS shows). */
-export function meterFill(peak: number): number {
-  if (!(peak > 0)) return 0;
-  const db = 20 * Math.log10(peak);
-  return Math.min(1, Math.max(0, (db + 60) / 60));
+const SILENT: MeterReading = { fill: 0, hold: 0, db: -60, floor: -60, open: false };
+
+/** One meter per key (output, input, each app), kept across samples; the mic is gated (room noise), the rest not. */
+function useMeters() {
+  const procs = useRef(new Map<string, MeterProcessor>());
+  return useCallback((key: string, peak: number, now: number, gate: boolean): MeterReading => {
+    let p = procs.current.get(key);
+    if (!p) procs.current.set(key, (p = new MeterProcessor(gate)));
+    return p.push(peak, now);
+  }, []);
 }
 
-function Meter({ peak, testId }: { peak: number; testId?: string }) {
-  const fill = meterFill(peak);
+function Meter({ reading, testId }: { reading: MeterReading; testId?: string }) {
+  const { fill, hold } = reading;
   return (
-    <div data-testid={testId} className="relative h-[3px] w-full overflow-hidden rounded-full" style={{ background: "var(--lb-track)" }} aria-hidden>
+    <div
+      data-testid={testId}
+      className="relative h-[3px] w-full overflow-hidden rounded-full"
+      style={{ background: "var(--lb-track)" }}
+      title={reading.db > -60 ? `${reading.db.toFixed(0)} dBFS` : undefined}
+      aria-hidden
+    >
       <div
         className="absolute inset-y-0 start-0 rounded-full"
         style={{
@@ -31,9 +43,9 @@ function Meter({ peak, testId }: { peak: number; testId?: string }) {
           // green up to -20 dB, yellow to -9 dB, red above (OBS's zones), clipped to the filled width
           background: "linear-gradient(90deg, #3fb950 0%, #3fb950 66%, #d29922 66%, #d29922 85%, #f85149 85%)",
           backgroundSize: `${fill > 0 ? 100 / fill : 100}% 100%`,
-          transition: "width 60ms linear",
         }}
       />
+      {hold > 0 && <div className="absolute inset-y-0 w-[2px] rounded-full" style={{ insetInlineStart: `calc(${hold * 100}% - 2px)`, background: hold > 0.85 ? "#f85149" : hold > 0.66 ? "#d29922" : "#3fb950" }} />}
     </div>
   );
 }
@@ -69,14 +81,14 @@ function DeviceSelect({ value, options, onPick, label, testId }: { value: string
   );
 }
 
-const EMPTY_LEVELS: AvLevels = { output: 0, input: 0, apps: {} };
 
 export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (uri: string) => void }) {
   const { t } = useI18n();
   const audio = useAudio();
   const [mix, setMix] = useState<AvMixerState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [levels, setLevels] = useState<AvLevels>(EMPTY_LEVELS);
+  const [readings, setReadings] = useState<Record<string, MeterReading>>({});
+  const meter = useMeters();
   const [tab, setTab] = useState<"audio" | "video">(() => {
     try {
       return localStorage.getItem("winglass.av.tab") === "video" ? "video" : "audio";
@@ -115,7 +127,12 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
     load();
     const poll = window.setInterval(load, 3000);
     const offState = subscribe("audio:state", () => load());
-    const offLevels = subscribe("av:levels", (l) => setLevels(l));
+    const offLevels = subscribe("av:levels", (l) => {
+      const now = performance.now();
+      const next: Record<string, MeterReading> = { output: meter("output", l.output, now, false), input: meter("input", l.input, now, true) };
+      for (const [pid, peak] of Object.entries(l.apps)) next[`app:${pid}`] = meter(`app:${pid}`, peak, now, false);
+      setReadings(next);
+    });
     const beat = () => void ipc.avLevelsSubscribe(tabRef.current === "audio").catch(() => undefined);
     beat();
     const heartbeat = window.setInterval(beat, 3000);
@@ -143,7 +160,7 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
   const outputs = mix?.outputs ?? audio.devices.map((d) => ({ id: d.id, name: d.name, isDefault: d.isDefault }));
   const inputs = mix?.inputs ?? [];
   const defaultInput = inputs.find((d) => d.isDefault)?.id ?? "";
-  const peakOf = (pids: number[]) => Math.max(0, ...pids.map((p) => levels.apps[String(p)] ?? 0));
+  const readingOf = (pids: number[]) => pids.map((p) => readings[`app:${p}`]).filter(Boolean).sort((a, b) => b.fill - a.fill)[0] ?? SILENT;
 
   return (
     <div role="dialog" aria-label={t("av.title")} data-testid="av-panel" className="flex flex-col">
@@ -186,7 +203,7 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
             </button>
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <VolumeSlider testId="av-master" value={audio.muted ? 0 : audio.volume} label={t("volume.title")} onChange={(v) => act(ipc.audioSetVolume(v).then(setAudio))} onStep={(d) => act(ipc.audioStep(d).then(setAudio))} />
-              <Meter peak={levels.output} testId="av-meter-output" />
+              <Meter reading={readings.output ?? SILENT} testId="av-meter-output" />
             </div>
             <span className="w-8 shrink-0 text-end text-[11px] font-semibold tabular-nums">{audio.muted ? "0%" : `${audio.volume}%`}</span>
           </div>
@@ -234,7 +251,7 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
                   }}
                   onStep={(d) => act(ipc.avSetInputVolume(Math.min(100, Math.max(0, mix.inputVolume + d))))}
                 />
-                <Meter peak={mix.inputMuted ? 0 : levels.input} testId="av-meter-input" />
+                <Meter reading={mix.inputMuted ? SILENT : (readings.input ?? SILENT)} testId="av-meter-input" />
               </div>
               <span className="w-8 shrink-0 text-end text-[11px] font-semibold tabular-nums">{mix.inputVolume}%</span>
             </div>
@@ -280,7 +297,7 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
                 </button>
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <VolumeSlider testId="av-app-volume" value={app.muted ? 0 : app.volume} label={app.name || app.exe} onChange={(v) => act(ipc.setAppVolume(app.pid, v))} onStep={(d) => act(ipc.setAppVolume(app.pid, app.volume + d))} />
-                  <Meter peak={app.muted ? 0 : peakOf(app.pids)} />
+                  <Meter reading={app.muted ? SILENT : readingOf(app.pids)} />
                 </div>
                 <span className="w-8 shrink-0 text-end text-[10.5px] tabular-nums lb-muted">{app.muted ? "0%" : `${app.volume}%`}</span>
               </div>

@@ -16,9 +16,10 @@ import {
   MicOff,
   type LucideIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, useMemo } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
+import { MeterProcessor } from "../lib/meter";
 import { formatRelativeDay, formatTime } from "../lib/format";
 import { usePolled } from "../lib/hooks";
 import { errorMessage, ipc } from "../lib/ipc";
@@ -28,8 +29,12 @@ import type { MicState, RecentItem, WidgetProps } from "../types/lucent";
 
 const SAMPLE_MIC: MicState = { available: true, name: "Microphone (USB Audio)", muted: false, volume: 80, level: 0.42, inUse: ["Discord"] };
 
-/** Four bars that follow the input peak (only moves while an app is capturing). */
+/** Four bars that follow the input level (only while an app is capturing), through the same noise gate as the
+ * Audio & video page (lib/meter.ts): room noise lifted by the mic's gain no longer bounces them. */
 function LevelBars({ level }: { level: number }) {
+  const proc = useRef(new MeterProcessor(true));
+  const reading = useMemo(() => proc.current.push(level, performance.now()), [level]);
+  const fill = reading.fill;
   return (
     <span className="flex h-[14px] shrink-0 items-end gap-[2px]" aria-hidden>
       {[0.15, 0.35, 0.6, 0.85].map((threshold) => (
@@ -38,7 +43,7 @@ function LevelBars({ level }: { level: number }) {
           className="w-[3px] rounded-full"
           style={{
             height: `${30 + threshold * 70}%`,
-            background: level >= threshold ? "var(--lb-green)" : "var(--lb-track)",
+            background: fill >= threshold ? "var(--lb-green)" : "var(--lb-track)",
             transition: "background-color 120ms",
           }}
         />

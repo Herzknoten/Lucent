@@ -343,7 +343,11 @@ html[data-window="settings"][data-closing="true"] #root > * {
 /* « Micro »: recording dot while an app is listening (a whole call long). Stepped like every loop on the dock:
    ~15 updates/s instead of re-presenting the transparent dock window at the display rate. */
 .lb-mic-dot {
-  animation: lb-mic-pulse 1.6s steps(12) infinite;
+  transition: opacity 0s;
+}
+/* Perf: blinks with the shared clock (lib/blink.ts), one frame per flip instead of an endless animation. */
+html[data-blink="1"] .lb-mic-dot {
+  opacity: 0.35;
 }
 @keyframes lb-mic-pulse {
   50% {
@@ -561,8 +565,10 @@ html[data-hidden="true"] *::after {
   border-radius: inherit;
   pointer-events: none;
   box-shadow: inset 0 0 0 1.5px rgba(255, 69, 58, 0.95), inset 0 0 12px rgba(255, 69, 58, 0.32);
-  /* Stepped (~15 updates/s): it can stay on for hours. */
-  animation: lb-alert-pulse 2.4s steps(18) infinite;
+  /* It can stay on for hours: blinks with the shared clock (lib/blink.ts), no endless animation. */
+}
+html[data-blink="1"] .lb-card[data-alert="critical"]::after {
+  opacity: 0.25;
 }
 @keyframes lb-alert-pulse {
   50% {
@@ -1962,11 +1968,9 @@ html[data-eco="true"] .lb-frame-preset {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
 }
-.lb-stack-pulse {
-  animation: lb-stack-pulse 1.6s ease-in-out infinite;
-}
-html[data-eco="true"] .lb-stack-pulse {
-  animation: none;
+/* Blinks with the shared clock (lib/blink.ts): an endless smooth animation composited the dock at 120 Hz. */
+html[data-blink="1"] .lb-stack-pulse {
+  opacity: 0.35;
 }
 @media (prefers-reduced-motion: reduce) {
   .lb-stack-pulse {
@@ -2231,7 +2235,8 @@ html[data-eco="true"] .lb-stack-pulse {
 /* Meeting mode: the mute button (red when muted) and Granola's recording dot (a slow two-step blink, cheap). */
 .lb-now-mute { background: var(--lb-track); color: var(--lb-text); cursor: pointer; }
 .lb-now-mute[data-muted] { background: color-mix(in srgb, var(--lb-red) 22%, transparent); color: var(--lb-red); }
-.lb-now-rec { width: 7px; height: 7px; border-radius: 999px; background: var(--lb-red); animation: lb-now-rec 2s steps(2, jump-none) infinite; }
+.lb-now-rec { width: 7px; height: 7px; border-radius: 999px; background: var(--lb-red); }
+html[data-blink="1"] .lb-now-rec { opacity: 0.35; }
 @keyframes lb-now-rec { from { opacity: 1; } to { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .lb-now-rec { animation: none; } }
 .lb-now-check { transition: background-color 160ms ease, transform 160ms ease; cursor: pointer; }
@@ -2318,7 +2323,8 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-edge[data-edge="top"] .lb-edge-glow::before { top: 0; }
 .lb-edge[data-edge="bottom"] .lb-edge-glow { bottom: 0; background: linear-gradient(to top, color-mix(in srgb, var(--glow) 38%, transparent), color-mix(in srgb, var(--glow) 12%, transparent) 45%, transparent); }
 .lb-edge[data-edge="bottom"] .lb-edge-glow::before { bottom: 0; }
-.lb-edge-glow[data-glow="meeting"] { --glow: var(--lb-amber); animation: lb-glow-breathe 2.8s ease-in-out infinite alternate; }
+/* Steady (no endless breathing): a whole-screen-edge animation composited all call long. */
+.lb-edge-glow[data-glow="meeting"] { --glow: var(--lb-amber); opacity: 0.8; }
 .lb-edge-glow[data-glow="ci"] { --glow: var(--lb-red); opacity: 0.85; }
 .lb-edge-glow[data-glow="claude"] { --glow: var(--lb-green, #3fb950); animation: lb-glow-breathe 1.4s ease-in-out 4 alternate; }
 .lb-edge-glow[data-glow="focus"] { --glow: var(--lb-accent); opacity: 0.55; }
@@ -2338,7 +2344,9 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-session-dot { display: inline-block; width: 8px; height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--lb-text) 45%, transparent); }
 .lb-session-dot[data-state="waiting"] { background: var(--lb-amber); box-shadow: 0 0 0 2px color-mix(in srgb, var(--lb-amber) 28%, transparent); }
 /* Perf: 3 frames a cycle, not 60: an endless smooth animation repaints the always-on-top window every frame. */
-.lb-session-dot[data-state="working"] { animation: lb-session-pulse 1.8s steps(3, jump-none) infinite alternate; }
+/* Perf: blinks with the shared clock (lib/blink.ts): one frame per flip, none when no session works. */
+.lb-session-dot[data-state="working"] { opacity: 0.95; }
+html[data-blink="1"] .lb-session-dot[data-state="working"] { opacity: 0.4; }
 .lb-session-dot[data-state="done"] { background: var(--lb-green); }
 /* « Needs you »: amber. Ringed for a permission prompt or a question, solid for a reply not read yet; solid grey once
    read (2026-12-10: never green while working, the dots read « needs you » at a glance). */
@@ -2357,7 +2365,7 @@ html[data-eco="true"] .lb-stack-pulse {
 .lb-session-dot[data-child-waiting] { box-shadow: 0 0 0 1.5px var(--lb-amber); }
 .lb-session-children { margin-inline-start: 11px; padding-inline-start: 6px; border-inline-start: 1px solid color-mix(in srgb, var(--lb-text) 16%, transparent); }
 @keyframes lb-session-pulse { from { opacity: 0.35; } to { opacity: 0.95; } }
-@media (prefers-reduced-motion: reduce) { .lb-session-dot[data-state="working"] { animation: none; } }
+@media (prefers-reduced-motion: reduce) { html[data-blink="1"] .lb-session-dot[data-state="working"] { opacity: 0.95; } }
 
 /* Drop verbs (2026-12-09): a row of pills over the bar's middle while files are dragged over it. */
 .lb-drop-verbs { z-index: 40; border-radius: inherit; }
@@ -2388,4 +2396,11 @@ html[data-eco="true"] .lb-stack-pulse {
    the window behind, outside the acrylic) and no bright lip; only the taskbar's faint inner-edge line. */
 [data-theme="windows-dark"] .lb-pill {
   box-shadow: none !important;
+}
+
+/* Perf: nothing animates in a window that is slid away or hidden (DataHub sets data-hidden). */
+html[data-hidden="true"] *,
+html[data-hidden="true"] *::before,
+html[data-hidden="true"] *::after {
+  animation-play-state: paused !important;
 }
