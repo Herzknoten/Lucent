@@ -174,6 +174,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: Tr
   { tab: "advanced", label: "settings.dnd", hint: "settings.dndHint" },
   { tab: "advanced", label: "settings.pollMinutes" },
   { tab: "advanced", label: "settings.storage", hint: "settings.storageHint" },
+  { tab: "advanced", label: "portable.title", hint: "portable.desc" },
   { tab: "advanced", label: "settings.glassCapture", hint: "settings.glassCaptureHint" },
   { tab: "advanced", label: "settings.restoreNow", hint: "settings.restoreNowHint" },
   { tab: "advanced", label: "settings.restoreQuit" },
@@ -2046,6 +2047,7 @@ function AdvancedTab({ s }: { s: Settings }) {
           <span className="max-w-[260px] truncate text-[11.5px] lb-muted" title={glass}>{glass || "–"}</span>
         </Row>
       </Section>
+      <PortableSection />
       <CustomCss value={s.customCss ?? ""} />
       <Section title={t("settings.safety")}>
         <Row label={t("settings.restoreNow")} hint={t("settings.restoreNowHint")}>
@@ -2060,6 +2062,57 @@ function AdvancedTab({ s }: { s: Settings }) {
         </Row>
       </Section>
     </Bento>
+  );
+}
+
+/** Moving to another PC (build 95): one file with the settings, layout, pins, notes, to-dos and page state. */
+function PortableSection() {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  const doExport = async () => {
+    setBusy(true);
+    try {
+      const path = await ipc.settingsExport();
+      setStatus({ ok: true, text: t("portable.saved").replace("{path}", path) });
+    } catch (e) {
+      setStatus({ ok: false, text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const doImport = async (f: File | undefined) => {
+    if (!f) return;
+    if (!window.confirm(t("portable.confirm"))) return;
+    setBusy(true);
+    try {
+      await ipc.settingsImport(await f.text());
+      setStatus({ ok: true, text: t("portable.restarting") });
+    } catch (e) {
+      setStatus({ ok: false, text: String(e) });
+      setBusy(false);
+    }
+  };
+  return (
+    <Section title={t("portable.title")} description={t("portable.desc")}>
+      <Row label={t("portable.export")} hint={t("portable.exportHint")}>
+        <button className="lgs-btn lb-focus flex items-center gap-1 rounded-lg border-none px-2.5 py-1 text-[12px]" disabled={busy} onClick={() => void doExport()}>
+          <Download size={12} /> {t("portable.export")}
+        </button>
+      </Row>
+      <Row label={t("portable.import")} hint={t("portable.importHint")}>
+        <input ref={file} type="file" accept=".json,application/json" className="hidden" onChange={(e) => { void doImport(e.target.files?.[0]); e.target.value = ""; }} />
+        <button className="lgs-btn lb-focus flex items-center gap-1 rounded-lg border-none px-2.5 py-1 text-[12px]" disabled={busy} onClick={() => file.current?.click()}>
+          <Upload size={12} /> {t("portable.import")}
+        </button>
+      </Row>
+      {status && (
+        <p className="m-0 mt-1 text-[11.5px]" style={{ color: status.ok ? undefined : "var(--lb-danger, #ff6b6b)", overflowWrap: "anywhere" }}>
+          {status.text}
+        </p>
+      )}
+    </Section>
   );
 }
 

@@ -314,6 +314,54 @@ impl Db {
         Ok(())
     }
 
+    // ---------- export / import (storage::portable) ----------
+
+    /// Every note as (note_id, content).
+    pub fn all_notes(&self) -> rusqlite::Result<Vec<(String, String)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT note_id, content FROM notes ORDER BY note_id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// Every to-do, list by list in display order.
+    pub fn all_todos(&self) -> rusqlite::Result<Vec<Todo>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, list_id, text, done, position, created_at FROM todos ORDER BY list_id, position, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Todo {
+                id: r.get(0)?,
+                list_id: r.get(1)?,
+                text: r.get(2)?,
+                done: r.get::<_, i64>(3)? != 0,
+                position: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Replaces the lists named in `todos` with them (an import onto the same PC never duplicates a list).
+    pub fn replace_todo_lists(&self, todos: &[(String, String, bool, i64, i64)]) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let mut lists: Vec<&str> = todos.iter().map(|t| t.0.as_str()).collect();
+        lists.sort_unstable();
+        lists.dedup();
+        for list in lists {
+            tx.execute("DELETE FROM todos WHERE list_id = ?1", params![list])?;
+        }
+        for (list, text, done, position, created) in todos {
+            tx.execute(
+                "INSERT INTO todos(list_id, text, done, position, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![list, text, *done as i64, position, created],
+            )?;
+        }
+        tx.commit()
+    }
+
     // ---------- screen time ----------
 
     pub fn add_screen_time(&self, entries: &[(String, u32, String, String, i64)]) -> rusqlite::Result<()> {

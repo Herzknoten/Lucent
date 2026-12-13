@@ -342,6 +342,10 @@ export const ipc = {
   reportClientError: (level: "warn" | "error", message: string) => invoke<void>("report_client_error", { level, message }),
   /** Feeds the bug report's activity trail (memory only). */
   reportAction: (what: string) => invoke<void>("report_action", { what }),
+  /** Writes the settings file into Documents\\Lucent and returns its path. */
+  settingsExport: () => invoke<string>("settings_export"),
+  /** Imports an exported file's text; Lucent restarts on success. */
+  settingsImport: (text: string) => invoke<void>("settings_import", { text }),
 };
 
 /** Events crossing window boundaries. */

@@ -2117,3 +2117,65 @@ pub async fn display_revert() -> Result<(), String> {
     })
     .await
 }
+
+// ---------------------------------------------------------------- portable settings (export / import)
+
+#[tauri::command]
+pub fn web_state_get(state: State<'_, AppState>) -> crate::storage::portable::WebState {
+    crate::storage::portable::web_state(&state.db)
+}
+
+#[tauri::command]
+pub fn web_state_set(state: State<'_, AppState>, items: serde_json::Map<String, Value>) -> Result<(), String> {
+    crate::storage::portable::set_web_state(&state.db, items)
+}
+
+#[tauri::command]
+pub fn web_state_ack(state: State<'_, AppState>) {
+    crate::storage::portable::ack_web_state(&state.db);
+}
+
+/// Writes « Lucent settings <date>.json » into Documents\Lucent (OneDrive carries it to the next PC) and shows it.
+#[tauri::command]
+pub fn settings_export(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let now = chrono::Local::now();
+    let doc = crate::storage::portable::bundle(&state.db, &app.package_info().version.to_string(), &now.to_rfc3339());
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    let dir = documents_dir().join("Lucent");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("Lucent settings {}.json", now.format("%Y-%m-%d %H%M")));
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    let shown = path.to_string_lossy().to_string();
+    let _ = apps_enum::shell_open("explorer.exe", Some(&format!("/select,\"{shown}\"")));
+    Ok(shown)
+}
+
+/// Loads an exported file (its text, read by the page), then restarts Lucent so every window and setting reloads.
+#[tauri::command]
+pub fn settings_import(app: AppHandle, state: State<'_, AppState>, text: String) -> Result<(), String> {
+    if text.len() > 8 * 1024 * 1024 {
+        return Err("this file is too large to be a Lucent settings file".into());
+    }
+    crate::storage::portable::import(&state.db, &text)?;
+    crate::win32::exit_log("settings imported: restarting");
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        handle.restart();
+    });
+    Ok(())
+}
+
+fn documents_dir() -> std::path::PathBuf {
+    use windows::Win32::UI::Shell::{FOLDERID_Documents, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None) {
+            let s = p.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+            if !s.is_empty() {
+                return std::path::PathBuf::from(s);
+            }
+        }
+    }
+    std::env::var_os("USERPROFILE").map(|u| std::path::PathBuf::from(u).join("Documents")).unwrap_or_else(crate::storage::db::data_dir)
+}
