@@ -192,6 +192,27 @@ fn perform(app: &AppHandle, action: Action) -> Result<(), String> {
     use crate::win32::{av_mixer, microphone};
     match action {
         Action::Mic(op) => {
+            // Build 118: in a Zoom call the hotkey presses Zoom's own Mute (Richard: « mute the zoom mic instead »).
+            let call = crate::win32::calls::current();
+            if call.active && call.app.as_deref() == Some("Zoom") && call.zoom_muted.is_some() {
+                let zoom_muted = call.zoom_muted.unwrap_or(false);
+                let want = match op {
+                    Mic::Toggle => !zoom_muted,
+                    Mic::Mute => true,
+                    Mic::Unmute => false,
+                };
+                if want != zoom_muted {
+                    let z = crate::win32::zoom_ctl::toggle(crate::win32::zoom_ctl::Kind::Audio)?;
+                    if z.muted == Some(false) && microphone::state().muted {
+                        let _ = microphone::set_mute(false);
+                        let _ = av_mixer::set_input_mute(false);
+                        let _ = app.emit("mic:muted", false);
+                    }
+                    crate::win32::calls::publish_zoom(app, z);
+                }
+                // No toast: meeting mode keeps Lucent quiet, and Zoom shows its own state.
+                return Ok(());
+            }
             let now = microphone::state();
             if !now.available {
                 return Err("no microphone".into());

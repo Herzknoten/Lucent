@@ -1146,7 +1146,7 @@ fn monitor_rect_of(hwnd: HWND) -> Option<RECT> {
     }
 }
 
-fn class_name(hwnd: HWND) -> String {
+pub(crate) fn class_name(hwnd: HWND) -> String {
     let mut buf = [0u16; 128];
     let len = unsafe { GetClassNameW(hwnd, &mut buf) };
     from_wide(&buf[..len.max(0) as usize])
@@ -1274,11 +1274,41 @@ fn fullscreen_in_front(dock_hwnd: HWND) -> bool {
     let fg = foreground_info(unsafe { GetForegroundWindow() });
     // The foreground on this screen decides, as always (Alt+Tab away from a game shows the bar).
     if fg.as_ref().is_some_and(|f| f.monitor == dock_monitor && !f.own_process && !SHELL_CLASSES.contains(&f.class.as_str())) {
-        return should_hide_for(fg.as_ref(), dock_monitor, d3d_fullscreen());
+        let d3d = d3d_fullscreen();
+        let hide = should_hide_for(fg.as_ref(), dock_monitor, d3d);
+        log_near_miss("foreground", fg.as_ref(), hide, d3d);
+        return hide;
     }
     // Richard, 2026-12-13: a click on ANOTHER screen brought this screen's bar back over a fullscreen app that is
     // still there. With the foreground elsewhere, the top window on this screen decides.
-    top_on_monitor_hides(&windows_on_top(dock_monitor), dock_monitor)
+    let top = windows_on_top(dock_monitor);
+    let hide = top_on_monitor_hides(&top, dock_monitor);
+    if !hide {
+        let first = top.iter().find(|(i, _)| !i.own_process && !SHELL_CLASSES.contains(&i.class.as_str())).map(|(i, _)| i);
+        log_near_miss("top window", first, hide, false);
+    }
+    hide
+}
+
+/// Build 118 (Richard: « fullscreen dock isnt hiding »): a window that covers the dock's monitor but did not hide the
+/// bar goes to exit.log once, with what the rule saw, so the next miss can be fixed from evidence.
+fn log_near_miss(source: &str, info: Option<&ForegroundInfo>, hide: bool, d3d: bool) {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let Some(i) = info else { return };
+    let covers = i.rect.left <= i.monitor.left && i.rect.top <= i.monitor.top && i.rect.right >= i.monitor.right && i.rect.bottom >= i.monitor.bottom;
+    if hide || !covers {
+        return;
+    }
+    let line = format!(
+        "fullscreen kept the bar ({source}): class {} rect {},{},{},{} monitor {},{},{},{} zoomed {} caption {} thick {} client_fills {} d3d {}",
+        i.class, i.rect.left, i.rect.top, i.rect.right, i.rect.bottom, i.monitor.left, i.monitor.top, i.monitor.right, i.monitor.bottom,
+        i.zoomed, i.has_caption, i.has_thick_frame, i.client_fills, d3d
+    );
+    let mut last = LAST.lock();
+    if *last != line {
+        *last = line.clone();
+        super::exit_log(&line);
+    }
 }
 
 /// Pure: the visible windows in z-order (top first), each with « overlay » (topmost, tool, no-activate or

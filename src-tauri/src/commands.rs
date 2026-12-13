@@ -1630,6 +1630,28 @@ pub async fn call_state() -> Result<crate::win32::calls::CallState, String> {
     blocking(|| Ok(crate::win32::calls::current())).await
 }
 
+/// Build 118: press Zoom's own Mute/Unmute ("audio") or Start/Stop Video ("video") during a Zoom call. Unmuting in
+/// Zoom also lifts Windows' mute, or Zoom would say « unmuted » while nobody hears him.
+#[tauri::command]
+pub async fn zoom_toggle(app: tauri::AppHandle, what: String) -> Result<crate::win32::calls::CallState, String> {
+    blocking(move || {
+        use crate::win32::zoom_ctl::{self, Kind};
+        let kind = match what.as_str() {
+            "audio" => Kind::Audio,
+            "video" => Kind::Video,
+            _ => return Err(format!("unknown Zoom control: {what}")),
+        };
+        let z = zoom_ctl::toggle(kind)?;
+        if kind == Kind::Audio && z.muted == Some(false) && crate::win32::microphone::state().muted {
+            let _ = crate::win32::microphone::set_mute(false);
+            let _ = crate::win32::av_mixer::set_input_mute(false);
+            let _ = app.emit("mic:muted", false);
+        }
+        Ok(crate::win32::calls::publish_zoom(&app, z))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn top_processes() -> Result<telemetry::TopProcesses, String> {
     blocking(|| Ok(telemetry::top_processes(5))).await

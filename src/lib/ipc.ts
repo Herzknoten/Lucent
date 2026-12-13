@@ -191,6 +191,7 @@ export const ipc = {
   micState: () => invoke<MicState>("mic_state"),
   micSetMute: (muted: boolean) => invoke<MicState>("mic_set_mute", { muted }),
   callState: () => invoke<CallState>("call_state"),
+  zoomToggle: (what: "audio" | "video") => invoke<CallState>("zoom_toggle", { what }),
   meetingState: () => invoke<MeetingState>("meeting_state"),
   meetingSet: (manual: boolean | null) => invoke<MeetingState>("meeting_set", { manual }),
   displayCount: () => invoke<number>("display_count"),

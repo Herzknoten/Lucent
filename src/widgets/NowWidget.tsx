@@ -2,10 +2,10 @@
 // (ranking in lib/nowSlot.ts). Click: everything waiting, with Todoist tick-off and quick add. Middle-click: straight
 // to quick add.
 
-import { BellOff, CalendarClock, Check, Mic, MicOff, Music, Phone, Plus, Sparkles, Timer, Video } from "lucide-react";
+import { BellOff, CalendarClock, Check, Mic, MicOff, Music, Phone, Plus, Sparkles, Timer, Video, VideoOff } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
-import { toggleCallMute, useCallState } from "../lib/calls";
+import { toggleCallMute, toggleZoom, useCallState } from "../lib/calls";
 import { setMeeting, useMeeting } from "../lib/meeting";
 import { usePresenting } from "../lib/presenting";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
@@ -281,7 +281,7 @@ function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof
   );
   switch (item.kind) {
     case "call":
-      return line(<MuteButton muted={!!item.call?.muted} />, <CallText item={item} />, <CallMarks item={item} />);
+      return line(<MuteButton muted={item.call?.zoomMuted ?? !!item.call?.muted} zoom={item.call?.zoomMuted != null} />, <CallText item={item} />, <CallMarks item={item} />);
     case "meeting": {
       const e = item.event!;
       const live = (item.startsInMin ?? 0) <= 0;
@@ -354,14 +354,16 @@ function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof
   }
 }
 
-function MuteButton({ muted }: { muted: boolean }) {
+function MuteButton({ muted, zoom }: { muted: boolean; zoom?: boolean }) {
   const [busy, setBusy] = useState(false);
+  const where = zoom ? "Zoom" : "Windows";
   return (
     <button
       className="lb-now-mute lb-keep-size lb-focus flex h-5 w-5 items-center justify-center rounded-full border-none p-0"
       data-muted={muted ? "" : undefined}
+      data-testid="now-mute"
       aria-label={muted ? "Unmute the microphone" : "Mute the microphone"}
-      title={muted ? "Microphone muted (Windows). Click to unmute." : "Click to mute the microphone (Windows)"}
+      title={muted ? `Muted in ${where}. Click to unmute.` : `Click to mute in ${where}`}
       disabled={busy}
       onClick={(e) => {
         e.stopPropagation();
@@ -397,10 +399,38 @@ function CallText({ item }: { item: NowItem }) {
 function CallMarks({ item }: { item: NowItem }) {
   return (
     <>
-      {item.call?.camera && <Video size={14} className="shrink-0 lb-muted" aria-label="Camera on" />}
+      {item.call?.zoomVideo != null ? (
+        <VideoButton on={item.call.zoomVideo} />
+      ) : (
+        item.call?.camera && <Video size={14} className="shrink-0 lb-muted" aria-label="Camera on" />
+      )}
       {item.call?.recording && <span className="lb-now-rec shrink-0" title="Granola is recording" aria-label="Recording" />}
       <QuietMark />
     </>
+  );
+}
+
+/** Zoom's Start/Stop Video, pressed for him (build 118). */
+function VideoButton({ on }: { on: boolean }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      className="lb-now-mute lb-keep-size lb-focus flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-none p-0"
+      data-muted={on ? undefined : ""}
+      data-testid="now-video"
+      aria-label={on ? "Stop video" : "Start video"}
+      title={on ? "Camera on in Zoom. Click to stop video." : "Camera off in Zoom. Click to start video."}
+      disabled={busy}
+      onClick={(e) => {
+        e.stopPropagation();
+        setBusy(true);
+        toggleZoom("video")
+          .catch(() => undefined)
+          .finally(() => setBusy(false));
+      }}
+    >
+      {on ? <Video size={13} /> : <VideoOff size={13} />}
+    </button>
   );
 }
 

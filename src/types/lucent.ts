@@ -700,6 +700,10 @@ export interface CallState {
   recording: boolean;
   /** Windows' own microphone mute. */
   muted: boolean;
+  /** Zoom calls: Zoom's own mute, from its Mute/Unmute button (null when not found). Build 118. */
+  zoomMuted?: boolean | null;
+  /** Zoom calls: Zoom's camera is on (its Start/Stop Video button). */
+  zoomVideo?: boolean | null;
 }
 
 /** syncfit (backend win32/syncfit.rs): its widget.json, as Lucent read it. */

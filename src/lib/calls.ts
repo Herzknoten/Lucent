@@ -37,8 +37,15 @@ export function useCallState(): CallState | null {
 
 /** Flip Windows' microphone mute and show the result right away (the watcher only re-reads mute on its own beat). */
 export function toggleCallMute(): Promise<void> {
+  // Build 118: in a Zoom call, Zoom's own Mute button (Richard: « mute the zoom mic instead »).
+  if (state?.zoomMuted != null) return toggleZoom("audio");
   const want = !(state?.muted ?? false);
   return ipc.micSetMute(want).then((m) => {
     if (state) set({ ...state, muted: m.muted });
   });
+}
+
+/** Press Zoom's Mute/Unmute or Start/Stop Video; the backend answers with the state Zoom shows afterwards. */
+export function toggleZoom(what: "audio" | "video"): Promise<void> {
+  return ipc.zoomToggle(what).then((s) => set(s));
 }

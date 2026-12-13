@@ -44,6 +44,10 @@ pub struct CallState {
     pub recording: bool,
     /// The default microphone is muted (Windows' own mute, the one Lucent's mic button flips).
     pub muted: bool,
+    /// During a Zoom call: Zoom's own mute, read from its Mute/Unmute button (build 118). None: not found.
+    pub zoom_muted: Option<bool>,
+    /// During a Zoom call: Zoom's camera is on (its Start/Stop Video button).
+    pub zoom_video: Option<bool>,
 }
 
 /// The call app a consent-store label belongs to, by its executable / package name.
@@ -75,7 +79,7 @@ pub fn call_from(mic: &[Holder], cam: &[Holder], muted: bool) -> CallState {
     let call = mic.iter().filter_map(|h| call_app(&h.app).map(|a| (a, h.since_ms))).min_by_key(|(_, since)| *since);
     let camera = cam.iter().any(|h| call_app(&h.app).is_some());
     match call {
-        Some((app, since)) => CallState { active: true, app: Some(app.to_string()), since_ms: Some(since), camera, recording, muted },
+        Some((app, since)) => CallState { active: true, app: Some(app.to_string()), since_ms: Some(since), camera, recording, muted, ..Default::default() },
         None => CallState { recording, muted, ..Default::default() },
     }
 }
@@ -218,7 +222,13 @@ pub fn mic_holders() -> Vec<Holder> {
 
 pub fn state() -> CallState {
     let muted = super::microphone::state().muted;
-    call_from(&mic_holders(), &holders("webcam"), muted)
+    let mut s = call_from(&mic_holders(), &holders("webcam"), muted);
+    if s.active && s.app.as_deref() == Some("Zoom") {
+        let z = super::zoom_ctl::state();
+        s.zoom_muted = z.muted;
+        s.zoom_video = z.video;
+    }
+    s
 }
 
 static LAST: parking_lot::Mutex<Option<CallState>> = parking_lot::Mutex::new(None);
@@ -226,6 +236,16 @@ static LAST: parking_lot::Mutex<Option<CallState>> = parking_lot::Mutex::new(Non
 /// The last state the watcher saw (the Now slot's first read).
 pub fn current() -> CallState {
     LAST.lock().clone().unwrap_or_else(state)
+}
+
+/// After Lucent pressed a Zoom button: show the new state at once instead of on the watcher's next beat.
+pub fn publish_zoom(app: &AppHandle, z: super::zoom_ctl::ZoomState) -> CallState {
+    let mut s = current();
+    s.zoom_muted = z.muted.or(s.zoom_muted);
+    s.zoom_video = z.video.or(s.zoom_video);
+    *LAST.lock() = Some(s.clone());
+    let _ = app.emit("call:state", &s);
+    s
 }
 
 /// The watcher: blocks on change notifications for the microphone and webcam stores (whole subtrees), re-reads, and
