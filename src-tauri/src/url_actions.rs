@@ -76,7 +76,8 @@ fn decode(s: &str) -> String {
 
 /// Parses `lucent://host/path?query` (case-insensitive route, decoded query).
 pub fn parse(url: &str) -> Result<Action, String> {
-    let url = url.trim();
+    // The shell or a launcher may add a trailing slash (`lucent://updates/mode?quiet=1/`) or quotes.
+    let url = url.trim().trim_matches('"').trim_end_matches('/');
     if url.len() > MAX_URL {
         return Err("link too long".into());
     }
@@ -154,16 +155,31 @@ fn toast(app: &AppHandle, id: &str, title: &str, subtitle: Option<&str>) {
 /// Runs a link (from the pipe, the first start's arguments or a hotkey) on its own thread.
 pub fn open(app: &AppHandle, url: &str) {
     crate::diagnostics::action("link", url.split('?').next().unwrap_or(url));
+    let shown: String = url.chars().filter(|c| !c.is_control()).take(200).collect();
+    crate::win32::exit_log(&format!("link received: {shown}"));
     match parse(url) {
-        Ok(action) => run(app, action),
-        Err(e) => toast(app, "lucent-link", "Lucent link not understood", Some(&e)),
+        Ok(action) => run_logged(app, action, Some(shown)),
+        Err(e) => {
+            crate::win32::exit_log(&format!("link: {shown} -> not understood: {e}"));
+            toast(app, "lucent-link", "Lucent link not understood", Some(&e));
+        }
     }
 }
 
 pub fn run(app: &AppHandle, action: Action) {
+    run_logged(app, action, None);
+}
+
+/// Links (not hotkeys) leave a line in exit.log with what they did, so a link can be checked without seeing the screen.
+fn run_logged(app: &AppHandle, action: Action, link: Option<String>) {
     let app = app.clone();
     std::thread::spawn(move || {
-        if let Err(e) = perform(&app, action) {
+        let what = format!("{action:?}");
+        let result = perform(&app, action);
+        if let Some(link) = link {
+            crate::win32::exit_log(&format!("link: {link} -> {what} -> {}", result.as_ref().map(|_| "ok".to_string()).unwrap_or_else(|e| format!("error: {e}"))));
+        }
+        if let Err(e) = result {
             toast(&app, "lucent-link", "Lucent link failed", Some(&e));
         }
     });
@@ -186,7 +202,11 @@ fn perform(app: &AppHandle, action: Action) -> Result<(), String> {
             // The default recording device too, when it differs from the communications one.
             let _ = av_mixer::set_input_mute(muted);
             let _ = app.emit("mic:muted", muted);
-            toast(app, "mic-mute", if muted { "Microphone muted" } else { "Microphone on" }, Some(&now.name));
+            let sub = match crate::win32::sentinel::mic_hotkey() {
+                Some(k) => format!("{} · {k}", now.name),
+                None => now.name.clone(),
+            };
+            toast(app, "mic-mute", if muted { "Microphone muted" } else { "Microphone on" }, Some(&sub));
         }
         Action::Output(pick) => {
             let st = av_mixer::state()?;
@@ -330,7 +350,11 @@ pub fn serve(app: AppHandle) {
                 if connected {
                     let mut buf = vec![0u8; MAX_URL];
                     let mut read = 0u32;
-                    if unsafe { ReadFile(pipe, Some(&mut buf), Some(&mut read), None) }.is_ok() && read > 0 {
+                    let ok = unsafe { ReadFile(pipe, Some(&mut buf), Some(&mut read), None) }.is_ok();
+                    if !ok || read == 0 {
+                        crate::win32::exit_log(&format!("link pipe: a client connected but nothing was read (ok {ok}, {read} bytes)"));
+                    }
+                    if read > 0 {
                         let url = String::from_utf8_lossy(&buf[..read as usize]).into_owned();
                         open(&app, &url);
                     }
@@ -367,6 +391,8 @@ mod tests {
         assert!(parse("lucent://nope").is_err());
         assert!(parse("http://mic/toggle").is_err());
         assert!(parse("lucent:/").is_err());
+        assert_eq!(parse("lucent://updates/mode?quiet=1/"), Ok(Action::UpdatesQuiet(true)), "trailing slash from the shell");
+        assert_eq!(parse("\"lucent://mic/mute/\""), Ok(Action::Mic(Mic::Mute)));
     }
 
     #[test]

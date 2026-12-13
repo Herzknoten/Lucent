@@ -45,6 +45,12 @@ pub const HOTKEY_REPORT_ID: i32 = 0x4C52; // "LR"
 pub const HOTKEY_PRESENT_ID: i32 = 0x4C50; // "LP"
 pub const HOTKEY_SESSION_ID: i32 = 0x4C4A; // "LJ"
 pub const HOTKEY_MIC_ID: i32 = 0x4C4D; // "LM"
+static MIC_HOTKEY: parking_lot::Mutex<Option<&'static str>> = parking_lot::Mutex::new(None);
+
+/// The microphone mute hotkey that could be registered (another app may own the first choice).
+pub fn mic_hotkey() -> Option<&'static str> {
+    *MIC_HOTKEY.lock()
+}
 /// Apply the wanted appbars (`appbar::sync`) on this thread.
 const WM_APP_APPBARS: u32 = WM_APP + 0x30;
 /// Register (wParam 1) or release (0) Alt+Space on this thread: a hotkey belongs to the thread of its window.
@@ -647,9 +653,26 @@ pub fn start(callback: Callback) {
                 eprintln!("[lucent] could not register Win+Alt+C: {err}");
                 super::exit_log(&format!("Win+Alt+C (next Claude session) not registered: {err}"));
             }
-            // Build 96: a mute key for interviews and calls (Teams' Win+Alt+K only works inside Teams).
-            if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_MIC_ID, MOD_WIN | MOD_ALT | MOD_NOREPEAT, u32::from(b'M')) {
-                super::exit_log(&format!("Win+Alt+M (microphone mute) not registered: {err}"));
+            // Build 96: a mute key for interviews and calls (Teams' Win+Alt+K only works inside Teams). Build 101: on the
+            // laptop another app owns Win+Alt+M, so the first free one of these is taken and named in the mic toast.
+            let choices = [
+                (MOD_WIN | MOD_ALT, b'M', "Win+Alt+M"),
+                (MOD_CONTROL | MOD_ALT, b'M', "Ctrl+Alt+M"),
+                (MOD_CONTROL | MOD_ALT | MOD_SHIFT, b'M', "Ctrl+Alt+Shift+M"),
+            ];
+            let mut taken = Vec::new();
+            for (mods, key, name) in choices {
+                match RegisterHotKey(Some(hwnd), HOTKEY_MIC_ID, mods | MOD_NOREPEAT, u32::from(key)) {
+                    Ok(()) => {
+                        *MIC_HOTKEY.lock() = Some(name);
+                        super::exit_log(&format!("microphone mute hotkey: {name}{}", if taken.is_empty() { String::new() } else { format!(" ({} taken by another app)", taken.join(", ")) }));
+                        break;
+                    }
+                    Err(_) => taken.push(name),
+                }
+            }
+            if MIC_HOTKEY.lock().is_none() {
+                super::exit_log("microphone mute hotkey: none free (Win+Alt+M, Ctrl+Alt+M, Ctrl+Alt+Shift+M all taken)");
             }
 
             // Out of context: Windows posts the event to this thread's queue, nothing is loaded

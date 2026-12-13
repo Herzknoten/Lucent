@@ -74,6 +74,7 @@ pub fn set_quiet(app: &AppHandle, on: bool) -> Result<(), String> {
         .db
         .kv_set(crate::url_actions::QUIET_UPDATES_KEY, if on { "1" } else { "0" })
         .map_err(|e| e.to_string())?;
+    crate::win32::exit_log(&format!("quiet update: mode {}", if on { "on" } else { "off" }));
     if on {
         request();
     } else if !matches!(state(), UpdateState::Ready { .. } | UpdateState::Building { .. } | UpdateState::Installing { .. }) {
@@ -256,6 +257,7 @@ pub fn start(app: AppHandle) {
         .name("lucent-quiet-update".into())
         .spawn(move || {
             let mut last: Option<Instant> = None;
+            crate::win32::exit_log(&format!("quiet update: watcher started (quiet {})", quiet(&app)));
             if quiet(&app) {
                 set(&app, UpdateState::Idle { checked_at: "–".into() });
             }
