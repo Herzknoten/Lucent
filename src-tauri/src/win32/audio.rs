@@ -40,7 +40,7 @@ const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY =
     PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
 
 /// Event context stamped on lucent's own changes (purely informational).
-const LUCENT_CONTEXT: GUID = GUID::from_u128(0x4c554d41_4241_5200_0000_766f6c756d65);
+pub(crate) const LUCENT_CONTEXT: GUID = GUID::from_u128(0x4c554d41_4241_5200_0000_766f6c756d65);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

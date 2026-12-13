@@ -604,6 +604,7 @@ pub fn run() {
             win32::memory::start();
             win32::media_smtc::start(handle.clone());
             win32::audio::start(handle.clone());
+            win32::mic_watch::start();
             if let Some(pins) = handle.state::<AppState>().db.kv_get("pinned_apps").and_then(|j| serde_json::from_str(&j).ok()) {
                 win32::apps_enum::set_pins(pins);
             }

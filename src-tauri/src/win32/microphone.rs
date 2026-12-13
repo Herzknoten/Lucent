@@ -20,7 +20,7 @@ use windows::core::{GUID, PCWSTR, PWSTR};
 use super::{from_wide, wide};
 
 /// Event context so our own mute changes are recognisable in endpoint callbacks.
-const LUCENT_MIC_CONTEXT: GUID = GUID::from_u128(0x4c554d41_4241_5200_0000_6d6963726f70);
+pub(crate) const LUCENT_MIC_CONTEXT: GUID = GUID::from_u128(0x4c554d41_4241_5200_0000_6d6963726f70);
 const CONSENT_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone";
 
 #[derive(Debug, Clone, Default, Serialize)]

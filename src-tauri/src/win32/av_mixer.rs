@@ -282,12 +282,12 @@ pub fn set_input_device(id: &str) -> Result<(), String> {
 
 pub fn set_input_volume(volume: u32) -> Result<(), String> {
     with_com(|| unsafe {
-        default_volume(&enumerator()?, eCapture)?.SetMasterVolumeLevelScalar(volume.min(100) as f32 / 100.0, std::ptr::null()).map_err(|e| e.message().to_string())
+        default_volume(&enumerator()?, eCapture)?.SetMasterVolumeLevelScalar(volume.min(100) as f32 / 100.0, &super::audio::LUCENT_CONTEXT).map_err(|e| e.message().to_string())
     })
 }
 
 pub fn set_input_mute(muted: bool) -> Result<(), String> {
-    with_com(|| unsafe { default_volume(&enumerator()?, eCapture)?.SetMute(muted, std::ptr::null()).map_err(|e| e.message().to_string()) })
+    with_com(|| unsafe { default_volume(&enumerator()?, eCapture)?.SetMute(muted, &super::audio::LUCENT_CONTEXT).map_err(|e| e.message().to_string()) })
 }
 
 pub fn set_listen(on: bool) -> Result<(), String> {
