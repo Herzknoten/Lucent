@@ -52,7 +52,7 @@ pub fn call_app(label: &str) -> Option<&'static str> {
     let is = |names: &[&str]| names.iter().any(|n| l == *n || l.starts_with(n));
     if is(&["ms-teams", "msteams", "teams"]) {
         Some("Teams")
-    } else if is(&["zoom", "cpthost"]) {
+    } else if is(&["zoom", "cpthost", "aomhost"]) {
         Some("Zoom")
     } else if is(&["webex", "ciscocollabhost", "atmgr"]) {
         Some("Webex")
@@ -323,6 +323,9 @@ mod tests {
     #[test]
     fn apps_are_named_from_executables_and_packages() {
         assert_eq!(call_app("Zoom"), Some("Zoom"));
+        assert_eq!(call_app("aomhost64"), Some("Zoom"));
+        assert_eq!(call_app("CptHost"), Some("Zoom"));
+        assert_eq!(call_app("LogiZoomBridge"), None);
         assert_eq!(call_app("MSTeams"), Some("Teams"));
         assert_eq!(call_app("vivaldi"), Some("Browser"));
         assert_eq!(call_app("Spotify"), None);
