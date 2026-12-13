@@ -971,6 +971,8 @@ export interface ClaudeSession {
   desktop?: string | null;
   parent?: string | null;
   parentTitle?: string | null;
+  /** What it last asked of him (a question, a tool waiting for permission, or its reply's first line); this PC only. */
+  ask?: string | null;
 }
 
 export interface ClaudeSessionsData {

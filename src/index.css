@@ -2341,6 +2341,8 @@ html[data-blink="1"] .lb-now-rec { opacity: 0.35; }
 .lb-presenting-badge { color: var(--lb-amber); background: color-mix(in srgb, var(--lb-amber) 14%, transparent); border-radius: 6px; height: calc(100% - 8px); }
 
 /* Claude sessions dots (ClaudeSessionsWidget). */
+.lb-sessions-count { min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; color: #1a1300; background: var(--lb-amber); }
+.lb-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .lb-session-dot { display: inline-block; width: 8px; height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--lb-text) 45%, transparent); }
 .lb-session-dot[data-state="waiting"] { background: var(--lb-amber); box-shadow: 0 0 0 2px color-mix(in srgb, var(--lb-amber) 28%, transparent); }
 /* Perf: 3 frames a cycle, not 60: an endless smooth animation repaints the always-on-top window every frame. */

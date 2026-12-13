@@ -141,6 +141,104 @@ fn transcript_opening(sessions_dir: &std::path::Path, session_id: &str) -> Optio
     found
 }
 
+/// What a session last asked of him, from its transcript's end (build 97, the inbox): a question it asked
+/// (AskUserQuestion), a tool waiting for permission ("Run: …"), or the first real line of its last reply.
+/// `lines` run newest first. Only the latest assistant turn counts: a user record before it means he already answered.
+pub fn last_ask<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
+    const ASK_CHARS: usize = 140;
+    let clip = |t: &str| {
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        if t.chars().count() <= ASK_CHARS { t } else { format!("{}…", t.chars().take(ASK_CHARS - 1).collect::<String>().trim_end()) }
+    };
+    let first_line = |text: &str| {
+        text.lines()
+            .map(|l| l.trim().trim_start_matches(['#', '>', '-', '*', ' ']).replace("**", "").replace('`', ""))
+            .map(|l| l.trim().to_string())
+            .find(|l| !l.is_empty() && !l.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')))
+    };
+    for line in lines {
+        if !line.contains("\"type\":\"assistant\"") && !line.contains("\"type\":\"user\"") {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_str::<Value>(line) else { continue };
+        if rec.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        match rec.get("type").and_then(Value::as_str) {
+            Some("user") => {
+                // A tool result belongs to the turn still running; his own words end the search.
+                let content = rec.get("message").and_then(|m| m.get("content"));
+                let tool_result = content.and_then(Value::as_array).is_some_and(|a| a.iter().any(|c| c.get("type").and_then(Value::as_str) == Some("tool_result")));
+                if !tool_result && user_text(&rec).is_some() {
+                    return None;
+                }
+            }
+            Some("assistant") => {
+                let parts = rec.get("message").and_then(|m| m.get("content")).and_then(Value::as_array)?;
+                for c in parts.iter().rev() {
+                    match c.get("type").and_then(Value::as_str) {
+                        Some("tool_use") => {
+                            let name = c.get("name").and_then(Value::as_str).unwrap_or("a tool");
+                            let input = c.get("input");
+                            let field = |k: &str| input.and_then(|i| i.get(k)).and_then(Value::as_str).map(str::to_string);
+                            if name == "AskUserQuestion" {
+                                let q = input.and_then(|i| i.get("questions")).and_then(Value::as_array).and_then(|q| q.first()).and_then(|q| q.get("question")).and_then(Value::as_str);
+                                if let Some(q) = q {
+                                    return Some(clip(q));
+                                }
+                            }
+                            let what = field("description").or_else(|| field("command").and_then(|c| first_line(&c))).or_else(|| field("file_path"));
+                            return Some(clip(&match what {
+                                Some(w) => format!("{name}: {w}"),
+                                None => name.to_string(),
+                            }));
+                        }
+                        Some("text") => {
+                            if let Some(l) = c.get("text").and_then(Value::as_str).and_then(first_line) {
+                                return Some(clip(&l));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The transcript's last 96 KB, newest line first, through `last_ask`; cached on the file's size and time.
+fn transcript_ask(sessions_dir: &std::path::Path, session_id: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    type Cache = std::collections::HashMap<String, (u64, std::time::SystemTime, Option<String>)>;
+    static CACHE: once_cell::sync::Lazy<parking_lot::Mutex<Cache>> = once_cell::sync::Lazy::new(Default::default);
+    let projects = sessions_dir.parent()?.join("projects");
+    let file = format!("{session_id}.jsonl");
+    let path = std::fs::read_dir(&projects).ok()?.flatten().map(|d| d.path().join(&file)).find(|p| p.is_file())?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let (len, modified) = (meta.len(), meta.modified().ok()?);
+    if let Some((l, m, ask)) = CACHE.lock().get(session_id) {
+        if *l == len && *m == modified {
+            return ask.clone();
+        }
+    }
+    const TAIL: u64 = 96 * 1024;
+    let mut f = std::fs::File::open(&path).ok()?;
+    f.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut buf = Vec::new();
+    f.take(TAIL).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    // The first line may be cut: it fails to parse and is skipped.
+    let ask = last_ask(text.lines().rev());
+    let mut cache = CACHE.lock();
+    if cache.len() > 64 {
+        cache.clear();
+    }
+    cache.insert(session_id.to_string(), (len, modified, ask.clone()));
+    ask
+}
+
 /// One session file -> the widget's session, or None when its process is gone or the file is not a session.
 pub fn entry(meta: &Value, now_ms: i64, alive: impl Fn(u32, Option<i64>) -> bool, first: impl FnOnce(&str) -> Option<Opening>) -> Option<Value> {
     let pid = u32::try_from(meta.get("pid")?.as_i64()?).ok()?;
@@ -278,6 +376,13 @@ pub fn sessions() -> Vec<Value> {
             .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
             .filter_map(|meta| entry(&meta, now, alive, |id| transcript_opening(&dir, id)))
         {
+            let mut s = s;
+            let needs = matches!(s.get("state").and_then(Value::as_str), Some("waiting" | "done"));
+            if needs {
+                if let Some(id) = s.get("id").and_then(Value::as_str).map(str::to_string) {
+                    s["ask"] = transcript_ask(&dir, &id).map(Value::String).unwrap_or(Value::Null);
+                }
+            }
             if !out.iter().any(|o| o.get("id") == s.get("id")) {
                 out.push(s);
             }
@@ -355,6 +460,30 @@ mod tests {
         assert!(!reused(started - 300, started));
         assert!(!reused(started + 30_000, started));
         assert!(reused(started + 3_600_000, started));
+    }
+
+    #[test]
+    fn last_ask_reads_the_latest_turn_only() {
+        let asst = |content: serde_json::Value| json!({"type": "assistant", "message": {"content": content}}).to_string();
+        let user = |text: &str| json!({"type": "user", "message": {"content": text}}).to_string();
+        let result = json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}).to_string();
+        // A question through AskUserQuestion.
+        let q = asst(json!([{"type": "text", "text": "Let me ask."}, {"type": "tool_use", "name": "AskUserQuestion", "input": {"questions": [{"question": "Ship build 97 now?"}]}}]));
+        assert_eq!(last_ask([q.as_str()].into_iter()).as_deref(), Some("Ship build 97 now?"));
+        // A permission prompt.
+        let b = asst(json!([{"type": "tool_use", "name": "Bash", "input": {"command": "git push\nmore", "description": "Push the branch"}}]));
+        assert_eq!(last_ask([b.as_str()].into_iter()).as_deref(), Some("Bash: Push the branch"));
+        // A reply: its first real line, markdown stripped; newest first, so the older reply is ignored.
+        let r1 = asst(json!([{"type": "text", "text": "## **Done.** Build 96 is pushed\n\nmore"}]));
+        let r0 = asst(json!([{"type": "text", "text": "older"}]));
+        assert_eq!(last_ask([r1.as_str(), result.as_str(), r0.as_str()].into_iter()).as_deref(), Some("Done. Build 96 is pushed"));
+        // He answered after it: nothing to ask.
+        let u = user("thanks");
+        assert_eq!(last_ask([u.as_str(), r1.as_str()].into_iter()), None);
+        // Cut or foreign lines are skipped.
+        assert_eq!(last_ask(["{\"type\":\"assist", "garbage", r1.as_str()].into_iter()).as_deref(), Some("Done. Build 96 is pushed"));
+        let long = asst(json!([{"type": "text", "text": "x ".repeat(200)}]));
+        assert!(last_ask([long.as_str()].into_iter()).unwrap().chars().count() <= 140);
     }
 
     #[test]

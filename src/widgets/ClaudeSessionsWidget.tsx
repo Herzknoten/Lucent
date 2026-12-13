@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { ipc, subscribe } from "../lib/ipc";
 import { usePolled, usePreview, useSettings } from "../lib/hooks";
-import { clearFinished, dotState, noteSessions, openSession, useUnread } from "../lib/sessionsSignal";
+import { clearFinished, dotState, needsYou, noteSessions, openSession, useUnread } from "../lib/sessionsSignal";
 import { barChildren, childSummary, groupState, nest, type SessionNode } from "../lib/sessionNesting";
 import type { ClaudeSession, ClaudeSessionsData, WidgetProps } from "../types/lucent";
 
@@ -30,7 +30,7 @@ const SAMPLE: ClaudeSessionsData = {
   generatedAt: "",
   sessions: [
     { id: "a", title: "Lucent fork with widgets", project: "general", state: "working", since: null, idleS: 120, url: null, bridge: "session_A" },
-    { id: "a1", title: "Installation message", project: "lucent", state: "waiting", since: null, idleS: 30, url: null, parent: "session_A" },
+    { id: "a1", title: "Installation message", project: "lucent", state: "waiting", since: null, idleS: 30, url: null, parent: "session_A", ask: "Bash: Install build 96 on the Dell" },
     { id: "a2", title: "Codex review of the calendar change", project: "general", state: "done", since: null, idleS: 200, url: null, parentTitle: "Lucent fork with widgets" },
     { id: "b", title: "Recruiting digest fix", project: "src", state: "working", since: null, idleS: 4, url: null },
     { id: "c", title: "FNCE 1000 review", project: "general", state: "done", since: null, idleS: 600, url: null },
@@ -91,6 +91,8 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
     .filter((n) => needsBar(n.session) || barChildren(n).some(needsBar))
     .sort((a, b) => RANK[groupState(a)] - RANK[groupState(b)]);
   const waiting = active.filter((s) => s.state === "waiting").length;
+  // The inbox (build 97): everything that needs him, waiting longest first.
+  const inbox = needsYou(all, unread);
   const unconfigured = !preview && !data && (!configured || error?.includes("unconfigured"));
   const title = unconfigured
     ? "Claude sessions: set the status URL in Settings, Integrations"
@@ -108,13 +110,18 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
             onBar.slice(0, MAX_DOTS).map((n) => <GroupDot key={n.session.id} node={n} />)
           )}
           {onBar.length > MAX_DOTS && <span className="text-[11px] font-semibold lb-muted">+{onBar.length - MAX_DOTS}</span>}
+          {inbox.length > 0 && (
+            <span className="lb-sessions-count" data-testid="sessions-count" aria-label={`${inbox.length} need you`}>
+              {inbox.length}
+            </span>
+          )}
         </div>
       </WidgetCard>
       <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={340} testId="claude-sessions-flyout">
-        <div className="mb-1 flex items-baseline justify-between px-1">
-          <span className="font-semibold">Claude sessions</span>
+        <div className="mb-1 flex items-baseline justify-between gap-2 px-1">
+          <span className="shrink-0 font-semibold">Claude sessions</span>
           <span className="text-[11px] lb-muted" title="Win+Alt+C goes to the session waiting longest for you; press again for the next">
-            {all.length} live · Win+Alt+C: next that needs you
+            {all.length} live · Win+Alt+C
           </span>
         </div>
         {data?.remoteError && <div className="px-1 pb-1 text-[11px]" style={{ color: "var(--lb-red)" }}>rec-dev unreachable: {data.remoteError}</div>}
@@ -125,7 +132,17 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
         ) : all.length === 0 ? (
           <div className="px-2 py-3 text-[12px] lb-muted">No sessions running.</div>
         ) : (
-          <div className="flex max-h-[360px] flex-col overflow-y-auto">
+          <div className="flex max-h-[420px] flex-col overflow-y-auto">
+            {inbox.length > 0 && (
+              <div className="mb-1 flex flex-col border-0 border-b border-solid pb-1" style={{ borderColor: "color-mix(in srgb, var(--lb-text) 12%, transparent)" }} data-testid="sessions-inbox">
+                <div className="px-2 pb-0.5 text-[10.5px] font-semibold uppercase tracking-wide" style={{ color: "var(--lb-amber)" }}>
+                  Needs you · {inbox.length}
+                </div>
+                {inbox.map((s) => (
+                  <InboxRow key={s.id} s={s} />
+                ))}
+              </div>
+            )}
             {nodes.map((n) => (
               <Group key={n.session.id} node={n} />
             ))}
@@ -154,6 +171,30 @@ function GroupDot({ node }: { node: SessionNode }) {
         </span>
       )}
     </span>
+  );
+}
+
+/** An inbox entry: the session, what it asks, how long it has waited. Click: open it. */
+function InboxRow({ s }: { s: ClaudeSession }) {
+  const look = dotState(s, useUnread());
+  return (
+    <button
+      className="lb-row lb-focus flex w-full items-start gap-2.5 rounded-lg border-none bg-transparent px-2 py-1.5 text-start"
+      onClick={() => void openSession(s)}
+      title={s.ask ? `${s.title}\n${s.ask}` : "Open in Claude"}
+      data-testid="inbox-row"
+    >
+      <span className="lb-session-dot mt-[5px] shrink-0" data-state={look} />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-baseline gap-2">
+          <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold">{s.title}</span>
+          <span className="shrink-0 text-[10.5px] lb-muted">{ago(s.idleS)}</span>
+        </span>
+        <span className="lb-clamp-2 block text-[11.5px]" style={{ color: look === "waiting" ? "var(--lb-text)" : "var(--lb-muted)" }}>
+          {s.ask ?? STATE_LABEL[look]}
+        </span>
+      </span>
+    </button>
   );
 }
 
