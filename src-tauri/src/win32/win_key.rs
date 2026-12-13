@@ -368,7 +368,17 @@ pub fn run_helper(args: &[String]) {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_UNLOCKED {
                 wlog(format!("unlock handled (source {}), hook state down {:#x} chord {} used {}, Win down per Windows: {}", msg.wParam.0, WIN_DOWN.load(Ordering::SeqCst), WIN_CHORD.load(Ordering::SeqCst), WIN_DIGITS.load(Ordering::SeqCst), async_win()));
-                unlocked();
+                // Build 129: a fresh hook first (Windows silently drops a low-level hook that answered late while the
+                // desktop switched), then the releases on their own thread: they sleep, and this thread must stay free
+                // to answer the hook.
+                match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(instance.into()), 0) {
+                    Ok(fresh) => {
+                        let _ = UnhookWindowsHookEx(hook);
+                        hook = fresh;
+                    }
+                    Err(e) => wlog(format!("re-hook after unlock failed: {e}")),
+                }
+                let _ = std::thread::Builder::new().name("lucent-winkey-unlock".into()).spawn(unlocked);
                 continue;
             }
             if msg.message == WM_REHOOK {
@@ -443,9 +453,24 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
                 WIN_DOWN.store(0, Ordering::SeqCst);
                 WIN_DIGITS.store(false, Ordering::SeqCst);
             }
-            let (down, used, verdict) = digits_only(WIN_DOWN.load(Ordering::SeqCst), WIN_DIGITS.load(Ordering::SeqCst), info.vkCode, pressed, injected, || {
-                !modifier_held() && can_take_over()
-            });
+            let before = (WIN_DOWN.load(Ordering::SeqCst), WIN_DIGITS.load(Ordering::SeqCst));
+            let (down, used, verdict) = digits_only(before.0, before.1, info.vkCode, pressed, injected, || !modifier_held() && can_take_over());
+            // Build 129: this mode logged nothing, so a stuck Win after an unlock left no trace (2026-12-13).
+            if recently_unlocked() || (is_win && !injected) && before.0 != down {
+                wlog(format!(
+                    "key {:#04x} {} {} (digits mode) state {:#x}/{} -> {:?} -> {:#x}/{}; held badge {}; Win per Windows: {}",
+                    info.vkCode,
+                    if pressed { "down" } else { "up" },
+                    if injected { "injected" } else { "physical" },
+                    before.0,
+                    before.1,
+                    verdict,
+                    down,
+                    used,
+                    WIN_HELD.load(Ordering::SeqCst),
+                    async_win()
+                ));
+            }
             WIN_DOWN.store(down, Ordering::SeqCst);
             WIN_DIGITS.store(used, Ordering::SeqCst);
             match verdict {
@@ -653,7 +678,11 @@ fn unlocked() {
     let _ = std::thread::Builder::new().name("lucent-winkey-unlock2".into()).spawn(move || {
         for _ in 0..20 {
             std::thread::sleep(std::time::Duration::from_millis(500));
-            if UNLOCK_GEN.load(Ordering::SeqCst) != epoch || PHYS_WIN_SINCE_UNLOCK.load(Ordering::SeqCst) {
+            if UNLOCK_GEN.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+            if PHYS_WIN_SINCE_UNLOCK.load(Ordering::SeqCst) {
+                wlog("unlock watch ends: he pressed Win himself".into());
                 return;
             }
             if input_desktop_is_default() && (async_down(VK_LWIN) || async_down(VK_RWIN) || WIN_DOWN.load(Ordering::SeqCst) != 0) {
