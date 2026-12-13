@@ -15,7 +15,7 @@ import { ipc } from "../lib/ipc";
 import { readTimers } from "../lib/nowSlot";
 import { usePresenting } from "../lib/presenting";
 import { FINISH_GLOW_MS, useSessionFinished } from "../lib/sessionsSignal";
-import type { CalendarData, CalendarEvent, DockPosition, GithubPrsData } from "../types/lucent";
+import type { CalendarData, CalendarEvent, DockPosition, GithubPrsData, TodoistData } from "../types/lucent";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -66,6 +66,8 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
   const nowMs = Math.max(useNow(30_000), finished?.at ?? 0);
   const calendar = useProvider<CalendarData>("calendar");
   const prs = useProvider<GithubPrsData>("github_prs");
+  // Build 131, deadlines on the timeline: Todoist tasks due at a set time today (date-only ones have no place on it).
+  const todoist = useProvider<TodoistData>("todoist");
   const glowOn = glowWanted && !presenting;
 
   // The live bar never shows sample meetings; the design preview page does.
@@ -106,7 +108,7 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
       </div>
     )}
     {timelineOn && (
-      <DayTimeline edge={position === "bottom" ? "top" : "bottom"} today={today} gaps={gaps} from={from} to={to} nowMs={nowMs} presenting={presenting} />
+      <DayTimeline edge={position === "bottom" ? "top" : "bottom"} today={today} gaps={gaps} from={from} to={to} nowMs={nowMs} presenting={presenting} dues={dueMarks(todoist.data?.tasks ?? [], from, to)} />
     )}
     </>
   );
@@ -163,7 +165,19 @@ export function stepEvent(at: number, starts: number[], dir: 1 | -1): number | n
   return hit ?? null;
 }
 
-function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [number, number][]; from: number; to: number; nowMs: number; presenting: boolean }) {
+/** Pure: tasks due at a time of day inside [from, to], as marks (earliest first, at most 12). */
+export function dueMarks(tasks: { id: string; content: string; due: string | null; deadline?: string | null }[], from: number, to: number): { id: string; at: number; title: string }[] {
+  const out: { id: string; at: number; title: string }[] = [];
+  for (const t of tasks) {
+    const when = [t.deadline, t.due].find((d): d is string => !!d && d.includes("T"));
+    if (!when) continue;
+    const at = Date.parse(when);
+    if (Number.isFinite(at) && at >= from && at <= to) out.push({ id: t.id, at, title: t.content });
+  }
+  return out.sort((a, b) => a.at - b.at).slice(0, 12);
+}
+
+function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [number, number][]; from: number; to: number; nowMs: number; presenting: boolean; dues?: { id: string; at: number; title: string }[] }) {
   const { edge, today, gaps, from, to, nowMs, presenting } = props;
   // Click to open, never hover (Richard, 2026-12-10: the mouse crosses the timeline on the way to every app, so a
   // hover card fired on each pass). Then scrub (Richard, 2026-12-10: « when i click on the timelien then hover and to
@@ -281,6 +295,10 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
               <span>{new Date(t).toLocaleTimeString([], { hour: "numeric" }).replace(/\s?([AP])M/i, (_, m: string) => m.toLowerCase())}</span>
             </div>
           ))}
+          {!presenting &&
+            (props.dues ?? []).map((d) => (
+              <div key={d.id} className="lb-timeline-due" data-testid="timeline-due" data-past={d.at < nowMs ? "" : undefined} title={`Due ${new Date(d.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}: ${d.title}`} style={{ left: `${pct(d.at)}%` }} />
+            ))}
           <div className="lb-timeline-now" style={{ left: `${pct(nowMs)}%` }} />
           {scrub && <div className="lb-timeline-cursor" style={{ left: `${scrub.frac * 100}%` }} />}
         </div>

@@ -504,6 +504,44 @@ fn protocol_registered(scheme: &str) -> bool {
     }
 }
 
+/// Pure: a Zoom web link (`https://<host>.zoom.us/j/<id>?pwd=…`) as the Zoom app's own link, which joins without the
+/// browser page in between. None for anything else.
+pub fn zoom_app_link(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    let host = host.to_ascii_lowercase();
+    if !(host == "zoom.us" || host.ends_with(".zoom.us")) || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return None;
+    }
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let id = path.strip_prefix("j/").or_else(|| path.strip_prefix("w/"))?.trim_end_matches('/');
+    if id.is_empty() || id.len() > 12 || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let pwd = query
+        .split(['&', '#'])
+        .find_map(|p| p.strip_prefix("pwd="))
+        .filter(|p| !p.is_empty() && p.len() <= 128 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'));
+    Some(match pwd {
+        Some(p) => format!("zoommtg://{host}/join?action=join&confno={id}&pwd={p}"),
+        None => format!("zoommtg://{host}/join?action=join&confno={id}"),
+    })
+}
+
+/// Build 131, « Join from Now »: a Zoom link opens in the Zoom app directly (when it is installed), any other meeting
+/// link in the browser. Meeting mode follows by itself once the app takes the microphone.
+#[tauri::command]
+pub fn join_meeting(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") || url.len() > 2048 || url.chars().any(|c| c.is_control() || c == '"') {
+        return Err("not a meeting link".into());
+    }
+    if let Some(app_link) = zoom_app_link(&url).filter(|_| protocol_registered("zoommtg")) {
+        crate::win32::exit_log("join: Zoom app link");
+        return apps_enum::shell_open(&app_link, None);
+    }
+    apps_enum::shell_open(&url, None)
+}
+
 #[tauri::command]
 pub fn open_target(target: String) -> Result<(), String> {
     let shell = |arg: &str| apps_enum::shell_open("explorer.exe", Some(arg));
@@ -1530,6 +1568,19 @@ pub fn clear_done_todos(state: State<'_, AppState>, list: String) -> Result<Vec<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn zoom_links_become_app_links_and_nothing_else_does() {
+        assert_eq!(zoom_app_link("https://upenn.zoom.us/j/91234567890?pwd=AbC.123_x-y"), Some("zoommtg://upenn.zoom.us/join?action=join&confno=91234567890&pwd=AbC.123_x-y".into()));
+        assert_eq!(zoom_app_link("https://zoom.us/j/123456789"), Some("zoommtg://zoom.us/join?action=join&confno=123456789".into()));
+        // A password with anything odd is dropped, never passed on.
+        assert_eq!(zoom_app_link("https://zoom.us/j/123456789?pwd=a%22b"), Some("zoommtg://zoom.us/join?action=join&confno=123456789".into()));
+        assert_eq!(zoom_app_link("https://evilzoom.us/j/123456789"), None);
+        assert_eq!(zoom_app_link("https://zoom.us.evil.com/j/123456789"), None);
+        assert_eq!(zoom_app_link("https://zoom.us/my/richard"), None);
+        assert_eq!(zoom_app_link("https://meet.google.com/abc-defg-hij"), None);
+        assert_eq!(zoom_app_link("http://zoom.us/j/123456789"), None);
+    }
+
     use super::*;
 
     #[test]

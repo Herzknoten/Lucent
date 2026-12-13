@@ -317,6 +317,7 @@ export const ipc = {
   stickyDelete: (id: string) => invoke<Sticky[]>("sticky_delete", { id }),
   stickySetOut: (id: string, out: boolean) => invoke<Sticky[]>("sticky_set_out", { id, out }),
   stickyShowAll: () => invoke<number>("sticky_show_all"),
+  joinMeeting: (url: string) => invoke<void>("join_meeting", { url }),
   stickySetOnTop: (id: string, onTop: boolean) => invoke<Sticky[]>("sticky_set_on_top", { id, onTop }),
   stickyRestore: () => invoke<void>("sticky_restore"),
   displayConfirm: () => invoke<void>("display_confirm"),

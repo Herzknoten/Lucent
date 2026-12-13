@@ -10,7 +10,7 @@ import { setMeeting, useMeeting } from "../lib/meeting";
 import { usePresenting } from "../lib/presenting";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
-import { clockText, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
+import { clockText, joinLink, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
 import { useSyncProgress } from "../lib/syncProgress";
 import type { CalendarData, TodoistData, TodoistTask, WidgetProps } from "../types/lucent";
 
@@ -277,12 +277,14 @@ function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof
           {e.title}
           <span className="lb-muted font-normal"> · {live ? `${minutesText(item.endsInMin ?? 0)} left` : `in ${minutesText(item.startsInMin ?? 0)}`}</span>
         </>,
-        e.url && /^https:\/\//.test(e.url) ? (
+        joinLink(e) ? (
           <button
             className="lb-now-join lb-focus shrink-0 rounded-full border-none px-2 py-0.5 text-[11px] font-semibold"
+            data-testid="now-join"
+            title="Join: opens the meeting app directly when it is Zoom"
             onClick={(ev) => {
               ev.stopPropagation();
-              void ipc.openTarget(e.url!);
+              void ipc.joinMeeting(joinLink(e)!);
             }}
           >
             <Video size={12} className="mr-1 inline" />
@@ -532,8 +534,8 @@ function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
           {e.location ? ` · ${e.location}` : ""}
         </div>
       </div>
-      {e.url && /^https:\/\//.test(e.url) && (
-        <button className="lb-now-join lb-focus shrink-0 rounded-full border-none px-2.5 py-1 text-[11.5px] font-semibold" onClick={() => void ipc.openTarget(e.url!)}>
+      {joinLink(e) && (
+        <button className="lb-now-join lb-focus shrink-0 rounded-full border-none px-2.5 py-1 text-[11.5px] font-semibold" onClick={() => void ipc.joinMeeting(joinLink(e)!)}>
           Join
         </button>
       )}

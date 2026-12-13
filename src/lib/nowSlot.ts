@@ -178,3 +178,15 @@ export function readTimers(storage: Pick<Storage, "length" | "key" | "getItem">,
   // Soonest-ending first; stopwatches last.
   return out.sort((a, b) => (a.endsAt ?? Number.MAX_SAFE_INTEGER) - (b.endsAt ?? Number.MAX_SAFE_INTEGER)).filter((t) => t.endsAt === null || t.endsAt > nowMs - MIN);
 }
+
+/** Build 131, « Join from Now »: the event's video link. Google's own join link, else a Zoom / Meet / Teams / Webex
+ *  link in its URL or location (pasted invitations put it there), else its URL when that is a web link. */
+export function joinLink(e: { join?: string | null; url: string | null; location: string | null }): string | null {
+  const meeting = /https:\/\/[^\s<>"')]*(?:zoom\.us\/(?:j|my|w)\/|meet\.google\.com\/|teams\.microsoft\.com\/l\/meetup-join|teams\.live\.com\/meet|webex\.com\/)[^\s<>"')]*/i;
+  if (e.join && /^https:\/\//.test(e.join)) return e.join;
+  for (const text of [e.url, e.location]) {
+    const m = text?.match(meeting);
+    if (m) return m[0];
+  }
+  return e.url && /^https:\/\//.test(e.url) ? e.url : null;
+}
