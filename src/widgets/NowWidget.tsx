@@ -2,10 +2,11 @@
 // (ranking in lib/nowSlot.ts). Click: everything waiting, with Todoist tick-off and quick add. Middle-click: straight
 // to quick add.
 
-import { CalendarClock, Check, Mic, MicOff, Music, Phone, Plus, Sparkles, Timer, Video } from "lucide-react";
+import { BellOff, CalendarClock, Check, Mic, MicOff, Music, Phone, Plus, Sparkles, Timer, Video } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { toggleCallMute, useCallState } from "../lib/calls";
+import { setMeeting, useMeeting } from "../lib/meeting";
 import { usePresenting } from "../lib/presenting";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
@@ -32,7 +33,17 @@ export function NowWidget({ span }: WidgetProps) {
   const calendar = useProvider<CalendarData>("calendar");
   const todoist = useProvider<TodoistData>("todoist");
   const media = useMedia();
-  const call = useCallState();
+  const rawCall = useCallState();
+  const meeting = useMeeting();
+  // Meeting mode also covers Granola alone (in person), a manual « on », and the 30 s after hanging up: the capsule
+  // shows it as the call it stands for.
+  const call = useMemo(
+    () =>
+      meeting?.on && !rawCall?.active
+        ? { camera: false, recording: false, muted: false, ...rawCall, active: true, app: meeting.app ?? "Meeting", sinceMs: meeting.sinceMs }
+        : rawCall,
+    [rawCall, meeting],
+  );
   const cardRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [open, setOpen] = useState(false);
@@ -337,13 +348,42 @@ function CallMarks({ item }: { item: NowItem }) {
     <>
       {item.call?.camera && <Video size={14} className="shrink-0 lb-muted" aria-label="Camera on" />}
       {item.call?.recording && <span className="lb-now-rec shrink-0" title="Granola is recording" aria-label="Recording" />}
+      <QuietMark />
     </>
+  );
+}
+
+function QuietMark() {
+  const meeting = useMeeting();
+  if (!meeting?.on) return null;
+  return <BellOff size={13} className="shrink-0 lb-muted" data-testid="meeting-quiet" aria-label="Meeting mode: notifications held" />;
+}
+
+/** The override, under the call row: off for this meeting, back on, or back to automatic. */
+function MeetingSwitch() {
+  const meeting = useMeeting();
+  if (!meeting) return null;
+  const label = meeting.on ? "Meeting mode on: notifications held" : meeting.detected ? "Meeting mode off for this meeting" : "Meeting mode off";
+  return (
+    <div className="flex items-center gap-2 px-2 pb-1 text-[11px] lb-muted" data-testid="meeting-switch">
+      <BellOff size={13} className="shrink-0" style={{ opacity: meeting.on ? 1 : 0.4 }} />
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {meeting.manual !== null && (
+        <button className="lb-ghost lb-focus" onClick={() => setMeeting(null)}>
+          Automatic
+        </button>
+      )}
+      <button className="lb-ghost lb-focus" data-tone="accent" onClick={() => setMeeting(!meeting.on)}>
+        {meeting.on ? "Turn off" : "Turn on"}
+      </button>
+    </div>
   );
 }
 
 function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
   if (item.kind === "call") {
     return (
+      <>
       <div className="lb-row flex items-center gap-2.5 rounded-lg px-2 py-1.5">
         <Phone size={16} className="shrink-0 lb-muted" />
         <div className="min-w-0 flex-1">
@@ -359,6 +399,8 @@ function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
         </div>
         <MuteButton muted={!!item.call?.muted} />
       </div>
+      <MeetingSwitch />
+      </>
     );
   }
   if (item.kind === "timer") {

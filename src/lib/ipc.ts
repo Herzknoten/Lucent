@@ -191,6 +191,8 @@ export const ipc = {
   micState: () => invoke<MicState>("mic_state"),
   micSetMute: (muted: boolean) => invoke<MicState>("mic_set_mute", { muted }),
   callState: () => invoke<CallState>("call_state"),
+  meetingState: () => invoke<MeetingState>("meeting_state"),
+  meetingSet: (manual: boolean | null) => invoke<MeetingState>("meeting_set", { manual }),
   displayCount: () => invoke<number>("display_count"),
   dropCopyPaths: (paths: string[]) => invoke<void>("drop_copy_paths", { paths }),
   dropSendFolder: (paths: string[]) => invoke<number>("drop_send_folder", { paths }),
@@ -375,6 +377,15 @@ export interface MonitorDetails {
 
 export type StickyColor = "yellow" | "green" | "pink" | "purple" | "blue" | "gray" | "charcoal";
 
+/** Meeting mode (`meeting.rs`). */
+export interface MeetingState {
+  on: boolean;
+  detected: boolean;
+  manual: boolean | null;
+  app: string | null;
+  sinceMs: number | null;
+}
+
 export interface Sticky {
   id: string;
   text: string;
@@ -439,6 +450,7 @@ export interface AppEvents {
   /** The foreground input language / IME mode changed: the new label. */
   "keyboard:layout": string;
   "call:state": CallState;
+  "meeting:changed": MeetingState;
   /** syncfit's widget.json changed (backend watches its folder). */
   "syncfit:status": SyncfitStatus;
   "syncthing:changed": null;

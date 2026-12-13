@@ -11,6 +11,7 @@ mod updater;
 mod url_actions;
 mod self_update;
 mod stickies;
+mod meeting;
 mod net_probe;
 mod web_panel;
 mod win32;
@@ -317,6 +318,8 @@ pub fn run() {
             commands::todoist_view,
             commands::todoist_quick_add,
             commands::get_presenting,
+            commands::meeting_state,
+            commands::meeting_set,
             commands::claude_sessions,
             commands::set_presenting,
             commands::toggle_web_panel,

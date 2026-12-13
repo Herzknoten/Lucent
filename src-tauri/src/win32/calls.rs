@@ -138,9 +138,87 @@ fn holders(capability: &str) -> Vec<Holder> {
     out
 }
 
+/// First time each app was seen capturing (Unix ms), for « since » on the WASAPI side, which has no history.
+static SEEN: parking_lot::Mutex<Vec<(String, i64)>> = parking_lot::Mutex::new(Vec::new());
+
+/// Apps streaming from any active capture endpoint right now (WASAPI sessions in the Active state), by executable.
+/// The consent store stopped being written on Richard's Dell after 2026-10-21 (found 2026-12-13, Windows build
+/// 26300), so meeting detection never fired there; this is the source that works, the consent store only adds to it.
+pub fn capture_holders() -> Vec<Holder> {
+    use windows::Win32::Media::Audio::{
+        AudioSessionStateActive, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
+        eCapture,
+    };
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::core::Interface;
+    let own = std::process::id();
+    let mut labels: Vec<String> = Vec::new();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(enumerator) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return Vec::new() };
+        let Ok(devices) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else { return Vec::new() };
+        for d in 0..devices.GetCount().unwrap_or(0) {
+            let Ok(device) = devices.Item(d) else { continue };
+            let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
+            let Ok(list) = manager.GetSessionEnumerator() else { continue };
+            for i in 0..list.GetCount().unwrap_or(0) {
+                let Ok(control) = list.GetSession(i) else { continue };
+                if !matches!(control.GetState(), Ok(st) if st == AudioSessionStateActive) {
+                    continue;
+                }
+                let Ok(control2) = control.cast::<IAudioSessionControl2>() else { continue };
+                let pid = control2.GetProcessId().unwrap_or(0);
+                if pid == 0 || pid == own {
+                    continue;
+                }
+                if let Some(path) = super::apps_enum::process_image_path(pid) {
+                    labels.push(label(&path.replace('\\', "#"), false));
+                }
+            }
+        }
+    }
+    labels.sort();
+    labels.dedup();
+    stamp(labels, chrono::Utc::now().timestamp_millis())
+}
+
+fn stamp(labels: Vec<String>, now_ms: i64) -> Vec<Holder> {
+    let mut seen = SEEN.lock();
+    seen.retain(|(app, _)| labels.contains(app));
+    labels
+        .into_iter()
+        .map(|app| {
+            let since_ms = match seen.iter().find(|(a, _)| *a == app) {
+                Some((_, t)) => *t,
+                None => {
+                    seen.push((app.clone(), now_ms));
+                    now_ms
+                }
+            };
+            Holder { app, since_ms }
+        })
+        .collect()
+}
+
+/// Both sources, one entry per app (the earlier « since » wins).
+pub fn merge(mut a: Vec<Holder>, b: Vec<Holder>) -> Vec<Holder> {
+    for h in b {
+        match a.iter_mut().find(|x| x.app.eq_ignore_ascii_case(&h.app)) {
+            Some(x) => x.since_ms = x.since_ms.min(h.since_ms),
+            None => a.push(h),
+        }
+    }
+    a
+}
+
+/// Who has the microphone now: live capture sessions plus whatever the consent store still reports.
+pub fn mic_holders() -> Vec<Holder> {
+    merge(capture_holders(), holders("microphone"))
+}
+
 pub fn state() -> CallState {
     let muted = super::microphone::state().muted;
-    call_from(&holders("microphone"), &holders("webcam"), muted)
+    call_from(&mic_holders(), &holders("webcam"), muted)
 }
 
 static LAST: parking_lot::Mutex<Option<CallState>> = parking_lot::Mutex::new(None);
@@ -166,24 +244,31 @@ pub fn start(app: AppHandle) {
                 return;
             };
             let filter = REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME;
+            // A registration stays pending until it fires: re-arm only the key that fired (else they pile up).
+            let (mut arm_mic, mut arm_cam) = (true, true);
             loop {
-                let _ = RegNotifyChangeKeyValue(mic, true, filter, Some(mic_event), true);
-                let _ = RegNotifyChangeKeyValue(cam, true, filter, Some(cam_event), true);
+                if arm_mic {
+                    let _ = RegNotifyChangeKeyValue(mic, true, filter, Some(mic_event), true);
+                }
+                if arm_cam {
+                    let _ = RegNotifyChangeKeyValue(cam, true, filter, Some(cam_event), true);
+                }
                 let now = state();
-                let (changed, call_flip) = {
+                let changed = {
                     let mut last = LAST.lock();
-                    let was_active = last.as_ref().is_some_and(|s| s.active);
                     let changed = last.as_ref() != Some(&now);
                     *last = Some(now.clone());
-                    (changed, was_active != now.active)
+                    changed
                 };
                 if changed {
                     let _ = app.emit("call:state", &now);
                 }
-                if call_flip {
-                    crate::commands::on_call_changed(&app, now.active);
-                }
-                let woke = WaitForMultipleObjects(&[mic_event, cam_event], false, 60_000);
+                crate::meeting::observe(&app, &now);
+                // WASAPI sessions have no cheap change notification across every endpoint: a 4 s re-read (a few COM
+                // calls, well under a millisecond) is the safety net that actually sees calls on the Dell.
+                let woke = WaitForMultipleObjects(&[mic_event, cam_event], false, 4_000);
+                arm_mic = woke.0 == WAIT_OBJECT_0.0;
+                arm_cam = woke.0 == WAIT_OBJECT_0.0 + 1;
                 if woke.0 >= WAIT_OBJECT_0.0 + 2 && woke.0 != WAIT_TIMEOUT.0 {
                     // WAIT_FAILED: never spin.
                     std::thread::sleep(Duration::from_secs(5));
@@ -219,12 +304,30 @@ mod tests {
     }
 
     #[test]
+    fn live_and_consent_holders_merge_by_app() {
+        let m = merge(vec![h("Zoom", 5_000)], vec![h("zoom", 3_000), h("Granola", 4_000)]);
+        assert_eq!(m, vec![h("Zoom", 3_000), h("Granola", 4_000)]);
+    }
+
+    #[test]
+    fn live_holders_keep_their_first_seen_time() {
+        let a = stamp(vec!["Zoom".into()], 1_000);
+        let b = stamp(vec!["Zoom".into(), "Slack".into()], 9_000);
+        assert_eq!(a, vec![h("Zoom", 1_000)]);
+        assert_eq!(b, vec![h("Zoom", 1_000), h("Slack", 9_000)]);
+        let c = stamp(vec![], 10_000);
+        assert!(c.is_empty());
+        assert_eq!(stamp(vec!["Zoom".into()], 11_000), vec![h("Zoom", 11_000)]);
+    }
+
+    #[test]
     fn apps_are_named_from_executables_and_packages() {
         assert_eq!(call_app("Zoom"), Some("Zoom"));
         assert_eq!(call_app("MSTeams"), Some("Teams"));
         assert_eq!(call_app("vivaldi"), Some("Browser"));
         assert_eq!(call_app("Spotify"), None);
         assert_eq!(label("C:#Program Files#Zoom#bin#Zoom.exe", false), "Zoom");
+        assert_eq!(label(&r"C:\Users\r\AppData\Local\Programs\Granola\Granola.exe".replace('\\', "#"), false), "Granola");
         assert_eq!(label("MSTeams_8wekyb3d8bbwe", true), "MSTeams");
     }
 }

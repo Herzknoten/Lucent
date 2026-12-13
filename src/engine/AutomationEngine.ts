@@ -3,6 +3,7 @@
 // Each rule is individually toggleable with thresholds from Settings › Automations, and fires at
 // most once per logical occurrence (dedupe keys persist across restarts).
 
+import { meetingQuiet } from "../lib/meeting";
 import { bus } from "./EventBus";
 import { startPrayerScheduler } from "./PrayerScheduler";
 import { getHub } from "./DataHub";
@@ -98,6 +99,8 @@ class AutomationEngineImpl {
   }
 
   private toast(spec: ToastSpec): void {
+    // Meeting mode: not even the in-bar toast (no popups while he is in a meeting); system notices still show.
+    if (meetingQuiet() && spec.kind !== "system") return;
     bus.emit("toast:show", spec);
     if (getHub().settings?.doNotDisturb && spec.kind !== "system") return;
     void ipc.pushToast(spec);

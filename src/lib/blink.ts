@@ -7,6 +7,8 @@
  * when nothing pulses. Paused while the window is hidden or slid away.
  */
 export const BLINK_MS = 900;
+/** Everything index.css dims on `html[data-blink="1"]`; keep in step with it. */
+const PULSING = '.lb-mic-dot, .lb-card[data-alert="critical"], .lb-stack-pulse, .lb-now-rec, .lb-session-dot[data-state="working"]';
 
 let started = false;
 
@@ -17,6 +19,11 @@ export function startBlinkClock(): void {
   root.dataset.blink = "0";
   window.setInterval(() => {
     if (document.hidden || root.dataset.hidden === "true") {
+      if (root.dataset.blink !== "0") root.dataset.blink = "0";
+      return;
+    }
+    // Perf (build 112): nothing pulsing on screen, no flip, so no style pass and no frame every 0.9 s all day.
+    if (!document.querySelector(PULSING)) {
       if (root.dataset.blink !== "0") root.dataset.blink = "0";
       return;
     }

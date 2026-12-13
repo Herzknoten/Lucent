@@ -115,6 +115,12 @@ fn apps_in_use() -> Vec<String> {
     let mut out = Vec::new();
     scan(CONSENT_KEY, true, &mut out);
     scan(&format!("{CONSENT_KEY}\\NonPackaged"), false, &mut out);
+    // The consent store went stale on the Dell (2026-10-21): live capture sessions are the real answer.
+    for h in super::calls::capture_holders() {
+        if !out.iter().any(|a| a.eq_ignore_ascii_case(&h.app)) {
+            out.push(h.app);
+        }
+    }
     out
 }
 

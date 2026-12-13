@@ -3,6 +3,7 @@
 // brightness keys are left out on purpose: Windows already shows its own overlay for those, and two
 // would compete. Silent while Do Not Disturb is on or the dock is hidden behind a fullscreen app.
 
+import { meetingQuiet } from "../lib/meeting";
 import { Music, Usb } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getHub } from "../engine/DataHub";
@@ -45,7 +46,7 @@ export function LiveIsland({ position }: { position: DockPosition }) {
   useEffect(() => {
     const show = (e: IslandEvent) => {
       const hub = getHub();
-      if (hub.fullscreen || hub.settings?.doNotDisturb) return;
+      if (hub.fullscreen || hub.settings?.doNotDisturb || meetingQuiet()) return;
       setEvent(e);
       setShown(true);
       window.clearTimeout(timer.current);

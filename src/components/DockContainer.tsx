@@ -27,6 +27,7 @@ import { DropVerbs } from "./DropVerbs";
 import { shownIn, useBarContext } from "../lib/barContext";
 import { BarEdge } from "./BarEdge";
 import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
+import { setMeeting, useMeeting } from "../lib/meeting";
 import { LiquidGlassCanvas } from "./LiquidGlassCanvas";
 import { WindowsButton } from "./SystemMenu";
 import { LiveIsland } from "./LiveIsland";
@@ -171,6 +172,7 @@ export function DockContainer() {
   // « Pleine largeur »: a top / bottom bar across the whole edge, flush with it, square corners (like the taskbar).
   const full = !vertical && (settings?.fullWidth ?? false);
   const presenting = usePresenting();
+  const meeting = useMeeting();
   const edgeGap = useHub((s) => s.dockLayout?.edgeMargin) ?? (full ? 0 : settings?.dockOffset ?? 10);
   const [rawLayout, setLayout] = useState<LayoutItem[] | null>(null);
   // Full-width bar: the strip shows zone order (left, middle, right), so drag-reorder, the context menu and persist
@@ -441,7 +443,8 @@ export function DockContainer() {
       const next: HitRect = [r.left * dpr, r.top * dpr, r.width * dpr, r.height * dpr];
       // Each new rect forces a full re-capture: sub-4 px jitter is not worth one, the 2 s tick still lands it exactly.
       const last = sent;
-      if (!force && last && next.every((v, i) => Math.abs(v - last[i]) < 4)) return;
+      // The 2 s tick only lands sub-4 px moves exactly; an identical rect is not worth an IPC (perf, build 112).
+      if (last && next.every((v, i) => (force ? v === last[i] : Math.abs(v - last[i]) < 4))) return;
       sent = next;
       void ipc.setGlassRect(next).catch(() => undefined);
     };
@@ -765,6 +768,12 @@ export function DockContainer() {
                 { id: "context-away", label: "Context: away", checked: settings?.barContext === "away", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "away" })) },
                 { id: "extra-call-private", separatorBefore: true, label: "Private during calls (automatic)", checked: settings?.privateInCalls !== false, onSelect: () => void patchSettings((s) => ({ ...s, privateInCalls: s.privateInCalls === false })) },
                 { id: "extra-presenting", label: "Presenting mode (Ctrl+Alt+Shift+P)", checked: presenting, onSelect: () => void ipc.setPresenting(!presenting) },
+                {
+                  id: "extra-meeting",
+                  label: meeting?.manual === null || !meeting ? "Meeting mode (automatic)" : "Meeting mode (set by hand)",
+                  checked: meeting?.on ?? false,
+                  onSelect: () => setMeeting(!(meeting?.on ?? false)),
+                },
               ],
             } satisfies MenuItem,
           ]
@@ -814,6 +823,7 @@ export function DockContainer() {
     }
     let last = "";
     const send = () => {
+      if (document.hidden) return;
       const r = pill.getBoundingClientRect();
       const rect: [number, number, number, number] = [r.left, r.top, r.width, r.height];
       const key = JSON.stringify([rect, window.innerWidth, dockRadius]);

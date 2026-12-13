@@ -1105,6 +1105,18 @@ pub fn on_call_changed(app: &AppHandle, active: bool) {
     }
 }
 
+/// Meeting mode now (`meeting:changed` afterwards).
+#[tauri::command]
+pub fn meeting_state() -> crate::meeting::MeetingState {
+    crate::meeting::state()
+}
+
+/// The capsule's override: `Some(true)` on, `Some(false)` off for this meeting, `None` automatic.
+#[tauri::command]
+pub fn meeting_set(app: AppHandle, manual: Option<bool>) -> crate::meeting::MeetingState {
+    crate::meeting::set_manual(&app, manual)
+}
+
 #[tauri::command]
 pub fn get_presenting() -> bool {
     PRESENTING.load(std::sync::atomic::Ordering::SeqCst)
@@ -1244,7 +1256,7 @@ pub async fn fetch_mawaqit_timings(mosque_slug: String) -> Result<Value, String>
 #[tauri::command]
 pub fn notify_native(app: AppHandle, state: State<'_, AppState>, title: String, body: String) -> Result<(), String> {
     use tauri_plugin_notification::NotificationExt;
-    if state.settings.read().do_not_disturb {
+    if state.settings.read().do_not_disturb || crate::meeting::quiet() {
         return Ok(());
     }
     app.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())

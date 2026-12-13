@@ -155,7 +155,7 @@ pub fn set_on_top(app: &AppHandle, id: &str, on_top: bool) -> Result<Vec<Sticky>
 
 /// Bounds still on some monitor, else `None` (the window is then centred on the main one).
 fn visible_bounds(app: &AppHandle, b: [i32; 4]) -> Option<[i32; 4]> {
-    let [x, y, w, h] = b;
+    let [x, y, w, _] = b;
     let monitors = app.available_monitors().ok()?;
     let inside = monitors.iter().any(|m| {
         let (p, s) = (m.position(), m.size());

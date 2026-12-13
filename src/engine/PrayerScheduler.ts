@@ -2,6 +2,7 @@
 // then the adhan itself. Each goes to the Lucent toast stack and, if enabled, a native Windows
 // toast plus a short chime. `once` (AutomationEngine) makes every alert fire a single time.
 
+import { meetingQuiet } from "../lib/meeting";
 import { getHub } from "./DataHub";
 import { t } from "../i18n";
 import { formatTime } from "../lib/format";
@@ -38,6 +39,7 @@ function chime(): void {
 export function startPrayerScheduler(toast: (spec: ToastSpec) => void, once: (key: string) => boolean): () => void {
   const fire = (id: string, title: string, subtitle: string, adhan: boolean) => {
     const prefs = getHub().settings?.prayer;
+    if (meetingQuiet()) return;
     toast({ id, kind: "prayer", title, subtitle, durationMs: adhan ? 20_000 : 12_000 });
     if (!prefs || getHub().settings?.doNotDisturb) return;
     if (prefs.nativeToasts) void ipc.notifyNative(title, subtitle).catch((err) => console.warn("[lucent] native toast failed", err));
