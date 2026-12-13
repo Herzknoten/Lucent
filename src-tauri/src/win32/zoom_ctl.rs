@@ -64,6 +64,23 @@ pub fn read_name(name: &str) -> Option<(Kind, bool)> {
 enum Op {
     Read,
     Toggle(Kind),
+    Press(&'static [&'static str]),
+}
+
+/// Pure: a button whose name (before the first comma) is one of `names`, case-insensitive.
+pub fn is_named(name: &str, names: &[&str]) -> bool {
+    let n = name.split(',').next().unwrap_or("").trim().to_ascii_lowercase();
+    names.iter().any(|w| n == *w)
+}
+
+/// Build 130: Zoom's Share button (opens its own picker) and Leave (Zoom asks to confirm, as when clicked there).
+pub fn press(what: &str) -> Result<(), String> {
+    let names: &'static [&'static str] = match what {
+        "share" => &["share", "share screen", "new share", "stop share"],
+        "leave" => &["leave", "end", "leave meeting"],
+        _ => return Err(format!("unknown Zoom button: {what}")),
+    };
+    ask(Op::Press(names), Duration::from_secs(3)).map(|_| ())
 }
 
 struct Req {
@@ -89,6 +106,7 @@ fn sender() -> Option<Sender<Req>> {
                     Some(uia) => match req.op {
                         Op::Read => Ok(cache.read(uia)),
                         Op::Toggle(kind) => cache.toggle(uia, kind),
+                        Op::Press(names) => press_named(uia, names).map(|_| ZoomState::default()),
                     },
                 };
                 let _ = req.reply.send(result);
@@ -226,6 +244,24 @@ impl Cache {
     }
 }
 
+fn press_named(uia: &IUIAutomation, names: &[&str]) -> Result<(), String> {
+    for hwnd in zoom_windows() {
+        let Ok(root) = (unsafe { uia.ElementFromHandle(hwnd) }) else { continue };
+        let Ok(cond) = (unsafe { uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_ButtonControlTypeId.0)) }) else {
+            continue;
+        };
+        let Ok(all) = (unsafe { root.FindAll(TreeScope_Descendants, &cond) }) else { continue };
+        for i in 0..unsafe { all.Length() }.unwrap_or(0) {
+            let Ok(el) = (unsafe { all.GetElement(i) }) else { continue };
+            if name_of(&el).is_some_and(|n| is_named(&n, names)) {
+                return unsafe { el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).and_then(|p| p.Invoke()) }
+                    .map_err(|e| format!("Zoom's button did not respond: {e}"));
+            }
+        }
+    }
+    Err(format!("Zoom has no « {} » button right now", names[0]))
+}
+
 /// Every button name in Zoom's windows (for the one-time miss log), at most 40.
 fn button_names(uia: &IUIAutomation) -> Vec<String> {
     let mut out = Vec::new();
@@ -347,6 +383,9 @@ mod tests {
         assert_eq!(read_name("Participants, open panel, 2 participants"), None);
         assert_eq!(read_name("Share, Alt+S"), None);
         assert_eq!(read_name("Mute All"), None);
+        assert!(is_named("Share, Alt+S", &["share", "share screen"]));
+        assert!(is_named("Leave, Alt+Q", &["leave", "end"]));
+        assert!(!is_named("Share sound", &["share", "share screen"]));
         assert_eq!(read_name("Stop share"), None);
         assert_eq!(read_name("Stop recording video"), None);
         assert_eq!(read_name("Start Video Sharing"), None);

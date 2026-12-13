@@ -52,6 +52,6 @@ function windowsMute(): Promise<void> {
 }
 
 /** Press Zoom's Mute/Unmute or Start/Stop Video; the backend answers with the state Zoom shows afterwards. */
-export function toggleZoom(what: "audio" | "video"): Promise<void> {
+export function toggleZoom(what: "audio" | "video" | "share" | "leave"): Promise<void> {
   return ipc.zoomToggle(what).then((s) => set(s));
 }

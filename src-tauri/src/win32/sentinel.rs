@@ -46,6 +46,7 @@ pub const HOTKEY_PRESENT_ID: i32 = 0x4C50; // "LP"
 pub const HOTKEY_SESSION_ID: i32 = 0x4C4A; // "LJ"
 pub const HOTKEY_MIC_ID: i32 = 0x4C4D; // "LM"
 pub const HOTKEY_TASK_ID: i32 = 0x4C54; // "LT"
+pub const HOTKEY_NOTE_ID: i32 = 0x4C4E; // "LN"
 static MIC_HOTKEY: parking_lot::Mutex<Option<&'static str>> = parking_lot::Mutex::new(None);
 
 /// The microphone mute hotkey that could be registered (another app may own the first choice).
@@ -81,6 +82,8 @@ pub enum SentinelEvent {
     MicHotkey,
     /// Win+Alt+T: the Now capsule's Todoist quick add (Now slot plan, 2026-12-09; built 2026-12-13).
     TaskHotkey,
+    /// Win+Alt+N: a new sticky note on the desktop (build 130).
+    NoteHotkey,
     /// The foreground input language or IME mode changed (`keyboard_label`).
     KeyboardChanged,
     /// A taskbar window appeared, closed, minimized / restored or changed its title.
@@ -437,6 +440,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             dispatch(SentinelEvent::TaskHotkey);
             LRESULT(0)
         }
+        WM_HOTKEY if wparam.0 as i32 == HOTKEY_NOTE_ID => {
+            dispatch(SentinelEvent::NoteHotkey);
+            LRESULT(0)
+        }
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_SEARCH_ID => {
             dispatch(SentinelEvent::SearchHotkey);
             LRESULT(0)
@@ -686,6 +693,12 @@ pub fn start(callback: Callback) {
                     break;
                 }
             }
+            for (mods, name) in [(MOD_WIN | MOD_ALT, "Win+Alt+N"), (MOD_CONTROL | MOD_ALT | MOD_SHIFT, "Ctrl+Alt+Shift+N")] {
+                if RegisterHotKey(Some(hwnd), HOTKEY_NOTE_ID, mods | MOD_NOREPEAT, u32::from(b'N')).is_ok() {
+                    super::exit_log(&format!("new note hotkey: {name}"));
+                    break;
+                }
+            }
             if MIC_HOTKEY.lock().is_none() {
                 super::exit_log("microphone mute hotkey: none free (Win+Alt+M, Ctrl+Alt+M, Ctrl+Alt+Shift+M all taken)");
             }
@@ -729,6 +742,7 @@ pub fn start(callback: Callback) {
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_SESSION_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_MIC_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_TASK_ID);
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_NOTE_ID);
             let _ = DestroyWindow(hwnd);
         })
         .expect("spawn sentinel thread");

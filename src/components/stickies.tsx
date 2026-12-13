@@ -81,9 +81,32 @@ export function NoteText({ note, autoFocus, className, style, placeholder }: { n
         window.clearTimeout(timer.current);
         timer.current = window.setTimeout(flush, 500);
       }}
+      onKeyDown={(e) => {
+        // Build 130, checklist lines: Ctrl+D makes the current line a « ☐ » item, ticks it « ☑ », then plain again.
+        if (!(e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "d")) return;
+        e.preventDefault();
+        const el = e.currentTarget;
+        const { value, selectionStart: at } = el;
+        const next = toggleCheckLine(value, at);
+        dirty.current = true;
+        setText(next.text);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(flush, 500);
+        requestAnimationFrame(() => el.setSelectionRange(next.caret, next.caret));
+      }}
       onBlur={flush}
     />
   );
+}
+
+/** Pure: the line holding `caret` cycles plain -> « ☐ » -> « ☑ » -> plain; the caret keeps its place in the text. */
+export function toggleCheckLine(text: string, caret: number): { text: string; caret: number } {
+  const start = text.lastIndexOf("\n", Math.max(0, caret - 1)) + 1;
+  const endAt = text.indexOf("\n", caret);
+  const end = endAt < 0 ? text.length : endAt;
+  const line = text.slice(start, end);
+  const [next, shift] = line.startsWith("☐ ") ? ["☑ " + line.slice(2), 0] : line.startsWith("☑ ") ? [line.slice(2), -2] : ["☐ " + line, 2];
+  return { text: text.slice(0, start) + next + text.slice(end), caret: Math.max(start, caret + shift) };
 }
 
 export function ColorDots({ value, onPick, label }: { value: StickyColor; onPick: (c: StickyColor) => void; label: string }) {

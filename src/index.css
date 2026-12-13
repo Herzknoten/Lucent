@@ -2666,3 +2666,11 @@ html[data-window="sticky"] body {
 }
 .lb-edge[data-edge="top"] .lb-timeline::after { bottom: 0; }
 .lb-edge[data-edge="bottom"] .lb-timeline::after { top: 0; }
+
+/* Build 130: icon-only tiles at 1x1 were a full unit wide with the icon alone in it (Quick Notes, Clipboard, File
+   Shelf, Todos; Sticky notes was fixed in 126). On the full bar they are as wide as their content. */
+.lb-pill[data-full] :is([data-widget="notes"], [data-widget="clipboard"], [data-widget="shelf"], [data-widget="todos"]) .lb-card[data-span="1x1"] {
+  width: auto !important;
+  min-width: 34px;
+  justify-content: center;
+}

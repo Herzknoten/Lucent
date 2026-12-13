@@ -2,7 +2,7 @@
 // (ranking in lib/nowSlot.ts). Click: everything waiting, with Todoist tick-off and quick add. Middle-click: straight
 // to quick add.
 
-import { BellOff, CalendarClock, Check, Mic, MicOff, Music, Phone, Sparkles, Timer, Video, VideoOff } from "lucide-react";
+import { BellOff, CalendarClock, Check, Mic, MicOff, Music, Phone, Sparkles, Timer, Video, VideoOff, ScreenShare, PhoneOff } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { toggleCallMute, toggleZoom, useCallState } from "../lib/calls";
@@ -177,7 +177,7 @@ export function NowWidget({ span }: WidgetProps) {
           }}
           onMouseDown={(e) => e.button === 1 && e.preventDefault()}
         >
-          <BarFace item={top} nowMs={nowMs} media={media} ticking={ticking} onComplete={preview ? undefined : complete} />
+          <BarFace item={top} nowMs={nowMs} media={media} ticking={ticking} onComplete={preview ? undefined : complete} narrow={span === "1x1"} />
         </div>
       </WidgetCard>
       <Popover anchor={cardRef} open={open || peek} onClose={() => (setOpen(false), setPeek(false), setAdding(false))} width={340} testId="now-flyout">
@@ -255,12 +255,13 @@ function TaskCheck(props: { task: TodoistTask; ticking: boolean; onComplete?: ()
   );
 }
 
-function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof useMedia>; ticking: string | null; onComplete?: (t: TodoistTask) => void }) {
+function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof useMedia>; ticking: string | null; onComplete?: (t: TodoistTask) => void; narrow?: boolean }) {
   const { item, nowMs } = props;
   const line = (icon: React.ReactNode, value: React.ReactNode, extra?: React.ReactNode) => (
     <>
       <span className="lb-keep-size flex h-5 w-5 shrink-0 items-center justify-center">{icon}</span>
-      <span className="min-w-0 max-w-[260px] truncate text-[12px] font-semibold">{value}</span>
+      {/* Build 130: the size counts. 1x1 keeps the text short (the rest is in the tooltip and the panel). */}
+      <span className={`min-w-0 truncate text-[12px] font-semibold ${props.narrow ? "max-w-[110px]" : "max-w-[260px]"}`}>{value}</span>
       {extra}
     </>
   );
@@ -398,6 +399,28 @@ function CallMarks({ item }: { item: NowItem }) {
   );
 }
 
+/** Zoom's Share (opens Zoom's picker) and Leave (Zoom asks to confirm), in the panel only (build 130). */
+function ZoomPress({ what }: { what: "share" | "leave" }) {
+  const [failed, setFailed] = useState(false);
+  const leave = what === "leave";
+  return (
+    <button
+      className="lb-now-mute lb-keep-size lb-focus flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-none p-0"
+      data-muted={leave || failed ? "" : undefined}
+      data-testid={`now-zoom-${what}`}
+      aria-label={leave ? "Leave the meeting" : "Share screen"}
+      title={failed ? "Zoom's button was not found" : leave ? "Leave the meeting (Zoom asks to confirm)" : "Share screen (opens Zoom's picker)"}
+      onClick={(e) => {
+        e.stopPropagation();
+        setFailed(false);
+        toggleZoom(what).catch(() => setFailed(true));
+      }}
+    >
+      {leave ? <PhoneOff size={13} /> : <ScreenShare size={13} />}
+    </button>
+  );
+}
+
 /** Zoom's Start/Stop Video, pressed for him (build 118). */
 function VideoButton({ on }: { on: boolean }) {
   const [busy, setBusy] = useState(false);
@@ -467,8 +490,10 @@ function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
             {(item.call?.zoomMuted ?? item.call?.muted) ? " · muted" : ""}
           </div>
         </div>
+        {item.call?.app === "Zoom" && <ZoomPress what="share" />}
         {item.call?.zoomVideo != null && <VideoButton on={item.call.zoomVideo} />}
         <MuteButton muted={item.call?.zoomMuted ?? !!item.call?.muted} zoom={item.call?.app === "Zoom"} />
+        {item.call?.app === "Zoom" && <ZoomPress what="leave" />}
       </div>
       <MeetingSwitch />
       </>

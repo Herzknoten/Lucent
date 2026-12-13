@@ -99,7 +99,12 @@ export function StickyNotesWidget({ span, preview }: WidgetProps) {
             <span className="text-[13px] font-semibold leading-tight">{t("widget.sticky.name")}</span>
             {list.length > 0 && <span className="text-[10.5px] leading-tight lb-muted">{t("sticky.count", { n: String(list.length) })}</span>}
           </span>
-          <button data-testid="sticky-add" className="lb-ghost lb-focus" data-tone="accent" onClick={add}>
+          {list.some((n) => n.out) && (
+            <button data-testid="sticky-show-all" className="lb-ghost lb-focus" title="Bring every note on the desktop to the front" onClick={() => void ipc.stickyShowAll().catch(() => undefined)}>
+              Show all
+            </button>
+          )}
+          <button data-testid="sticky-add" className="lb-ghost lb-focus" data-tone="accent" title="New note (Win+Alt+N puts one on the desktop; Ctrl+D in a note makes a checklist line)" onClick={add}>
             <Plus size={13} />
             {t("sticky.new")}
           </button>

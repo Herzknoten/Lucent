@@ -154,6 +154,36 @@ pub fn set_out(app: &AppHandle, id: &str, out: bool) -> Result<Vec<Sticky>, Stri
     Ok(notes)
 }
 
+/// Build 130, the note hotkey: a new empty note straight onto the desktop, focused, in the colour of the last one.
+pub fn new_on_desktop(app: &AppHandle) -> Result<(), String> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let color = load(app).iter().max_by_key(|n| n.updated).map(|n| n.color.clone()).unwrap_or_else(|| "yellow".into());
+    let id = format!("{}-k{}", radix36(now as u64), now % 1000);
+    save(app, Sticky { id: id.clone(), text: String::new(), color, out: false, on_top: false, bounds: None, updated: now })?;
+    set_out(app, &id, true).map(|_| ())
+}
+
+fn radix36(mut n: u64) -> String {
+    let mut out = Vec::new();
+    while n > 0 {
+        out.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % 36) as usize]);
+        n /= 36;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// « Show all notes »: every note on the desktop comes to the front (the last one keeps the keyboard). Returns how many.
+pub fn show_all(app: &AppHandle) -> usize {
+    let mut shown = 0;
+    for n in load(app).iter().filter(|n| n.out) {
+        if open_window(app, n).is_ok() {
+            shown += 1;
+        }
+    }
+    shown
+}
+
 pub fn set_on_top(app: &AppHandle, id: &str, on_top: bool) -> Result<Vec<Sticky>, String> {
     if let Some(w) = app.get_webview_window(&label(id)) {
         let _ = w.set_always_on_top(on_top);

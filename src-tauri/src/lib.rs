@@ -410,6 +410,7 @@ pub fn run() {
             commands::sticky_save,
             commands::sticky_delete,
             commands::sticky_set_out,
+            commands::sticky_show_all,
             commands::sticky_set_on_top,
             commands::sticky_restore,
             commands::display_confirm,
@@ -548,6 +549,12 @@ pub fn run() {
                         let _ = dock.set_focus();
                     }
                     let _ = sentinel_handle.emit_to("dock", "now:quick-add", ());
+                }
+                SentinelEvent::NoteHotkey => {
+                    diagnostics::action("hotkey", "new sticky note");
+                    if let Err(e) = stickies::new_on_desktop(&sentinel_handle) {
+                        win32::exit_log(&format!("new note hotkey failed: {e}"));
+                    }
                 }
                 SentinelEvent::MicHotkey => {
                     url_actions::run(&sentinel_handle, url_actions::Action::Mic(url_actions::Mic::Toggle));

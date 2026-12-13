@@ -1673,6 +1673,12 @@ pub async fn zoom_toggle(app: tauri::AppHandle, what: String) -> Result<crate::w
         let kind = match what.as_str() {
             "audio" => Kind::Audio,
             "video" => Kind::Video,
+            // Build 130: Share opens Zoom's picker, Leave opens Zoom's own confirmation.
+            "share" | "leave" => {
+                zoom_ctl::press(&what).inspect_err(|e| crate::win32::exit_log(&format!("zoom: {what} failed: {e}")))?;
+                crate::win32::exit_log(&format!("zoom: pressed {what}"));
+                return Ok(crate::win32::calls::current());
+            }
             _ => return Err(format!("unknown Zoom control: {what}")),
         };
         let z = zoom_ctl::toggle(kind).inspect_err(|e| crate::win32::exit_log(&format!("zoom: toggle {what} failed: {e}")))?;
@@ -2329,6 +2335,12 @@ pub async fn sticky_delete(app: AppHandle, id: String) -> Result<Vec<crate::stic
 #[tauri::command]
 pub async fn sticky_set_out(app: AppHandle, id: String, out: bool) -> Result<Vec<crate::stickies::Sticky>, String> {
     crate::stickies::set_out(&app, &id, out)
+}
+
+/// Every note on the desktop comes to the front.
+#[tauri::command]
+pub async fn sticky_show_all(app: AppHandle) -> Result<usize, String> {
+    Ok(crate::stickies::show_all(&app))
 }
 
 #[tauri::command]

@@ -58,6 +58,7 @@ export function WidgetCard(props: {
       data-alert={alert ?? undefined}
       data-fit={fit}
       data-hug={props.hug ? "" : undefined}
+      data-span={span}
       className={`lb-card relative flex shrink-0 items-center overflow-hidden ${props.hug ? "px-2" : padded && !fit ? "px-2.5" : ""} ${className}`}
       style={fit || props.hug ? { height: spanCss(span).height } : spanCss(span)}
     >
