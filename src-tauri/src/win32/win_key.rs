@@ -456,7 +456,10 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         let state = WinKey { down: WIN_DOWN.load(Ordering::SeqCst), chord: WIN_CHORD.load(Ordering::SeqCst), used: WIN_DIGITS.load(Ordering::SeqCst) };
         // Only a fresh Win press asks whether the hook may take over (the checks open a process handle).
         let fresh = info.flags.0 & LLKHF_INJECTED.0 == 0 && is_win && pressed && state.down == 0;
-        let take_over = fresh && can_take_over();
+        // Ctrl / Shift / Alt already held: a chord for another program (Wispr Flow's hold-to-talk is Ctrl+Win, Richard
+        // 2026-12-13: « wisprflow mic isnt picking up »). Holding the Win press back hid it from that program's own
+        // hook, so the chord never happened. Windows (and everyone else) gets it at once.
+        let take_over = fresh && !modifier_held() && can_take_over();
         if take_over {
             FG_AT_WIN_DOWN.store(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize, Ordering::SeqCst);
         }
