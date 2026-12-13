@@ -175,9 +175,13 @@ fn check(app: &AppHandle) {
         set(app, UpdateState::Idle { checked_at: chrono::Local::now().format("%H:%M").to_string() });
         return;
     }
-    // What's new since the version running now (its build commit is not known: the last 6 subjects past HEAD, or
-    // HEAD's own when the checkout already holds the new version).
-    let range = if head == fetched { "-6".to_string() } else { "HEAD..FETCH_HEAD".to_string() };
+    // What's new since the version running now: from the commit that set tauri.conf.json to that version (the oldest
+    // commit whose diff adds or drops that exact line is the one that added it). Unknown: the last 6 subjects.
+    let since = git(&repo, &["log", "--format=%H", &format!("-S\"version\": \"{running}\""), "FETCH_HEAD", "--", "src-tauri/tauri.conf.json"])
+        .ok()
+        .and_then(|out| out.lines().last().map(str::to_string))
+        .filter(|c| c.len() >= 7);
+    let range = since.map(|c| format!("{c}..FETCH_HEAD")).unwrap_or_else(|| "-6".to_string());
     let notes = notes_from_log(&git(&repo, &["log", "--format=%s", &range]).unwrap_or_default());
     // Built earlier (Lucent restarted before he clicked): ready again without rebuilding.
     let prebuilt = setup_path(&version);
