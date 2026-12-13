@@ -2179,3 +2179,26 @@ fn documents_dir() -> std::path::PathBuf {
     }
     std::env::var_os("USERPROFILE").map(|u| std::path::PathBuf::from(u).join("Documents")).unwrap_or_else(crate::storage::db::data_dir)
 }
+
+// ------------------------------------------------------------------ quiet updates (self_update)
+
+#[tauri::command]
+pub fn updates_state() -> crate::self_update::UpdateState {
+    crate::self_update::state()
+}
+
+#[tauri::command]
+pub fn updates_install(app: AppHandle) -> Result<(), String> {
+    crate::self_update::install(&app)
+}
+
+#[tauri::command]
+pub fn updates_check() {
+    crate::self_update::request();
+}
+
+#[tauri::command]
+pub fn updates_set_quiet(app: AppHandle, on: bool) -> Result<bool, String> {
+    crate::self_update::set_quiet(&app, on)?;
+    Ok(crate::self_update::quiet(&app))
+}

@@ -12,14 +12,13 @@
 //! - `lucent://awake?minutes=30` (no minutes: until turned off), `lucent://awake/off`
 //! - `lucent://sync/pause?folder=ID`, `sync/resume?folder=ID`, `sync/rescan?folder=ID`
 //! - `lucent://settings?tab=advanced`, `lucent://sessions/next`
-//! - `lucent://updates/mode?quiet=1|0`, `lucent://updates/check` (stored now; the updater reads them)
+//! - `lucent://updates/mode?quiet=1|0`, `lucent://updates/check` (quiet updates, `self_update`)
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 pub const SCHEME: &str = "lucent";
 const MAX_URL: usize = 2048;
 pub const QUIET_UPDATES_KEY: &str = "updates_quiet";
-pub const UPDATE_CHECK_EVENT: &str = "updates:check";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mic {
@@ -228,12 +227,16 @@ fn perform(app: &AppHandle, action: Action) -> Result<(), String> {
             let _ = app.emit_to("dock", "sessions:jump", ());
         }
         Action::UpdatesQuiet(quiet) => {
-            let db = &app.state::<crate::AppState>().db;
-            db.kv_set(QUIET_UPDATES_KEY, if quiet { "1" } else { "0" }).map_err(|e| e.to_string())?;
+            crate::self_update::set_quiet(app, quiet)?;
             toast(app, "updates-mode", if quiet { "Quiet updates on" } else { "Quiet updates off" }, None);
         }
         Action::UpdatesCheck => {
-            let _ = app.emit(UPDATE_CHECK_EVENT, ());
+            if crate::self_update::quiet(app) {
+                crate::self_update::request();
+                toast(app, "updates-mode", "Checking for an update", None);
+            } else {
+                toast(app, "updates-mode", "Quiet updates are off", Some("lucent://updates/mode?quiet=1 turns them on"));
+            }
         }
     }
     Ok(())

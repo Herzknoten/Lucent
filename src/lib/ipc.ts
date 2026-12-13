@@ -346,9 +346,23 @@ export const ipc = {
   settingsExport: () => invoke<string>("settings_export"),
   /** Imports an exported file's text; Lucent restarts on success. */
   settingsImport: (text: string) => invoke<void>("settings_import", { text }),
+  /** Quiet updates (build 98): Lucent builds pushes itself and waits for a click to install. */
+  updatesState: () => invoke<UpdateState>("updates_state"),
+  updatesInstall: () => invoke<void>("updates_install"),
+  updatesCheck: () => invoke<void>("updates_check"),
+  updatesSetQuiet: (on: boolean) => invoke<boolean>("updates_set_quiet", { on }),
 };
 
 /** Events crossing window boundaries. */
+export type UpdateState =
+  | { state: "off" }
+  | { state: "idle"; checkedAt: string }
+  | { state: "building"; version: string; notes: string[] }
+  | { state: "ready"; version: string; setup: string; notes: string[] }
+  | { state: "installing"; version: string }
+  | { state: "failed"; reason: string }
+  | { state: "unavailable"; reason: string };
+
 export interface AppEvents {
   "settings:changed": Settings;
   "dock:position-changed": DockPosition;
@@ -400,6 +414,7 @@ export interface AppEvents {
   /** The Windows key physically down / up (Win+digit on): the bar shows its number badges while held. */
   "winkey:held": boolean;
   "keepawake:update": KeepAwakeState;
+  "updates:state": UpdateState;
   "tray:menu-closed": null;
   /** The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent. */
   "brightness:changed": number;

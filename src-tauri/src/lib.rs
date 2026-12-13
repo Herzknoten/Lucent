@@ -9,6 +9,7 @@ mod providers;
 mod storage;
 mod updater;
 mod url_actions;
+mod self_update;
 mod net_probe;
 mod web_panel;
 mod win32;
@@ -398,6 +399,10 @@ pub fn run() {
             commands::web_state_ack,
             commands::settings_export,
             commands::settings_import,
+            commands::updates_state,
+            commands::updates_install,
+            commands::updates_check,
+            commands::updates_set_quiet,
             commands::bluetooth_nearby,
             commands::virtual_desktops,
             commands::switch_desktop,
@@ -586,6 +591,7 @@ pub fn run() {
             win32::dwm_guard::start();
             url_actions::register_scheme();
             url_actions::serve(handle.clone());
+            self_update::start(handle.clone());
             if let Some(url) = url_actions::url_arg() {
                 // Started by a link: let the windows come up first.
                 let h = handle.clone();

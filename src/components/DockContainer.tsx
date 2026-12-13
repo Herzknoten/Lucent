@@ -30,6 +30,8 @@ import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
 import { LiquidGlassCanvas } from "./LiquidGlassCanvas";
 import { WindowsButton } from "./SystemMenu";
 import { LiveIsland } from "./LiveIsland";
+import { UpdateChip } from "./UpdateChip";
+import { useUpdateState } from "../lib/updates";
 import { BarCompactProvider, BarZoneProvider, openSettings, WidgetBoundary } from "./ui";
 import { createPortal } from "react-dom";
 import { getHub, useHub } from "../engine/DataHub";
@@ -915,6 +917,9 @@ export function DockContainer() {
   });
   const rightTiles = full ? tiles.filter((t) => t.zone === 4) : [];
 
+  const update = useUpdateState();
+  // Only the main dock shows it (one click target, not one per monitor).
+  const updateShown = !isExtraDock && (update?.state === "ready" || update?.state === "installing");
   return (
     // Full-window wrapper: never a click target itself (only the pill and its flyouts take the pointer).
     <div
@@ -995,8 +1000,9 @@ export function DockContainer() {
             </button>
           )}
         </div>
-        {full && (presenting || rightTiles.length > 0) && (
+        {full && (presenting || rightTiles.length > 0 || updateShown) && (
           <div className="relative flex h-full shrink-0 items-center" style={{ gap: "var(--lb-gap)", marginInlineStart: "var(--lb-gap)" }}>
+            {updateShown && <UpdateChip />}
             {presenting && (
               <button
                 className="lb-presenting-badge lb-focus relative flex h-full shrink-0 items-center gap-1.5 border-none px-2"

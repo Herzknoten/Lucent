@@ -38,6 +38,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
+import { buildNumber, useUpdateState } from "../lib/updates";
 import { availableMonitors, primaryMonitor } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { BrandGlyph } from "./ui";
@@ -175,6 +176,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: Tr
   { tab: "advanced", label: "settings.pollMinutes" },
   { tab: "advanced", label: "settings.storage", hint: "settings.storageHint" },
   { tab: "advanced", label: "portable.title", hint: "portable.desc" },
+  { tab: "advanced", label: "quiet.title", hint: "quiet.desc" },
   { tab: "advanced", label: "settings.glassCapture", hint: "settings.glassCaptureHint" },
   { tab: "advanced", label: "settings.restoreNow", hint: "settings.restoreNowHint" },
   { tab: "advanced", label: "settings.restoreQuit" },
@@ -2048,6 +2050,7 @@ function AdvancedTab({ s }: { s: Settings }) {
         </Row>
       </Section>
       <PortableSection />
+      <QuietUpdatesSection />
       <CustomCss value={s.customCss ?? ""} />
       <Section title={t("settings.safety")}>
         <Row label={t("settings.restoreNow")} hint={t("settings.restoreNowHint")}>
@@ -2062,6 +2065,44 @@ function AdvancedTab({ s }: { s: Settings }) {
         </Row>
       </Section>
     </Bento>
+  );
+}
+
+/** Quiet updates (build 98): Lucent builds each push itself and waits for a click on the bar's chip. */
+function QuietUpdatesSection() {
+  const { t } = useI18n();
+  const state = useUpdateState();
+  const [quiet, setQuiet] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (state && quiet === null) setQuiet(state.state !== "off");
+  }, [state, quiet]);
+  const on = quiet ?? false;
+  const status = !state
+    ? ""
+    : state.state === "idle"
+      ? t("quiet.idle", { time: state.checkedAt })
+      : state.state === "building"
+        ? t("quiet.building", { build: buildNumber(state.version) })
+        : state.state === "ready"
+          ? t("quiet.ready", { build: buildNumber(state.version) })
+          : state.state === "installing"
+            ? t("quiet.installing", { build: buildNumber(state.version) })
+            : state.state === "failed" || state.state === "unavailable"
+              ? state.reason
+              : "";
+  return (
+    <Section title={t("quiet.title")} description={t("quiet.desc")}>
+      <Row label={t("quiet.title")} hint={status || undefined}>
+        <button
+          className="lgs-btn lb-focus flex items-center gap-1 rounded-lg border-none px-2.5 py-1 text-[12px]"
+          disabled={!on}
+          onClick={() => void ipc.updatesCheck().catch(() => undefined)}
+        >
+          <RefreshCw size={12} /> {t("quiet.check")}
+        </button>
+        <Toggle label={t("quiet.title")} checked={on} onChange={(v) => void ipc.updatesSetQuiet(v).then(setQuiet).catch(() => undefined)} />
+      </Row>
+    </Section>
   );
 }
 
