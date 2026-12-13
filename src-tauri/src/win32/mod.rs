@@ -46,6 +46,7 @@ pub mod uninstall;
 pub mod usb;
 pub mod window_previews;
 pub mod telemetry;
+pub mod thread_cpu;
 pub mod window_manager;
 pub mod wifi;
 pub mod win_key;

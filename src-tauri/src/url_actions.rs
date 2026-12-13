@@ -12,6 +12,7 @@
 //! - `lucent://awake?minutes=30` (no minutes: until turned off), `lucent://awake/off`
 //! - `lucent://sync/pause?folder=ID`, `sync/resume?folder=ID`, `sync/rescan?folder=ID`
 //! - `lucent://settings?tab=advanced`, `lucent://sessions/next`
+//! - `lucent://diag/threads`: which of Lucent's threads use the CPU (`%APPDATA%\lucent\threads.txt`)
 //! - `lucent://updates/mode?quiet=1|0`, `lucent://updates/check` (quiet updates, `self_update`)
 
 use tauri::{AppHandle, Emitter};
@@ -46,6 +47,8 @@ pub enum Action {
     SessionsNext,
     UpdatesQuiet(bool),
     UpdatesCheck,
+    /// Per-thread CPU report (build 99).
+    DiagThreads,
 }
 
 fn decode(s: &str) -> String {
@@ -116,6 +119,7 @@ pub fn parse(url: &str) -> Result<Action, String> {
         "sessions/next" | "agent/next" => Action::SessionsNext,
         "updates/mode" => Action::UpdatesQuiet(matches!(q("quiet").as_deref(), Some("1" | "true" | "on"))),
         "updates/check" => Action::UpdatesCheck,
+        "diag/threads" => Action::DiagThreads,
         other => return Err(format!("unknown link « {other} »")),
     })
 }
@@ -229,6 +233,11 @@ fn perform(app: &AppHandle, action: Action) -> Result<(), String> {
         Action::UpdatesQuiet(quiet) => {
             crate::self_update::set_quiet(app, quiet)?;
             toast(app, "updates-mode", if quiet { "Quiet updates on" } else { "Quiet updates off" }, None);
+        }
+        Action::DiagThreads => {
+            toast(app, "diag-threads", "Measuring Lucent's threads for 10 s", None);
+            let path = crate::win32::thread_cpu::report()?;
+            toast(app, "diag-threads", "Thread report saved", Some(&path));
         }
         Action::UpdatesCheck => {
             if crate::self_update::quiet(app) {
@@ -354,6 +363,7 @@ mod tests {
         assert_eq!(parse("lucent://settings?tab=<script>"), Ok(Action::Settings(None)));
         assert_eq!(parse("lucent://updates/mode?quiet=1"), Ok(Action::UpdatesQuiet(true)));
         assert_eq!(parse("lucent://updates/mode?quiet=0"), Ok(Action::UpdatesQuiet(false)));
+        assert_eq!(parse("lucent://diag/threads"), Ok(Action::DiagThreads));
         assert!(parse("lucent://nope").is_err());
         assert!(parse("http://mic/toggle").is_err());
         assert!(parse("lucent:/").is_err());
