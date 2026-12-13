@@ -226,6 +226,16 @@ pub fn extra_docks(app: &AppHandle) -> Vec<WebviewWindow> {
     app.webview_windows().into_iter().filter(|(l, _)| l.starts_with("dock-")).map(|(_, w)| w).collect()
 }
 
+/// Build 119: the docks on `monitor` (the screen Zoom shares), by label.
+pub fn docks_on_monitor(app: &AppHandle, monitor: RECT) -> Vec<String> {
+    app.webview_windows()
+        .into_iter()
+        .filter(|(l, _)| is_dock_label(l))
+        .filter(|(_, w)| w.hwnd().ok().and_then(|h| monitor_rect_of(HWND(h.0))) == Some(monitor))
+        .map(|(l, _)| l)
+        .collect()
+}
+
 /// Send an event to every dock (main + extra).
 pub fn emit_to_docks<S: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
     for label in app.webview_windows().into_keys().filter(|l| is_dock_label(l)) {
@@ -1138,7 +1148,7 @@ fn hide_overlay(window: &WebviewWindow) {
 // Fullscreen detection
 // ---------------------------------------------------------------------------------------------
 
-fn monitor_rect_of(hwnd: HWND) -> Option<RECT> {
+pub(crate) fn monitor_rect_of(hwnd: HWND) -> Option<RECT> {
     unsafe {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };

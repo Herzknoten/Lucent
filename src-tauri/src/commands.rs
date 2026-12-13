@@ -1083,26 +1083,61 @@ fn broadcast_presenting(app: &AppHandle, on: bool) {
 
 pub fn toggle_presenting(app: &AppHandle) {
     let on = !PRESENTING.load(std::sync::atomic::Ordering::SeqCst);
-    CALL_PRIVATE.store(false, std::sync::atomic::Ordering::SeqCst);
     broadcast_presenting(app, on);
 }
 
-/// Presenting mode was switched on by a call (not by hand): the call's end switches it off again.
-static CALL_PRIVATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Meeting mode is automatic (Richard, 2026-12-09): a call starting turns presenting mode on (calls often share the
-/// screen), its end turns it off, unless he switched it himself meanwhile. Settings: « Private during calls ».
+/// Meeting mode, build 119 (Richard, 2026-12-13: « only when sharing a screen that specific monitor's tiles should be
+/// hidden »): a call alone no longer blanks anything. While Zoom shares a screen in meeting mode, only the bars on the
+/// shared monitor go private (`presenting:auto`, per window). Settings: « Private while sharing ».
 pub fn on_call_changed(app: &AppHandle, active: bool) {
-    use std::sync::atomic::Ordering::SeqCst;
-    if active {
-        let wanted = app.state::<AppState>().settings.read().private_in_calls;
-        if wanted && !PRESENTING.load(SeqCst) {
-            CALL_PRIVATE.store(true, SeqCst);
-            broadcast_presenting(app, true);
-        }
-    } else if CALL_PRIVATE.swap(false, SeqCst) && PRESENTING.load(SeqCst) {
-        broadcast_presenting(app, false);
+    if !active {
+        on_share(app, None);
     }
+}
+
+/// The bars that are private because their monitor is being shared.
+static SHARE_DOCKS: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
+/// Fed by the calls watcher on every read: the monitor Zoom shares, if any.
+pub fn on_share(app: &AppHandle, monitor: Option<windows::Win32::Foundation::RECT>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if monitor.is_none() {
+        SHARE_DISMISSED.store(false, SeqCst);
+    }
+    let wanted = app.state::<AppState>().settings.read().private_in_calls && crate::meeting::state().on && !SHARE_DISMISSED.load(SeqCst);
+    let mut labels = match monitor.filter(|_| wanted) {
+        Some(m) => crate::win32::window_manager::docks_on_monitor(app, m),
+        None => Vec::new(),
+    };
+    labels.sort();
+    let mut g = SHARE_DOCKS.lock();
+    if *g == labels {
+        return;
+    }
+    crate::win32::exit_log(&match monitor {
+        Some(m) if !labels.is_empty() => format!("screen share: private bars {labels:?} on monitor {},{},{},{}", m.left, m.top, m.right, m.bottom),
+        _ => "screen share: bars back".to_string(),
+    });
+    for label in app.webview_windows().into_keys().filter(|l| crate::win32::window_manager::is_dock_label(l)) {
+        let _ = app.emit_to(label.as_str(), "presenting:auto", labels.contains(&label));
+    }
+    *g = labels;
+}
+
+#[tauri::command]
+pub fn presenting_auto(window: WebviewWindow) -> bool {
+    SHARE_DOCKS.lock().contains(&window.label().to_string())
+}
+
+/// The « Presenting » badge clicked while a share made it private: back for the rest of this share.
+static SHARE_DISMISSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+pub fn presenting_off(app: AppHandle) {
+    SHARE_DISMISSED.store(true, std::sync::atomic::Ordering::SeqCst);
+    broadcast_presenting(&app, false);
+    on_share(&app, None);
+    SHARE_DISMISSED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Meeting mode now (`meeting:changed` afterwards).
@@ -1124,7 +1159,6 @@ pub fn get_presenting() -> bool {
 
 #[tauri::command]
 pub fn set_presenting(app: AppHandle, on: bool) {
-    CALL_PRIVATE.store(false, std::sync::atomic::Ordering::SeqCst);
     broadcast_presenting(&app, on);
 }
 

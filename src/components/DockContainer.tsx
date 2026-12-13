@@ -770,7 +770,7 @@ export function DockContainer() {
                 { id: "context-auto", label: `Context: automatic (now ${barContext === "desk" ? "desk" : "away"})`, separatorBefore: true, checked: (settings?.barContext ?? "auto") === "auto", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "auto" })) },
                 { id: "context-desk", label: "Context: at the desk", checked: settings?.barContext === "desk", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "desk" })) },
                 { id: "context-away", label: "Context: away", checked: settings?.barContext === "away", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "away" })) },
-                { id: "extra-call-private", separatorBefore: true, label: "Private during calls (automatic)", checked: settings?.privateInCalls !== false, onSelect: () => void patchSettings((s) => ({ ...s, privateInCalls: s.privateInCalls === false })) },
+                { id: "extra-call-private", separatorBefore: true, label: "Private on the shared screen (automatic)", checked: settings?.privateInCalls !== false, onSelect: () => void patchSettings((s) => ({ ...s, privateInCalls: s.privateInCalls === false })) },
                 { id: "extra-presenting", label: "Presenting mode (Ctrl+Alt+Shift+P)", checked: presenting, onSelect: () => void ipc.setPresenting(!presenting) },
                 {
                   id: "extra-meeting",
@@ -1037,8 +1037,8 @@ export function DockContainer() {
             {presenting && (
               <button
                 className="lb-presenting-badge lb-focus relative flex h-full shrink-0 items-center gap-1.5 border-none px-2"
-                title="Presenting: private tiles are hidden. Click or press Ctrl+Alt+Shift+P to end."
-                onClick={() => void ipc.setPresenting(false)}
+                title="Presenting: private tiles are hidden. Click to show them (a screen share hides them again next time)."
+                onClick={() => void ipc.presentingOff()}
               >
                 <EyeOff size={15} />
                 <span className="text-[11.5px] font-semibold">Presenting</span>

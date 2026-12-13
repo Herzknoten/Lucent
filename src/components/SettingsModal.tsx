@@ -107,7 +107,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: Tr
   { tab: "bar", label: "Day timeline", hint: "Today's meetings as a hairline along the bar's inner edge" },
   { tab: "bar", label: "Edge glow", hint: "One soft colour for the most urgent signal" },
   { tab: "bar", label: "Presenting mode", hint: "Ctrl+Alt+Shift+P" },
-  { tab: "bar", label: "Private during calls" },
+  { tab: "bar", label: "Private on the shared screen" },
   { tab: "bar", label: "Where you are", hint: "At the desk or away" },
   { tab: "bar", label: "Send-to folder" },
   { tab: "bar", label: "Send-to folder name" },
@@ -485,8 +485,8 @@ function BarFeaturesTab({ s }: { s: Settings }) {
         <Row label="Presenting mode" hint="Ctrl+Alt+Shift+P from anywhere">
           <Toggle label="Presenting mode" checked={presenting} onChange={(v) => void ipc.setPresenting(v)} />
         </Row>
-        <Row label="Private during calls" hint="Turns presenting on when a call takes the microphone and off when it ends, unless you changed it during the call">
-          <Toggle label="Private during calls" checked={s.privateInCalls !== false} onChange={(v) => update((x) => ({ ...x, privateInCalls: v }))} />
+        <Row label="Private on the shared screen" hint="In meeting mode, while Zoom shares a screen, the bar on that screen hides its private tiles. Other screens stay as they are">
+          <Toggle label="Private on the shared screen" checked={s.privateInCalls !== false} onChange={(v) => update((x) => ({ ...x, privateInCalls: v }))} />
         </Row>
       </Section>
       <Section title="At the desk or away" description="Right-click any tile › Show to keep it at the desk only or away only. Automatic means: a second screen is the desk.">

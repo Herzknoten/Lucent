@@ -12,7 +12,7 @@ use std::time::Duration;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Serialize;
-use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
@@ -247,17 +247,32 @@ fn button_names(uia: &IUIAutomation) -> Vec<String> {
     out
 }
 
-/// Zoom.exe's visible top-level windows, the meeting window first.
 fn zoom_windows() -> Vec<HWND> {
+    zoom_windows_all().into_iter().take(8).collect()
+}
+
+/// Zoom.exe's visible top-level windows, the meeting window first.
+fn zoom_windows_all() -> Vec<HWND> {
     unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
         let out = unsafe { &mut *(data.0 as *mut Vec<(bool, HWND)>) };
         if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
             return true.into();
         }
         let pid = super::apps_enum::window_pid(hwnd);
-        let is_zoom = super::apps_enum::process_image_path(pid)
-            .map(|p| p.rsplit(['\\', '/']).next().unwrap_or("").eq_ignore_ascii_case("zoom.exe"))
-            .unwrap_or(false);
+        // pid -> is Zoom, so the 4 s share check opens no process twice (pids are reused rarely; the map is small).
+        static ZOOM_PIDS: Lazy<Mutex<std::collections::HashMap<u32, bool>>> = Lazy::new(|| Mutex::new(std::collections::HashMap::new()));
+        let cached = ZOOM_PIDS.lock().get(&pid).copied();
+        let is_zoom = cached.unwrap_or_else(|| {
+            let z = super::apps_enum::process_image_path(pid)
+                .map(|p| p.rsplit(['\\', '/']).next().unwrap_or("").eq_ignore_ascii_case("zoom.exe"))
+                .unwrap_or(false);
+            let mut m = ZOOM_PIDS.lock();
+            if m.len() > 512 {
+                m.clear();
+            }
+            m.insert(pid, z);
+            z
+        });
         if is_zoom {
             let class = super::window_manager::class_name(hwnd);
             out.push((class == "ConfMultiTabContentWndClass", hwnd));
@@ -269,7 +284,42 @@ fn zoom_windows() -> Vec<HWND> {
         let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize));
     }
     found.sort_by_key(|(meeting, _)| !*meeting);
-    found.into_iter().map(|(_, h)| h).take(8).collect()
+    found.into_iter().map(|(_, h)| h).take(32).collect()
+}
+
+/// Build 119 (Richard: « only when sharing a screen that specific monitor's tiles should be hidden »): while Zoom shares,
+/// it draws a click-through frame (layered, transparent, topmost) around what it shares. The monitor under that frame
+/// is the shared one. No UI Automation: one EnumWindows over Zoom's windows.
+pub fn shared_monitor() -> Option<RECT> {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, WS_EX_LAYERED, WS_EX_TRANSPARENT};
+    let mut classes: Vec<String> = Vec::new();
+    let mut found = None;
+    for hwnd in zoom_windows_all() {
+        let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        let mut r = RECT::default();
+        let _ = unsafe { GetWindowRect(hwnd, &mut r) };
+        let class = super::window_manager::class_name(hwnd);
+        classes.push(format!("{class} {}x{} ex {ex:#x}", r.right - r.left, r.bottom - r.top));
+        let frame = ex & WS_EX_LAYERED.0 != 0 && ex & WS_EX_TRANSPARENT.0 != 0 && r.right - r.left >= 300 && r.bottom - r.top >= 200;
+        if frame && found.is_none() {
+            found = super::window_manager::monitor_rect_of(hwnd);
+        }
+    }
+    log_classes(classes);
+    found
+}
+
+/// Zoom's window list, logged when it changes (at most 30 times a run), so a share Lucent misses can be traced.
+fn log_classes(mut classes: Vec<String>) {
+    static LAST: Mutex<(String, u32)> = Mutex::new((String::new(), 0));
+    classes.sort();
+    let line = classes.join(" | ");
+    let mut g = LAST.lock();
+    if g.0 != line && g.1 < 30 {
+        g.1 += 1;
+        g.0 = line.clone();
+        super::exit_log(&format!("zoom windows: {line}"));
+    }
 }
 
 #[cfg(test)]

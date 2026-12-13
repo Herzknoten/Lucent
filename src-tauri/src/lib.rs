@@ -324,6 +324,8 @@ pub fn run() {
             commands::todoist_view,
             commands::todoist_quick_add,
             commands::get_presenting,
+            commands::presenting_auto,
+            commands::presenting_off,
             commands::meeting_state,
             commands::meeting_set,
             commands::claude_sessions,

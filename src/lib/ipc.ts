@@ -265,6 +265,8 @@ export const ipc = {
   usbDrives: () => invoke<UsbDrive[]>("usb_drives"),
   claudeSessions: () => invoke<ClaudeSessionsData>("claude_sessions"),
   getPresenting: () => invoke<boolean>("get_presenting"),
+  presentingAuto: () => invoke<boolean>("presenting_auto"),
+  presentingOff: () => invoke<void>("presenting_off"),
   setPresenting: (on: boolean) => invoke<void>("set_presenting", { on }),
   todoistClose: (id: string) => invoke<ProviderResult>("todoist_close", { id }),
   /** Tasks flyout chips: [key, label] (Now, the Daily Panel's tabs, saved filters). */
@@ -453,6 +455,7 @@ export interface AppEvents {
   "apps:flash": number;
   /** Presenting mode on / off (Ctrl+Alt+Shift+P, the bar menu). */
   "presenting:changed": boolean;
+  "presenting:auto": boolean;
   /** The foreground input language / IME mode changed: the new label. */
   "keyboard:layout": string;
   "call:state": CallState;

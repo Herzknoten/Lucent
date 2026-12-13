@@ -284,6 +284,9 @@ pub fn start(app: AppHandle) {
                     let _ = app.emit("call:state", &now);
                 }
                 crate::meeting::observe(&app, &now);
+                // Build 119: the shared monitor's bars go private (Zoom only; one EnumWindows, no UI Automation).
+                let shared = if now.active && now.app.as_deref() == Some("Zoom") { super::zoom_ctl::shared_monitor() } else { None };
+                crate::commands::on_share(&app, shared);
                 // WASAPI sessions have no cheap change notification across every endpoint: a 4 s re-read (a few COM
                 // calls, well under a millisecond) is the safety net that actually sees calls on the Dell.
                 let woke = WaitForMultipleObjects(&[mic_event, cam_event], false, 4_000);

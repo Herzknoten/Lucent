@@ -5,10 +5,15 @@ import { useSyncExternalStore } from "react";
 import { ipc, subscribe } from "./ipc";
 
 let presenting = false;
+/** Set by hand (shortcut, menu): every bar. */
+let manual = false;
+/** Build 119: this bar's monitor is being shared in a meeting (backend `presenting:auto`, per window). */
+let auto = false;
 let started = false;
 const listeners = new Set<() => void>();
 
-function set(on: boolean) {
+function apply() {
+  const on = manual || auto;
   presenting = on;
   if (typeof document !== "undefined") {
     if (on) document.documentElement.dataset.presenting = "";
@@ -20,10 +25,15 @@ function set(on: boolean) {
 function start() {
   if (started || typeof window === "undefined") return;
   started = true;
-  subscribe("presenting:changed", (on) => set(on));
+  subscribe("presenting:changed", (on) => ((manual = on), apply()));
+  subscribe("presenting:auto", (on) => ((auto = on), apply()));
   void ipc
     .getPresenting()
-    .then(set)
+    .then((on) => ((manual = on), apply()))
+    .catch(() => undefined);
+  void ipc
+    .presentingAuto()
+    .then((on) => ((auto = on), apply()))
     .catch(() => undefined);
 }
 
