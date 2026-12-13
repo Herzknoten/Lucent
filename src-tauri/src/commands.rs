@@ -1321,6 +1321,9 @@ const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
     ("layout_migration_todoist", "todoist", "2x1", &["hidden-tray", "status", "clock"]),
     ("layout_migration_claude_sessions", "claude-sessions", "1x1", &["hidden-tray", "status", "clock"]),
     ("layout_migration_syncfit", "syncfit", "1x1", &["hidden-tray", "status", "clock"]),
+    // Richard, 2026-12-13: « i still don't see a meeting widget or now widget ». Back once (it no longer repeats the
+    // top task while the Tasks tile is on the bar), left of the Tasks tile.
+    ("layout_migration_now_back", "now", "2x1", &["todoist", "claude-sessions", "syncfit", "hidden-tray", "status", "clock"]),
 ];
 
 /// Widgets removed once from existing layouts (re-adding them from the picker sticks).

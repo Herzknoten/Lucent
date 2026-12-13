@@ -28,6 +28,7 @@ import { shownIn, useBarContext } from "../lib/barContext";
 import { BarEdge } from "./BarEdge";
 import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
 import { setMeeting, useMeeting } from "../lib/meeting";
+import { setBarWidgets } from "../lib/barWidgets";
 import { LiquidGlassCanvas } from "./LiquidGlassCanvas";
 import { WindowsButton } from "./SystemMenu";
 import { LiveIsland } from "./LiveIsland";
@@ -178,6 +179,9 @@ export function DockContainer() {
   // Full-width bar: the strip shows zone order (left, middle, right), so drag-reorder, the context menu and persist
   // all work on that same order; a reorder then saves the layout zone-sorted.
   const layout = useMemo(() => (full && rawLayout ? zoneSorted(rawLayout) : rawLayout), [rawLayout, full]);
+  useEffect(() => {
+    if (full && rawLayout) setBarWidgets(rawLayout.map((i) => i.widgetId));
+  }, [full, rawLayout]);
   /** Middle-zone tiles that can shrink to 1x1 when the full bar overflows, rightmost first. */
   const squeezable = useMemo(
     () =>

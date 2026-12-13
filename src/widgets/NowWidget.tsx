@@ -12,6 +12,7 @@ import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
 import { clockText, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
 import { useSyncProgress } from "../lib/syncProgress";
+import { useBarHas } from "../lib/barWidgets";
 import type { CalendarData, TodoistData, TodoistTask, WidgetProps } from "../types/lucent";
 
 const TODOIST_RED = "#E44332";
@@ -37,6 +38,8 @@ export function NowWidget({ span }: WidgetProps) {
   const rawCall = useCallState();
   const meeting = useMeeting();
   const sync = useSyncProgress(!preview);
+  // The Tasks tile is on the bar: it owns the top task, Now does not repeat it (why Richard removed Now on 12-09).
+  const tasksTile = useBarHas("todoist") && !preview;
   // Meeting mode also covers Granola alone (in person), a manual « on », and the 30 s after hanging up: the capsule
   // shows it as the call it stands for.
   const call = useMemo(
@@ -60,9 +63,9 @@ export function NowWidget({ span }: WidgetProps) {
   const taskTotal = Math.max(0, (todoist.data?.total ?? 0) - done.size);
   const timers = useMemo(() => readStoredTimers(nowMs), [nowMs]);
   const items = useMemo(
-    () => rankNow({ events: calendar.data?.events ?? null, tasks, taskTotal, media, timers, call, sync }, nowMs),
+    () => rankNow({ events: calendar.data?.events ?? null, tasks: tasksTile ? [] : tasks, taskTotal, media, timers, call, sync }, nowMs),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs, call, sync],
+    [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs, call, sync, tasksTile],
   );
   const top = items[0];
   // The 1 s tick only while the capsule itself counts down (a timer outranked by a meeting needs none).
@@ -196,6 +199,8 @@ export function NowWidget({ span }: WidgetProps) {
               </div>
             </div>
           )}
+          {/* Meeting mode one click away even with no call (Richard, 2026-12-13: it was hidden in Bar extras). */}
+          {!preview && !items.some((it) => it.kind === "call") && <MeetingSwitch />}
           <div className="mt-1 flex items-center justify-between px-2 text-[11.5px] font-semibold lb-muted">
             <span>Tasks{todoist.data ? ` · ${taskTotal}` : ""}</span>
             <button className="lb-focus flex items-center gap-1 rounded-full border-none bg-transparent px-1.5 py-0.5 text-[11.5px] font-semibold" style={{ color: "var(--lb-accent)" }} onClick={() => setAdding((a) => !a)}>

@@ -1272,7 +1272,74 @@ fn d3d_fullscreen() -> bool {
 fn fullscreen_in_front(dock_hwnd: HWND) -> bool {
     let Some(dock_monitor) = monitor_rect_of(dock_hwnd) else { return false };
     let fg = foreground_info(unsafe { GetForegroundWindow() });
-    should_hide_for(fg.as_ref(), dock_monitor, d3d_fullscreen())
+    // The foreground on this screen decides, as always (Alt+Tab away from a game shows the bar).
+    if fg.as_ref().is_some_and(|f| f.monitor == dock_monitor && !f.own_process && !SHELL_CLASSES.contains(&f.class.as_str())) {
+        return should_hide_for(fg.as_ref(), dock_monitor, d3d_fullscreen());
+    }
+    // Richard, 2026-12-13: a click on ANOTHER screen brought this screen's bar back over a fullscreen app that is
+    // still there. With the foreground elsewhere, the top window on this screen decides.
+    top_on_monitor_hides(&windows_on_top(dock_monitor), dock_monitor)
+}
+
+/// Pure: the visible windows in z-order (top first), each with « overlay » (topmost, tool, no-activate or
+/// click-through: floating call controls, dictation pills). The first fullscreen window hides the bar; the first
+/// ordinary window that is not fullscreen shows it; overlays in between are looked past.
+pub fn top_on_monitor_hides(windows: &[(ForegroundInfo, bool)], monitor: RECT) -> bool {
+    for (info, overlay) in windows {
+        if info.own_process || SHELL_CLASSES.contains(&info.class.as_str()) || info.monitor != monitor {
+            continue;
+        }
+        if should_hide_for(Some(info), monitor, false) {
+            return true;
+        }
+        if !overlay {
+            return false;
+        }
+    }
+    false
+}
+
+/// Visible, uncloaked, not minimized top-level windows on `monitor`, top first (at most 48 looked at).
+fn windows_on_top(monitor: RECT) -> Vec<(ForegroundInfo, bool)> {
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GWL_EXSTYLE, IsIconic, IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    };
+    struct Walk {
+        monitor: RECT,
+        out: Vec<(ForegroundInfo, bool)>,
+        seen: usize,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        let walk = unsafe { &mut *(data.0 as *mut Walk) };
+        walk.seen += 1;
+        if walk.seen > 400 || walk.out.len() >= 48 {
+            return false.into();
+        }
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return true.into();
+            }
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as _, std::mem::size_of::<u32>() as u32).is_ok() && cloaked != 0 {
+                return true.into();
+            }
+        }
+        let Some(info) = foreground_info(hwnd) else { return true.into() };
+        if info.monitor != walk.monitor {
+            return true.into();
+        }
+        let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        let overlay = ex & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) != 0;
+        walk.out.push((info, overlay));
+        true.into()
+    }
+    let mut walk = Walk { monitor, out: Vec::new(), seen: 0 };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut walk as *mut Walk as isize));
+    }
+    walk.out
 }
 
 /// Foreground-change wake-up for the watcher (fed by the sentinel's EVENT_SYSTEM_FOREGROUND hook).
@@ -2353,6 +2420,22 @@ mod tests {
 
     fn fg(class: &str, rect: RECT) -> ForegroundInfo {
         ForegroundInfo { class: class.into(), own_process: false, zoomed: false, has_caption: false, has_thick_frame: false, client_fills: true, rect, monitor: MON }
+    }
+
+    #[test]
+    fn a_fullscreen_app_stays_hidden_behind_a_click_on_another_screen() {
+        let video = fg("Chrome_WidgetWin_1", MON);
+        let pill = ForegroundInfo { has_caption: false, ..fg("WisprPill", RECT { left: 900, top: 1000, right: 1020, bottom: 1040 }) };
+        let editor = ForegroundInfo { has_caption: true, zoomed: true, has_thick_frame: true, ..fg("Notepad", RECT { left: -8, top: -8, right: 1928, bottom: 1040 }) };
+        let other_screen = ForegroundInfo { monitor: MON2, ..fg("Notepad", MON2) };
+        // The fullscreen video is the top window here (an overlay pill above it is looked past).
+        assert!(top_on_monitor_hides(&[(other_screen.clone(), false), (pill.clone(), true), (video.clone(), false)], MON));
+        // An ordinary window above the video on this screen: the bar shows.
+        assert!(!top_on_monitor_hides(&[(editor.clone(), false), (video.clone(), false)], MON));
+        // Lucent's own windows and the shell never count.
+        let own = ForegroundInfo { own_process: true, ..fg("Tauri", MON) };
+        assert!(top_on_monitor_hides(&[(own, false), (fg("Progman", MON), false), (video, false)], MON));
+        assert!(!top_on_monitor_hides(&[(pill, true), (editor, false)], MON));
     }
 
     #[test]
