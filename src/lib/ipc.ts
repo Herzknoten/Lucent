@@ -443,6 +443,7 @@ export interface AppEvents {
    *  session it shows when it is a popped-out session window (else null: any session). */
   "claude:foreground": { claude: boolean; session: string | null };
   "sessions:jump": null;
+  "now:quick-add": null;
   /** HSHELL_FLASH: this window asks for attention. */
   "apps:flash": number;
   /** Presenting mode on / off (Ctrl+Alt+Shift+P, the bar menu). */

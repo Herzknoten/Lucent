@@ -8,7 +8,7 @@ import { Popover, WidgetCard } from "../components/ui";
 import { toggleCallMute, useCallState } from "../lib/calls";
 import { setMeeting, useMeeting } from "../lib/meeting";
 import { usePresenting } from "../lib/presenting";
-import { errorMessage, ipc } from "../lib/ipc";
+import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
 import { clockText, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
 import type { CalendarData, TodoistData, TodoistTask, WidgetProps } from "../types/lucent";
@@ -118,14 +118,46 @@ export function NowWidget({ span }: WidgetProps) {
     setOpen(true);
   };
 
+  // Win+Alt+T (or Ctrl+Alt+Shift+T) from anywhere: the backend focuses the dock, this opens quick add.
+  useEffect(() => {
+    if (preview) return;
+    return subscribe("now:quick-add", () => {
+      setPeek(false);
+      setAdding(true);
+      setOpen(true);
+    });
+  }, [preview]);
+
+  // Hover peek (the Now slot plan): resting on the capsule lists what waits underneath; leaving closes it unless
+  // the pointer went into the list. A click keeps it open as before.
+  const [peek, setPeek] = useState(false);
+  const peekTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(peekTimer.current), []);
+  const peekIn = () => {
+    if (preview || open) return;
+    window.clearTimeout(peekTimer.current);
+    peekTimer.current = window.setTimeout(() => setPeek(true), 450);
+  };
+  const peekOut = () => {
+    window.clearTimeout(peekTimer.current);
+    if (!open) peekTimer.current = window.setTimeout(() => setPeek(false), 300);
+  };
+  const peekHold = () => window.clearTimeout(peekTimer.current);
+
   return (
     <>
       <WidgetCard
         span={span}
         cardRef={cardRef}
         hug
-        title={tooltip(top, nowMs)}
-        onClick={() => !preview && setOpen((o) => !o)}
+        title={open || peek ? undefined : tooltip(top, nowMs)}
+        onClick={() => {
+          if (preview) return;
+          window.clearTimeout(peekTimer.current);
+          // Peeking: the click pins it open; otherwise it toggles.
+          if (peek) setPeek(false), setOpen(true);
+          else setOpen((o) => !o);
+        }}
         className="lb-now cursor-pointer"
       >
         <div
@@ -133,6 +165,8 @@ export function NowWidget({ span }: WidgetProps) {
           data-kind={top.kind}
           data-urgent={top.kind === "meeting" && (top.startsInMin ?? 99) <= 5 ? "" : undefined}
           key={top.key}
+          onMouseEnter={peekIn}
+          onMouseLeave={peekOut}
           onAuxClick={(e) => {
             if (e.button === 1 && !preview) {
               e.preventDefault();
@@ -144,8 +178,8 @@ export function NowWidget({ span }: WidgetProps) {
           <BarFace item={top} nowMs={nowMs} media={media} ticking={ticking} onComplete={preview ? undefined : complete} />
         </div>
       </WidgetCard>
-      <Popover anchor={cardRef} open={open} onClose={() => (setOpen(false), setAdding(false))} width={340} testId="now-flyout">
-        <div className="flex flex-col gap-1">
+      <Popover anchor={cardRef} open={open || peek} onClose={() => (setOpen(false), setPeek(false), setAdding(false))} width={340} testId="now-flyout">
+        <div className="flex flex-col gap-1" onMouseEnter={peekHold} onMouseLeave={peekOut}>
           {items
             .filter((it) => it.kind === "call" || it.kind === "meeting" || it.kind === "later" || it.kind === "timer")
             .map((it) => (

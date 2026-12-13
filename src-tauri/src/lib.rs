@@ -132,6 +132,11 @@ pub fn refresh_tray_language(app: &AppHandle, language: &str) {
     }
 }
 
+/// Gives `generate_handler!`'s closure its type, so the IPC counter can wrap it.
+fn typed_handler<F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static>(f: F) -> F {
+    f
+}
+
 pub fn run() {
     diagnostics::mark_start();
     // A `tauri dev` build loads its pages from the Vite server. Relaunched without it (Windows
@@ -214,7 +219,8 @@ pub fn run() {
             let dock = query.split('&').find_map(|p| p.strip_prefix("dock="));
             responder.respond(graphics::capture_response(panel, dock));
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let handler = typed_handler(tauri::generate_handler![
             commands::get_settings,
             commands::set_bar_backdrop,
             commands::update_settings,
@@ -445,7 +451,13 @@ pub fn run() {
             commands::export_recipe,
             commands::search_hotkey_status,
             commands::launch_new_window,
-        ])
+        ]);
+            // Counted only while `lucent://diag/threads` samples: which commands keep the async pool busy.
+            move |invoke: tauri::ipc::Invoke| {
+                win32::thread_cpu::count_ipc(invoke.message.command());
+                handler(invoke)
+            }
+        })
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 // Picker / settings are created on demand and simply close (their webview is
@@ -525,6 +537,14 @@ pub fn run() {
                     diagnostics::action("hotkey", "next Claude session");
                     // One dock decides (each dock's page would otherwise jump once): the main dock.
                     let _ = sentinel_handle.emit_to("dock", "sessions:jump", ());
+                }
+                SentinelEvent::TaskHotkey => {
+                    diagnostics::action("hotkey", "quick add task");
+                    // The capsule's input needs the keyboard: the hotkey press lets this process take the foreground.
+                    if let Some(dock) = sentinel_handle.get_webview_window("dock") {
+                        let _ = dock.set_focus();
+                    }
+                    let _ = sentinel_handle.emit_to("dock", "now:quick-add", ());
                 }
                 SentinelEvent::MicHotkey => {
                     url_actions::run(&sentinel_handle, url_actions::Action::Mic(url_actions::Mic::Toggle));

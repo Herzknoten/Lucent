@@ -12,6 +12,19 @@ use windows::Win32::System::Threading::{GetThreadDescription, GetThreadTimes, Op
 
 const SAMPLE: Duration = Duration::from_secs(10);
 
+/// IPC commands seen during a sample (the async pool's work, by name); off and free outside one.
+static COUNTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static IPC: parking_lot::Mutex<Option<HashMap<String, u32>>> = parking_lot::Mutex::new(None);
+
+/// Called for every invoke (lib.rs); counts only while a report samples.
+pub fn count_ipc(command: &str) {
+    if COUNTING.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Some(map) = IPC.lock().as_mut() {
+            *map.entry(command.to_string()).or_default() += 1;
+        }
+    }
+}
+
 fn ticks(f: FILETIME) -> u64 {
     (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)
 }
@@ -65,10 +78,14 @@ pub fn rank(a: &HashMap<u32, (String, u64)>, b: &HashMap<u32, (String, u64)>, wi
 
 /// Samples, then writes the report; returns its path.
 pub fn report() -> Result<String, String> {
+    *IPC.lock() = Some(HashMap::new());
+    COUNTING.store(true, std::sync::atomic::Ordering::Relaxed);
     let a = sample();
     let t0 = Instant::now();
     std::thread::sleep(SAMPLE);
     let b = sample();
+    COUNTING.store(false, std::sync::atomic::Ordering::Relaxed);
+    let ipc = IPC.lock().take().unwrap_or_default();
     let rows = rank(&a, &b, t0.elapsed());
     let total: f64 = rows.iter().map(|r| r.2).sum();
     let mut text = format!(
@@ -95,6 +112,12 @@ pub fn report() -> Result<String, String> {
     text.push_str("\nBusiest threads:\n");
     for (name, tid, pct) in rows.iter().take(25) {
         text.push_str(&format!("  {pct:6.2} %  {name}  tid {tid}\n"));
+    }
+    let mut calls: Vec<_> = ipc.into_iter().collect();
+    calls.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
+    text.push_str(&format!("\nIPC calls in the window ({} in all):\n", calls.iter().map(|c| c.1).sum::<u32>()));
+    for (name, n) in calls.iter().take(30) {
+        text.push_str(&format!("  {n:5}  {name}\n"));
     }
     let dir = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("lucent")).ok_or("no APPDATA")?;
     let path = dir.join("threads.txt");
