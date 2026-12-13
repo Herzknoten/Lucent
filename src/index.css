@@ -2652,3 +2652,17 @@ html[data-window="sticky"] body {
 :root[data-quiet] .lb-pill[data-full] .lb-update-chip .lb-update-note {
   display: none;
 }
+
+/* Build 124 (Richard, 2026-12-13: with the timeline on top « the apps feel not in the dead centre of the whole bar »):
+   a hairline between the timeline's strip and the row, edge to edge, so the row reads as its own band, in which the
+   tiles are centred. */
+.lb-pill[data-full] .lb-timeline::after {
+  content: "";
+  position: absolute;
+  inset-inline: -10px;
+  height: 1px;
+  background: color-mix(in srgb, var(--lb-text) 14%, transparent);
+  pointer-events: none;
+}
+.lb-edge[data-edge="top"] .lb-timeline::after { bottom: 0; }
+.lb-edge[data-edge="bottom"] .lb-timeline::after { top: 0; }
