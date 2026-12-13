@@ -349,6 +349,10 @@ pub fn run_helper(args: &[String]) {
                 was_default = now;
             }
         });
+        // The lock screen on Windows 11 runs on the normal desktop and a Hello unlock is quick, so the poll above can
+        // miss a whole lock (Richard, 2026-12-13: Win stuck again after unlocking on build 101). Windows' own
+        // session events catch every unlock.
+        session_events(hook_tid);
         TARGET_THREAD.store(target as u32, Ordering::SeqCst);
         DOCK.store(dock as isize, Ordering::SeqCst);
         // Out of context: posted to this thread's queue, Lucent's own windows included.
@@ -383,6 +387,14 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let pressed = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let is_win = info.vkCode == VK_LWIN || info.vkCode == VK_RWIN;
+        // Win+L: the lock screen will take the Win release. Released for Windows right after the L press (which
+        // locks), while the normal desktop still has the keyboard, so nothing is held down on the way back.
+        if pressed && info.vkCode == VK_L && info.flags.0 & LLKHF_INJECTED.0 == 0 && win_down_anywhere() && !modifier_held() {
+            let _ = std::thread::Builder::new().name("lucent-winkey-lock".into()).spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                forget_win();
+            });
+        }
         // A Win release after a long hold (see `LONG_HOLD_MS`), read before the edge below resets the state.
         let held_long = is_win && !pressed && info.flags.0 & LLKHF_INJECTED.0 == 0 && WIN_HELD.load(Ordering::SeqCst) && long_hold(WIN_DOWN_AT.load(Ordering::SeqCst), info.time);
         if is_win && pressed && info.flags.0 & LLKHF_INJECTED.0 == 0 && !WIN_HELD.load(Ordering::SeqCst) {
@@ -598,6 +610,56 @@ pub fn input_desktop_is_default() -> bool {
 /// Back on the desktop: forget the press, drop the badges, and release any Win key Windows still thinks is down
 /// (a masking tap first, so Start does not open).
 fn unlocked() {
+    forget_win();
+    // Once more a moment later: the first pass can run before the desktop has the keyboard back.
+    let _ = std::thread::Builder::new().name("lucent-winkey-unlock2".into()).spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        forget_win();
+    });
+}
+
+const VK_L: u32 = 0x4C;
+
+/// Win held as far as this hook or Windows knows.
+fn win_down_anywhere() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    WIN_DOWN.load(Ordering::SeqCst) != 0 || [VK_LWIN, VK_RWIN].iter().any(|&vk| unsafe { GetAsyncKeyState(vk as i32) } < 0)
+}
+
+static SESSION_HOOK_TID: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "system" fn session_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, PostThreadMessageW, WM_WTSSESSION_CHANGE, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK};
+    if msg == WM_WTSSESSION_CHANGE && (wp.0 as u32 == WTS_SESSION_UNLOCK || wp.0 as u32 == WTS_SESSION_LOGON) {
+        let _ = unsafe { PostThreadMessageW(SESSION_HOOK_TID.load(Ordering::SeqCst), WM_UNLOCKED, WPARAM(0), LPARAM(0)) };
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// A hidden window on its own thread that hears Windows' session unlock and tells the hook thread.
+fn session_events(hook_tid: u32) {
+    SESSION_HOOK_TID.store(hook_tid, Ordering::SeqCst);
+    let _ = std::thread::Builder::new().name("lucent-winkey-session".into()).spawn(|| unsafe {
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DispatchMessageW, GetMessageW, MSG, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW};
+        use windows::core::w;
+        let instance = GetModuleHandleW(None).unwrap_or_default();
+        let class = WNDCLASSW { lpfnWndProc: Some(session_proc), hInstance: instance.into(), lpszClassName: w!("LucentWinkeySession"), ..Default::default() };
+        RegisterClassW(&class);
+        let Ok(hwnd) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("LucentWinkeySession"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(instance.into()), None) else { return };
+        if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_err() {
+            return;
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            DispatchMessageW(&msg);
+        }
+    });
+}
+
+/// Forget any Win press and make sure Windows has none down: a masking tap first, so the release opens no Start.
+fn forget_win() {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
     WIN_DOWN.store(0, Ordering::SeqCst);
@@ -608,11 +670,13 @@ fn unlocked() {
         let tid = TARGET_THREAD.load(Ordering::SeqCst);
         let _ = unsafe { PostThreadMessageW(tid, WM_WIN_HELD, WPARAM(0), LPARAM(0)) };
     }
-    for vk in [VK_LWIN, VK_RWIN] {
-        if unsafe { GetAsyncKeyState(vk as i32) } < 0 {
-            send(&[(VK_MASK, 0, false, false), (VK_MASK, 0, true, false), (vk as u16, 0, true, true)]);
-        }
+    // The left Win up always (an up for a key Windows thinks is up does nothing; Windows' key state can be stale
+    // here), the right one when Windows has it down.
+    let mut keys = vec![(VK_MASK, 0, false, false), (VK_MASK, 0, true, false), (VK_LWIN as u16, 0, true, true)];
+    if unsafe { GetAsyncKeyState(VK_RWIN as i32) } < 0 {
+        keys.push((VK_RWIN as u16, 0, true, true));
     }
+    send(&keys);
 }
 
 fn send(keys: &[(u16, u16, bool, bool)]) {
