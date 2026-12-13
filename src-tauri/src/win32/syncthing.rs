@@ -849,12 +849,19 @@ struct Watcher {
 }
 
 impl Watcher {
-    fn turn(&mut self, app: &AppHandle, list: &[(String, PathBuf, String)]) {
+    /// One turn; false when nothing is open or followed (the loop then waits longer).
+    fn turn(&mut self, app: &AppHandle, list: &[(String, PathBuf, String)]) -> bool {
         let now = Instant::now();
-        if let Some(d) = super::office_docs::open_local_documents() {
+        // Perf (build 103): Office lock files exist only while Office runs, so without it neither COM nor the tree walk
+        // (every followed folder, every 30 s: the busiest Lucent thread at idle after the main one) can find anything.
+        let office = super::office_docs::office_running();
+        if !office {
+            self.docs.clear();
+            self.locks.clear();
+        } else if let Some(d) = super::office_docs::open_local_documents() {
             self.docs = d;
         }
-        if self.ticks % 10 == 0 {
+        if office && self.ticks % 10 == 0 {
             for (id, root, _) in list {
                 if let Scan::Locks(l) = find_locks(root) {
                     self.locks.insert(id.clone(), l); // an incomplete look keeps the last one
@@ -916,6 +923,7 @@ impl Watcher {
         if edits() != before {
             let _ = app.emit("syncthing:changed", ());
         }
+        office || !TRACKS.lock().is_empty()
     }
 }
 
@@ -936,8 +944,11 @@ pub fn start(app: AppHandle) {
         let mut released = false;
         let mut w = Watcher::default();
         let mut idle = 0u32;
+        let mut busy = true;
         loop {
-            std::thread::sleep(Duration::from_secs(3));
+            // 3 s while a document is open or tracked; 12 s otherwise (opening one in Office is noticed within 12 s,
+            // and the « sync my edits » scan only matters once it is saved and closed).
+            std::thread::sleep(Duration::from_secs(if busy { 3 } else { 12 }));
             KICK.store(false, Ordering::Relaxed);
             // Syncthing's configuration changed (a path moved): read it again (F10).
             if REFRESH.swap(false, Ordering::Relaxed) && wanted(&app) {
@@ -962,7 +973,7 @@ pub fn start(app: AppHandle) {
                 }
                 continue;
             }
-            w.turn(&app, &list);
+            busy = w.turn(&app, &list);
         }
     });
 }

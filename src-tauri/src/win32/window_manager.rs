@@ -1695,6 +1695,27 @@ fn show_overlays(dock: &WebviewWindow, toast: Option<&WebviewWindow>) {
     }
 }
 
+/// Every monitor's rect and DPI, read on the calling thread (no event-loop round trip). Sorted, so order does not matter.
+fn monitor_fingerprint() -> Vec<(i32, i32, i32, i32, u32)> {
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, r: *mut RECT, data: LPARAM) -> windows::core::BOOL {
+        let out = unsafe { &mut *(data.0 as *mut Vec<(i32, i32, i32, i32, u32)>) };
+        let r = unsafe { *r };
+        let (mut dx, mut dy) = (0u32, 0u32);
+        let _ = unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) };
+        out.push((r.left, r.top, r.right, r.bottom, dx));
+        true.into()
+    }
+    let mut out: Vec<(i32, i32, i32, i32, u32)> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut out as *mut _ as isize));
+    }
+    out.sort_unstable();
+    out
+}
+
 /// Fullscreen watcher: event-driven foreground rule (+150 ms fallback poll), hidden-taskbar
 /// enforcement and display-change relayout.
 pub fn start_fullscreen_watch(app: AppHandle) {
@@ -1703,6 +1724,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
         .spawn(move || {
             let mut hidden = false;
             let mut last_displays: Option<Vec<DisplayKey>> = None;
+            let mut last_print: Option<Vec<(i32, i32, i32, i32, u32)>> = None;
             let mut settle_at: Option<Instant> = None;
             let mut settle_step = 0usize;
             let mut cached_hwnd: isize = 0;
@@ -1744,7 +1766,15 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                     // Any display change: a screen plugged in or out, a resolution / DPI change, or monitors rearranged in
                     // Settings. Every monitor is compared, not only the main dock's: rearranging a second screen moves
                     // only that screen, and its extra dock then sat at the old coordinates, off the bottom edge.
-                    if let Ok(monitors) = app.available_monitors() {
+                    // Perf (build 103): `available_monitors` is a round trip through the main thread's event loop, and this ran
+                    // twice a second (the main thread was the busiest at idle). A native fingerprint of the monitors (rects
+                    // and DPI, read here) is compared first; the full list is only asked for when it changed.
+                    let print = monitor_fingerprint();
+                    let unchanged = last_print.as_ref() == Some(&print) && last_displays.is_some();
+                    last_print = Some(print);
+                    if unchanged {
+                        // Same screens, same places, same scale: nothing to relayout.
+                    } else if let Ok(monitors) = app.available_monitors() {
                         let now = display_keys(monitors.iter().map(|m| {
                             (m.name().cloned().unwrap_or_default(), m.position().x, m.position().y, m.size().width, m.size().height, m.scale_factor())
                         }));
