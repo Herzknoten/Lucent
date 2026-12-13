@@ -11,6 +11,7 @@ import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import type { AvLevels, AvMixerState } from "../lib/ipc";
 import { setAudio, useAudio, VolumeSlider } from "../widgets/VolumeWidget";
 import { AppIcon } from "./AppIcon";
+import { AvVideoTab } from "./AvVideoTab";
 
 /** Peak 0..1 -> meter fill 0..1 on a -60..0 dB scale (what OBS shows). */
 export function meterFill(peak: number): number {
@@ -76,7 +77,31 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
   const [mix, setMix] = useState<AvMixerState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [levels, setLevels] = useState<AvLevels>(EMPTY_LEVELS);
+  const [tab, setTab] = useState<"audio" | "video">(() => {
+    try {
+      return localStorage.getItem("winglass.av.tab") === "video" ? "video" : "audio";
+    } catch {
+      return "audio";
+    }
+  });
+  const pickTab = (next: "audio" | "video") => {
+    setTab(next);
+    try {
+      localStorage.setItem("winglass.av.tab", next);
+    } catch {
+      /* private storage: the tab is just not remembered */
+    }
+  };
+  const [cameraApp, setCameraApp] = useState<string | null>(null);
+  useEffect(() => {
+    void ipc
+      .callState()
+      .then((c) => setCameraApp(c.camera ? c.app : null))
+      .catch(() => undefined);
+    return subscribe("call:state", (c) => setCameraApp(c.camera ? c.app : null));
+  }, []);
   const alive = useRef(true);
+  const tabRef = useRef<"audio" | "video">("audio");
 
   const load = useCallback(() => {
     ipc
@@ -91,7 +116,7 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
     const poll = window.setInterval(load, 3000);
     const offState = subscribe("audio:state", () => load());
     const offLevels = subscribe("av:levels", (l) => setLevels(l));
-    const beat = () => void ipc.avLevelsSubscribe(true).catch(() => undefined);
+    const beat = () => void ipc.avLevelsSubscribe(tabRef.current === "audio").catch(() => undefined);
     beat();
     const heartbeat = window.setInterval(beat, 3000);
     return () => {
@@ -103,6 +128,9 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
       void ipc.avLevelsSubscribe(false).catch(() => undefined);
     };
   }, [load]);
+
+  tabRef.current = tab;
+  useEffect(() => void ipc.avLevelsSubscribe(tab === "audio").catch(() => undefined), [tab]);
 
   const act = (p: Promise<unknown>) =>
     void p
@@ -128,8 +156,27 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
           <Settings size={14} />
         </button>
       </div>
-      <div className="mx-1.5 my-1 h-px" style={{ background: "var(--lb-track)" }} />
+      <div className="mx-1.5 mb-1 mt-0.5 grid grid-cols-2 gap-1 rounded-lg p-0.5" role="tablist" style={{ background: "var(--lb-track)" }}>
+        {(["audio", "video"] as const).map((k) => (
+          <button
+            key={k}
+            role="tab"
+            data-testid={`av-tab-${k}`}
+            aria-selected={tab === k}
+            className="lb-focus rounded-md border-none py-1 text-[11px] font-semibold"
+            style={tab === k ? { background: "var(--lb-accent)", color: "#fff" } : { background: "transparent", color: "var(--lb-text)" }}
+            onClick={() => pickTab(k)}
+          >
+            {t(k === "audio" ? "av.audio" : "av.video")}
+          </button>
+        ))}
+      </div>
       {error && <div className="px-2.5 py-1 text-[11px]" style={{ color: "#f85149" }}>{error}</div>}
+      {tab === "video" ? (
+        <div className="flex max-h-[460px] flex-col overflow-y-auto pb-1">
+          <AvVideoTab open openPage={openPage} cameraApp={cameraApp} />
+        </div>
+      ) : (
       <div className="flex max-h-[420px] flex-col gap-1 overflow-y-auto pb-1">
         <Section title={t("volume.output")}>
           <DeviceSelect testId="av-output" label={t("volume.output")} value={audio.deviceId} options={outputs.map((o) => ({ id: o.id, name: o.name || t("volume.unknownDevice") }))} onPick={(id) => act(ipc.audioSetDevice(id).then(setAudio))} />
@@ -264,6 +311,7 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
           </Section>
         )}
       </div>
+      )}
     </div>
   );
 }

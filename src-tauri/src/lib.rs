@@ -378,6 +378,14 @@ pub fn run() {
             commands::av_set_app_route,
             commands::av_set_ducking,
             commands::av_levels_subscribe,
+            commands::displays_state,
+            commands::display_set_mode,
+            commands::display_set_orientation,
+            commands::display_set_topology,
+            commands::display_set_primary,
+            commands::display_set_hdr,
+            commands::display_confirm,
+            commands::display_revert,
             commands::bluetooth_nearby,
             commands::virtual_desktops,
             commands::switch_desktop,
@@ -428,6 +436,7 @@ pub fn run() {
             }
             _ => {}
         })
+        .on_page_load(|webview, _| win32::camera_access::allow_on(webview))
         .setup(|app| {
             let handle = app.handle().clone();
             let settings = handle.state::<AppState>().settings.read().clone();

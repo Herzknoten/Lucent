@@ -2069,3 +2069,51 @@ pub async fn av_set_ducking(mode: u32) -> Result<(), String> {
 pub fn av_levels_subscribe(app: AppHandle, window: WebviewWindow, on: bool) {
     crate::win32::av_mixer::subscribe(&app, window.label(), on);
 }
+
+// ---------------------------------------------------------------- « Audio & Video » page, Video tab (displays)
+
+#[tauri::command]
+pub async fn displays_state() -> Result<crate::win32::displays::DisplaysState, String> {
+    blocking(|| Ok(crate::win32::displays::state())).await
+}
+
+/// Resolution + refresh (0 keeps the driver's choice). Undone after 15 s unless `display_confirm`.
+#[tauri::command]
+pub async fn display_set_mode(device: String, width: u32, height: u32, refresh: u32) -> Result<(), String> {
+    blocking(move || crate::win32::displays::set_mode(&device, width, height, refresh)).await
+}
+
+#[tauri::command]
+pub async fn display_set_orientation(device: String, orientation: u32) -> Result<(), String> {
+    blocking(move || crate::win32::displays::set_orientation(&device, orientation)).await
+}
+
+/// "extend" | "clone" | "internal" | "external" (Win+P).
+#[tauri::command]
+pub async fn display_set_topology(topology: String) -> Result<(), String> {
+    blocking(move || crate::win32::displays::set_topology(&topology)).await
+}
+
+#[tauri::command]
+pub async fn display_set_primary(device: String) -> Result<(), String> {
+    blocking(move || crate::win32::displays::set_primary(&device)).await
+}
+
+#[tauri::command]
+pub async fn display_set_hdr(device: String, on: bool) -> Result<(), String> {
+    blocking(move || crate::win32::displays::set_hdr(&device, on)).await
+}
+
+#[tauri::command]
+pub fn display_confirm() {
+    crate::win32::displays::confirm();
+}
+
+#[tauri::command]
+pub async fn display_revert() -> Result<(), String> {
+    blocking(|| {
+        crate::win32::displays::revert();
+        Ok(())
+    })
+    .await
+}

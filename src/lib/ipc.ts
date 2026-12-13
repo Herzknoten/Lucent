@@ -299,6 +299,15 @@ export const ipc = {
   avSetAppRoute: (pids: number[], device: string | null) => invoke<void>("av_set_app_route", { pids, device }),
   avSetDucking: (mode: number) => invoke<void>("av_set_ducking", { mode }),
   avLevelsSubscribe: (on: boolean) => invoke<void>("av_levels_subscribe", { on }),
+  displaysState: () => invoke<DisplaysState>("displays_state"),
+  /** Layout changes undo themselves after 15 s unless `displayConfirm`. */
+  displaySetMode: (device: string, width: number, height: number, refresh: number) => invoke<void>("display_set_mode", { device, width, height, refresh }),
+  displaySetOrientation: (device: string, orientation: number) => invoke<void>("display_set_orientation", { device, orientation }),
+  displaySetTopology: (topology: string) => invoke<void>("display_set_topology", { topology }),
+  displaySetPrimary: (device: string) => invoke<void>("display_set_primary", { device }),
+  displaySetHdr: (device: string, on: boolean) => invoke<void>("display_set_hdr", { device, on }),
+  displayConfirm: () => invoke<void>("display_confirm"),
+  displayRevert: () => invoke<void>("display_revert"),
   bluetoothAudioConnect: (id: string, connect: boolean) => invoke<number>("bluetooth_audio_connect", { id, connect }),
   virtualDesktops: () => invoke<Desktops>("virtual_desktops"),
   /** index = go there; step = -1 / +1; neither = new desktop. */
@@ -487,4 +496,31 @@ export interface AvLevels {
   output: number;
   input: number;
   apps: Record<string, number>;
+}
+
+/** « Audio & Video » page, Video tab (`displays_state`). */
+export interface DisplayMonitor {
+  device: string;
+  name: string;
+  internal: boolean;
+  primary: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  refresh: number;
+  /** 0 landscape, 1 portrait, 2 landscape flipped, 3 portrait flipped. */
+  orientation: number;
+  resolutions: [number, number][];
+  refreshes: number[];
+  hdrSupported: boolean;
+  hdrOn: boolean;
+  brightnessId: string | null;
+  brightness: number | null;
+}
+export interface DisplaysState {
+  monitors: DisplayMonitor[];
+  topology: "extend" | "clone" | "internal" | "external" | "";
+  /** Seconds before the last display change undoes itself; 0 = none pending. */
+  pending: number;
 }
