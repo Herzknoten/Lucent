@@ -2474,7 +2474,14 @@ pub async fn sticky_set_out(app: AppHandle, id: String, out: bool) -> Result<Vec
 pub fn health_note(kinds: Vec<String>) {
     // Kinds only (« sync », « disk », …): no folder names or paths reach the log.
     let kinds: Vec<String> = kinds.into_iter().take(8).map(|k| k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(24).collect()).collect();
-    crate::win32::exit_log(&if kinds.is_empty() { "health: ok".to_string() } else { format!("health: {} items ({})", kinds.len(), kinds.join(", ")) });
+    let line = if kinds.is_empty() { "health: ok".to_string() } else { format!("health: {} items ({})", kinds.len(), kinds.join(", ")) };
+    // Every bar window runs its own health tile: one line per change for the whole app.
+    static LAST: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+    let mut last = LAST.lock();
+    if *last != line {
+        crate::win32::exit_log(&line);
+        *last = line;
+    }
 }
 
 /// Window layouts (build 135): `slot` is "desk" or "away". Returns how many windows were saved.
