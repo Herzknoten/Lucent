@@ -60,7 +60,7 @@ export function NowWidget({ span }: WidgetProps) {
 
   const timers = useMemo(() => readStoredTimers(nowMs), [nowMs]);
   const items = useMemo(
-    () => rankNow({ events: calendar.data?.events ?? null, tasks: [], taskTotal: 0, media, timers, call, sync }, nowMs),
+    () => rankNow({ events: calendar.data?.events ?? null, tasks: [], taskTotal: 0, media: null, timers, call, sync: null }, nowMs),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs, call, sync],
   );
@@ -196,15 +196,8 @@ export function NowWidget({ span }: WidgetProps) {
             .map((it) => (
               <PanelRow key={it.key} item={it} nowMs={nowMs} />
             ))}
-          {media.available && media.title && media.status === "Playing" && (
-            <div className="lb-row flex items-center gap-2.5 rounded-lg px-2 py-1.5">
-              <Music size={16} className="shrink-0 lb-muted" />
-              <div className="min-w-0 flex-1 truncate text-[12.5px]">
-                <span className="font-semibold">{media.title}</span>
-                {media.artist && <span className="lb-muted"> · {media.artist}</span>}
-              </div>
-            </div>
-          )}
+          {/* Build 137 (Richard: « restricted to meetings and scheduled events »): what plays and what syncs stay in
+              their own tiles, never here. */}
           {/* Meeting mode one click away even with no call (Richard, 2026-12-13: it was hidden in Bar extras). */}
           {!preview && !items.some((it) => it.kind === "call") && <MeetingSwitch />}
           {adding && (
