@@ -3,7 +3,7 @@
  * note, keep on top, color, back to the bar; the rest is the text. No data hub, no polling: the note arrives from
  * `sticky_list` and `stickies:changed`. Closing (×, Alt+F4) puts it back in the bar only.
  */
-import { Palette, Pin, Plus, X } from "lucide-react";
+import { Palette, Pin, Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { useI18n } from "../i18n";
 import { ipc, type Sticky } from "../lib/ipc";
@@ -40,6 +40,10 @@ export function StickyWindow() {
         </button>
         <button className="lb-sticky-btn" title={t("sticky.color")} aria-label={t("sticky.color")} aria-expanded={colors} onClick={() => setColors(!colors)}>
           <Palette size={13} />
+        </button>
+        {/* Build 142: delete from here too. It stays 7 days under « Recently deleted » in the bar's notes panel. */}
+        <button className="lb-sticky-btn" title={`${t("sticky.delete")} (kept 7 days in the bar's notes panel)`} aria-label={t("sticky.delete")} data-testid="sticky-window-delete" onClick={() => act(ipc.stickyDelete(note.id))}>
+          <Trash2 size={13} />
         </button>
         <button className="lb-sticky-btn" title={t("sticky.popIn")} aria-label={t("sticky.popIn")} onClick={() => act(ipc.stickySetOut(note.id, false))}>
           <X size={14} />

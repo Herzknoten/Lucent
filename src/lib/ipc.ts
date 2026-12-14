@@ -315,6 +315,10 @@ export const ipc = {
   stickyList: () => invoke<Sticky[]>("sticky_list"),
   stickySave: (note: Sticky) => invoke<Sticky[]>("sticky_save", { note }),
   stickyDelete: (id: string) => invoke<Sticky[]>("sticky_delete", { id }),
+  stickySetPinned: (id: string, pinned: boolean) => invoke<Sticky[]>("sticky_set_pinned", { id, pinned }),
+  stickyTrash: () => invoke<{ note: Sticky; deletedAt: number }[]>("sticky_trash"),
+  stickyUntrash: (id: string) => invoke<Sticky[]>("sticky_untrash", { id }),
+  stickyStack: () => invoke<number>("sticky_stack"),
   stickySetOut: (id: string, out: boolean) => invoke<Sticky[]>("sticky_set_out", { id, out }),
   stickyShowAll: () => invoke<number>("sticky_show_all"),
   windowLayoutSave: (slot: "desk" | "away") => invoke<number>("window_layout_save", { slot }),
@@ -403,6 +407,10 @@ export interface Sticky {
   onTop: boolean;
   bounds?: [number, number, number, number] | null;
   updated: number;
+  /** Build 142: kept at the top of the panel. */
+  pinned?: boolean;
+  /** Build 142: the meeting that was on when the note was made. */
+  context?: string;
 }
 
 export interface BrightnessSchedule {

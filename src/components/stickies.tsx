@@ -45,7 +45,25 @@ export function useStickies(enabled = true): [Sticky[] | null, (next: Sticky[]) 
  * The text of one note, editable. Local while typing (a broadcast of an older save never overwrites keystrokes),
  * saved 500 ms after the last one and when the editor goes away.
  */
-export function NoteText({ note, autoFocus, className, style, placeholder }: { note: Sticky; autoFocus?: boolean; className?: string; style?: React.CSSProperties; placeholder: string }) {
+/** What a note's toolbar can ask of its editor (build 142). */
+export interface NoteActions {
+  /** Sends the line the caret is on to Todoist and marks it « ↗ ». Resolves to what happened, for the button's hint. */
+  sendLine: () => Promise<"sent" | "empty" | "failed">;
+}
+
+/** Pure: the line holding `caret`, without a checklist box, and the text with that line marked as sent. */
+export function lineForTask(text: string, caret: number): { line: string; marked: string } {
+  const start = text.lastIndexOf("\n", Math.max(0, caret - 1)) + 1;
+  const endAt = text.indexOf("\n", caret);
+  const end = endAt < 0 ? text.length : endAt;
+  const raw = text.slice(start, end);
+  const line = raw.replace(/^[☐☑] /, "").replace(/ ↗$/, "").trim();
+  const marked = raw.endsWith(" ↗") || !line ? text : text.slice(0, start) + raw + " ↗" + text.slice(end);
+  return { line, marked };
+}
+
+export function NoteText({ note, autoFocus, className, style, placeholder, actions }: { note: Sticky; autoFocus?: boolean; className?: string; style?: React.CSSProperties; placeholder: string; actions?: React.MutableRefObject<NoteActions | null> }) {
+  const area = useRef<HTMLTextAreaElement | null>(null);
   const [text, setText] = useState(note.text);
   const dirty = useRef(false);
   const timer = useRef<number | undefined>(undefined);
@@ -66,9 +84,29 @@ export function NoteText({ note, autoFocus, className, style, placeholder }: { n
     void ipc.stickySave({ ...latest.current, text: textRef.current, updated: Date.now() }).catch(() => undefined);
   }, []);
   useEffect(() => flush, [flush]);
+  if (actions) {
+    actions.current = {
+      sendLine: async () => {
+        const { line, marked } = lineForTask(textRef.current, area.current?.selectionStart ?? textRef.current.length);
+        if (!line) return "empty";
+        try {
+          const r = await ipc.todoistQuickAdd(line);
+          if (r.error) return "failed";
+        } catch {
+          return "failed";
+        }
+        dirty.current = true;
+        setText(marked);
+        textRef.current = marked;
+        flush();
+        return "sent";
+      },
+    };
+  }
 
   return (
     <textarea
+      ref={area}
       autoFocus={autoFocus}
       value={text}
       placeholder={placeholder}

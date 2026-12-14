@@ -2465,6 +2465,28 @@ pub async fn sticky_delete(app: AppHandle, id: String) -> Result<Vec<crate::stic
     crate::stickies::delete(&app, &id)
 }
 
+#[tauri::command]
+pub async fn sticky_set_pinned(app: AppHandle, id: String, pinned: bool) -> Result<Vec<crate::stickies::Sticky>, String> {
+    crate::stickies::set_pinned(&app, &id, pinned)
+}
+
+/// Notes deleted in the last 7 days.
+#[tauri::command]
+pub async fn sticky_trash(app: AppHandle) -> Vec<crate::stickies::Trashed> {
+    crate::stickies::trash(&app)
+}
+
+#[tauri::command]
+pub async fn sticky_untrash(app: AppHandle, id: String) -> Result<Vec<crate::stickies::Sticky>, String> {
+    crate::stickies::untrash(&app, &id)
+}
+
+/// Lines the desktop notes up along the right edge of the main screen.
+#[tauri::command]
+pub async fn sticky_stack(app: AppHandle) -> usize {
+    crate::stickies::stack(&app)
+}
+
 /// On the desktop in its own window (`out`), or back in the bar only.
 #[tauri::command]
 pub async fn sticky_set_out(app: AppHandle, id: String, out: bool) -> Result<Vec<crate::stickies::Sticky>, String> {

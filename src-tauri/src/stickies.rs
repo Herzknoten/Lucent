@@ -33,6 +33,104 @@ pub struct Sticky {
     pub bounds: Option<[i32; 4]>,
     /// Unix ms of the last text change (newest first in the widget).
     pub updated: i64,
+    /// Build 142: kept at the top of the panel.
+    pub pinned: bool,
+    /// Build 142: the meeting that was on when the note was made (its calendar title), empty for none.
+    pub context: String,
+}
+
+/// A deleted note, kept 7 days (build 142, « Recently deleted »).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Trashed {
+    pub note: Sticky,
+    pub deleted_at: i64,
+}
+
+const TRASH_KEY: &str = "sticky_trash";
+const TRASH_MS: i64 = 7 * 24 * 3600 * 1000;
+const TRASH_MAX: usize = 50;
+
+/// Pure: the trash without entries older than 7 days, newest first, 50 at most.
+pub fn tidy_trash(mut trash: Vec<Trashed>, now: i64) -> Vec<Trashed> {
+    trash.retain(|t| now - t.deleted_at < TRASH_MS && valid_id(&t.note.id));
+    trash.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
+    trash.truncate(TRASH_MAX);
+    trash
+}
+
+fn load_trash(app: &AppHandle) -> Vec<Trashed> {
+    let raw = app.state::<crate::AppState>().db.kv_get(TRASH_KEY);
+    tidy_trash(raw.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(), chrono::Utc::now().timestamp_millis())
+}
+
+fn store_trash(app: &AppHandle, trash: &[Trashed]) {
+    if let Ok(text) = serde_json::to_string(trash) {
+        let _ = app.state::<crate::AppState>().db.kv_set(TRASH_KEY, &text);
+    }
+}
+
+pub fn trash(app: &AppHandle) -> Vec<Trashed> {
+    load_trash(app)
+}
+
+/// Brings a deleted note back, under a new id (the old id stays refused, see `DELETED`), in the bar only.
+pub fn untrash(app: &AppHandle, id: &str) -> Result<Vec<Sticky>, String> {
+    let _guard = TRASH_LOCK.lock();
+    let mut trash = load_trash(app);
+    let at = trash.iter().position(|t| t.note.id == id).ok_or("that note is no longer kept")?;
+    let mut note = trash.remove(at).note;
+    store_trash(app, &trash);
+    let now = chrono::Utc::now().timestamp_millis();
+    note.id = format!("{}-r{}", radix36(now as u64), now % 1000);
+    note.out = false;
+    note.updated = now;
+    save(app, note)
+}
+
+static TRASH_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn set_pinned(app: &AppHandle, id: &str, pinned: bool) -> Result<Vec<Sticky>, String> {
+    edit(app, |notes| {
+        notes.iter_mut().find(|n| n.id == id).ok_or("no such note")?.pinned = pinned;
+        Ok(())
+    })
+}
+
+/// Pure: where each note goes when stacked along the right edge of `area` (x, y, w, h): top to bottom, a new column
+/// to the left when one is full. Sizes are (w, h); `gap` between notes and to the edges.
+pub fn stack_positions(area: [i32; 4], sizes: &[(i32, i32)], gap: i32) -> Vec<(i32, i32)> {
+    let [ax, ay, aw, ah] = area;
+    let mut out = Vec::with_capacity(sizes.len());
+    let (mut right, mut y, mut col_w) = (ax + aw - gap, ay + gap, 0);
+    for &(w, h) in sizes {
+        if y > ay + gap && y + h > ay + ah - gap {
+            right -= col_w + gap;
+            y = ay + gap;
+            col_w = 0;
+        }
+        out.push(((right - w).max(ax), y));
+        y += h + gap;
+        col_w = col_w.max(w);
+    }
+    out
+}
+
+/// « Stack »: every note on the desktop lines up along the right edge of the main screen. Returns how many moved.
+pub fn stack(app: &AppHandle) -> usize {
+    let Ok(Some(monitor)) = app.primary_monitor() else { return 0 };
+    let (p, s) = (monitor.position(), monitor.size());
+    // Room for the bar at either edge.
+    let bar = (64.0 * monitor.scale_factor()) as i32;
+    let area = [p.x, p.y + bar, s.width as i32, s.height as i32 - 2 * bar];
+    let windows: Vec<WebviewWindow> = load(app).iter().filter(|n| n.out).filter_map(|n| app.get_webview_window(&label(&n.id))).collect();
+    let sizes: Vec<(i32, i32)> = windows.iter().map(|w| w.outer_size().map(|s| (s.width as i32, s.height as i32)).unwrap_or((260, 260))).collect();
+    let gap = (12.0 * monitor.scale_factor()) as i32;
+    for (w, (x, y)) in windows.iter().zip(stack_positions(area, &sizes, gap)) {
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+        let _ = w.show();
+    }
+    windows.len()
 }
 
 /// Plain identifiers only: the id becomes part of a window label and a URL.
@@ -135,6 +233,13 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<Vec<Sticky>, String> {
         }
         gone.push(id.to_string());
     }
+    // Kept 7 days when it has text.
+    if let Some(note) = load(app).into_iter().find(|n| n.id == id && !n.text.trim().is_empty()) {
+        let _guard = TRASH_LOCK.lock();
+        let mut trash = load_trash(app);
+        trash.insert(0, Trashed { note, deleted_at: chrono::Utc::now().timestamp_millis() });
+        store_trash(app, &tidy_trash(trash, chrono::Utc::now().timestamp_millis()));
+    }
     edit(app, |notes| {
         notes.retain(|n| n.id != id);
         Ok(())
@@ -173,7 +278,7 @@ pub fn new_on_desktop(app: &AppHandle) -> Result<(), String> {
     let now = chrono::Utc::now().timestamp_millis();
     let color = load(app).iter().max_by_key(|n| n.updated).map(|n| n.color.clone()).unwrap_or_else(|| "yellow".into());
     let id = format!("{}-k{}", radix36(now as u64), now % 1000);
-    save(app, Sticky { id: id.clone(), text: String::new(), color, out: false, on_top: false, bounds: None, updated: now })?;
+    save(app, Sticky { id: id.clone(), text: String::new(), color, out: false, on_top: false, bounds: None, updated: now, ..Default::default() })?;
     set_out(app, &id, true).map(|_| ())
 }
 
@@ -334,6 +439,24 @@ mod tests {
 
     fn note(id: &str, updated: i64) -> Sticky {
         Sticky { id: id.into(), text: "x".into(), color: "yellow".into(), updated, ..Default::default() }
+    }
+
+    #[test]
+    fn the_trash_keeps_seven_days() {
+        let day = 24 * 3600 * 1000;
+        let t = |id: &str, at: i64| Trashed { note: note(id, 0), deleted_at: at };
+        let kept = tidy_trash(vec![t("old", 0), t("a", 2 * day), t("b", 6 * day)], 8 * day);
+        assert_eq!(kept.iter().map(|k| k.note.id.as_str()).collect::<Vec<_>>(), vec!["b", "a"]);
+    }
+
+    #[test]
+    fn stacked_notes_go_down_the_right_edge_then_start_a_new_column() {
+        // Area 1000x600 at (0, 0), notes 200x250, gap 10: two fit in a column.
+        let p = stack_positions([0, 0, 1000, 600], &[(200, 250), (200, 250), (200, 250)], 10);
+        assert_eq!(p, vec![(790, 10), (790, 270), (580, 10)]);
+        assert_eq!(stack_positions([0, 0, 1000, 600], &[], 10), vec![]);
+        // A note taller than the screen still gets a place.
+        assert_eq!(stack_positions([0, 0, 300, 200], &[(100, 900)], 10), vec![(190, 10)]);
     }
 
     #[test]
