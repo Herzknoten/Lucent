@@ -671,9 +671,8 @@ pub fn start(callback: Callback) {
             // Build 96: a mute key for interviews and calls (Teams' Win+Alt+K only works inside Teams). Build 101: on the
             // laptop another app owns Win+Alt+M, so the first free one of these is taken and named in the mic toast.
             let choices = [
+                // Build 139 (Richard, 2026-12-13: « remove ctrl alt m or ctrl alt shift m »): no fallbacks any more.
                 (MOD_WIN | MOD_ALT, b'M', "Win+Alt+M"),
-                (MOD_CONTROL | MOD_ALT, b'M', "Ctrl+Alt+M"),
-                (MOD_CONTROL | MOD_ALT | MOD_SHIFT, b'M', "Ctrl+Alt+Shift+M"),
             ];
             let mut taken = Vec::new();
             for (mods, key, name) in choices {
@@ -700,7 +699,7 @@ pub fn start(callback: Callback) {
                 }
             }
             if MIC_HOTKEY.lock().is_none() {
-                super::exit_log("microphone mute hotkey: none free (Win+Alt+M, Ctrl+Alt+M, Ctrl+Alt+Shift+M all taken)");
+                super::exit_log("microphone mute hotkey: none (Win+Alt+M is taken by another app)");
             }
 
             // Out of context: Windows posts the event to this thread's queue, nothing is loaded
