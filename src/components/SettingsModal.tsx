@@ -200,7 +200,7 @@ function Section(props: { title: string; description?: string; children: ReactNo
           <h3 className="m-0 text-[13px] font-semibold">{props.title}</h3>
           {props.description && <p className="m-0 mt-0.5 text-[11.5px] lb-muted">{props.description}</p>}
         </div>
-        {props.aside ?? <span className="lgs-orb" aria-hidden="true" />}
+        {props.aside}
       </div>
       <div className="flex flex-col gap-1.5">{props.children}</div>
     </section>
@@ -2294,7 +2294,7 @@ export function SettingsModal() {
 
   return (
     <div className="flex h-full w-full">
-      <div className="lgs relative flex h-full w-full overflow-hidden rounded-[20px]" style={rootStyle} data-ambient={ambient.length > 0 ? "on" : "off"} data-backdrop={backdrop}>
+      <div className="lgs hz relative flex h-full w-full overflow-hidden rounded-[20px]" style={rootStyle} data-ambient={ambient.length > 0 ? "on" : "off"} data-backdrop={backdrop}>
         {/* Smoke over the whole window (stronger over bright desktops), music colours from the top edge. */}
         <div
           aria-hidden
@@ -2401,7 +2401,7 @@ export function SettingsModal() {
                     <button
                       key={id}
                       aria-current={active ? "page" : undefined}
-                      className={`lb-focus flex items-center gap-2.5 rounded-full border-none px-3 py-[7px] text-start text-[12.5px]${active ? " lb-glass-capsule" : ""}`}
+                      className={`hz-nav lb-focus relative flex items-center gap-2.5 rounded-full border-none px-3 py-[7px] text-start text-[12.5px]${active ? " lb-glass-capsule" : ""}`}
                       style={active ? { color: "var(--lb-text)", fontWeight: 650 } : { background: "transparent", color: "var(--lb-text)", fontWeight: 450 }}
                       onClick={() => setTab(id)}
                     >
@@ -2426,7 +2426,7 @@ export function SettingsModal() {
 
         {/* ------------------------------------------------ bento canvas */}
         <div className="lgs-main relative flex min-w-0 flex-1 flex-col">
-          <div data-tauri-drag-region className="flex items-center gap-3 pb-3 ps-2 pe-4 pt-5">
+          <div data-tauri-drag-region className="flex items-center gap-3 pb-3 ps-7 pe-4 pt-5">
             <h2 data-tauri-drag-region className="m-0 min-w-0 flex-1 truncate text-[20px] font-bold tracking-tight" style={{ textShadow: "var(--g-title-shadow)" }}>
               {t(current?.label ?? "settings.title")}
             </h2>
@@ -2434,7 +2434,7 @@ export function SettingsModal() {
               <X size={16} />
             </button>
           </div>
-          <div className="lb-thin-scroll flex-1 overflow-y-auto pb-20 ps-2 pe-4">
+          <div className="lb-thin-scroll flex-1 overflow-y-auto pb-4 ps-2 pe-4">
             {!settings ? (
               <div className="py-10 text-center lb-muted">{t("common.loading")}</div>
             ) : tab === "general" ? (
@@ -2462,10 +2462,8 @@ export function SettingsModal() {
             )}
           </div>
 
-          {/* floating action / status bar */}
-          <div
-            className="lgs-glass absolute bottom-3 start-2 end-4 flex items-center gap-3 rounded-full py-1.5 ps-1.5 pe-4"
-          >
+          {/* Build 145: a plain status bar under the page (it floated over the last row before). */}
+          <div className="hz-foot flex shrink-0 items-center gap-3 py-2 ps-5 pe-5">
             <button
               className={`${confirmReset ? "lgs-danger" : "lgs-btn"} lb-focus rounded-full border-none px-3 py-1.5 text-[12px] font-semibold`}
               disabled={!settings}

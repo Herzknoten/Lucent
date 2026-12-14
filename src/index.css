@@ -2755,3 +2755,203 @@ html[data-window="sticky"] body {
     animation: none;
   }
 }
+
+/* ---------------------------------------------------------------- Settings, build 145 (Richard: « not as good as
+   I want it to be »; same direction as the Start menu of 144): squarer, flatter, one accent colour, no gloss.
+   Everything here is scoped to `.lgs.hz` and only overrides looks. */
+.lgs.hz {
+  border-radius: 10px;
+  text-shadow: none;
+}
+.lgs.hz .lgs-side {
+  margin: 0;
+  border-radius: 0;
+  border: 0;
+  border-inline-end: 1px solid rgb(255 255 255 / 0.08);
+  background: rgb(22 24 30 / 0.96);
+  box-shadow: none;
+  padding: 14px 10px;
+}
+.lgs.hz .lgs-main {
+  margin: 0;
+  border-radius: 0;
+  background: rgb(16 18 23 / 0.97);
+  box-shadow: none;
+}
+.lgs.hz .lgs-main .lgs-glass {
+  border-radius: 8px;
+  border: 1px solid rgb(255 255 255 / 0.07);
+  background: rgb(255 255 255 / 0.035);
+  box-shadow: none;
+  padding: 16px 18px;
+}
+.lgs.hz .lgs-main h2 {
+  font-size: 18px;
+  font-weight: 650;
+  text-shadow: none !important;
+}
+/* Navigation: a quiet fill and an accent bar at the start edge, as in Windows Settings. */
+.lgs.hz .hz-nav {
+  border-radius: 6px;
+  transition: background-color 120ms ease;
+}
+.lgs.hz .hz-nav:hover {
+  background: rgb(255 255 255 / 0.06) !important;
+}
+.lgs.hz .hz-nav.lb-glass-capsule {
+  background: rgb(255 255 255 / 0.09) !important;
+  box-shadow: none;
+}
+.lgs.hz .hz-nav.lb-glass-capsule::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--set-accent, var(--lb-accent));
+  animation: hz-bar-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes hz-bar-in {
+  from {
+    transform: scaleY(0.2);
+    opacity: 0;
+  }
+}
+/* Fields: 6 px, flat. */
+.lgs.hz :is(input:not([type="range"], [type="checkbox"], [type="color"], .bg-transparent), select, textarea),
+.lgs.hz label:has(> input.bg-transparent) {
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.06);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.09), inset 0 -1px 0 rgb(255 255 255 / 0.16);
+  transition: box-shadow 140ms ease, background-color 140ms ease;
+}
+.lgs.hz :is(input:not([type="range"], [type="checkbox"], [type="color"], .bg-transparent), select, textarea):focus,
+.lgs.hz label:has(> input.bg-transparent):focus-within {
+  background: rgb(0 0 0 / 0.3);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12), inset 0 -2px 0 var(--set-accent, var(--lb-accent));
+}
+.lgs.hz select {
+  color-scheme: dark !important;
+}
+.lgs.hz select option {
+  color: #f8fafc;
+  background: #1c1f27;
+}
+.lgs.hz.lgs textarea {
+  border-radius: 6px;
+}
+/* Segmented control: a flat track, the chosen option a plain raised chip. */
+.lgs.hz .lgs-seg {
+  border-radius: 7px;
+  padding: 2px;
+  background: rgb(255 255 255 / 0.05);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+}
+.lgs.hz .lgs-seg > button {
+  border-radius: 5px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.lgs.hz .lgs-seg > button:hover:not(:disabled) {
+  scale: 1;
+  background: rgb(255 255 255 / 0.06);
+}
+.lgs.hz .lgs-seg > button[aria-checked="true"] {
+  background: rgb(255 255 255 / 0.14);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+}
+/* Buttons. */
+.lgs.hz :is(.lgs-btn, .lgs-primary, .lgs-violet, .lgs-danger) {
+  border-radius: 6px;
+  transition: background-color 140ms ease, transform 100ms ease;
+}
+.lgs.hz :is(.lgs-btn, .lgs-primary, .lgs-violet, .lgs-danger):hover:not(:disabled) {
+  scale: 1;
+}
+.lgs.hz :is(.lgs-btn, .lgs-primary, .lgs-violet, .lgs-danger):active:not(:disabled) {
+  transform: scale(0.97);
+}
+.lgs.hz .lgs-btn {
+  background: rgb(255 255 255 / 0.08);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+}
+.lgs.hz .lgs-btn:hover:not(:disabled) {
+  background: rgb(255 255 255 / 0.13);
+}
+.lgs.hz .lgs-primary {
+  background: var(--set-accent, var(--lb-accent));
+  box-shadow: none;
+}
+.lgs.hz .lgs-violet {
+  background: #7c3aed;
+  box-shadow: none;
+}
+.lgs.hz .lgs-danger {
+  background: #c42b1c;
+  box-shadow: none;
+}
+/* Switch: smaller, flat, the accent colour when on. */
+.lgs.hz .lgt-gel {
+  --lgt-h: 20px !important;
+  width: 40px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.55);
+  transition: box-shadow 160ms ease;
+}
+.lgs.hz .lgt-gel::before {
+  background: var(--set-accent, var(--lb-accent));
+  box-shadow: none;
+  transition: opacity 160ms ease;
+}
+.lgs.hz .lgt-gel[aria-checked="true"] {
+  box-shadow: none;
+}
+.lgs.hz .lgt-gel-thumb {
+  top: 4px;
+  inset-inline-start: 4px;
+  width: 12px;
+  height: 12px;
+  background: rgb(255 255 255 / 0.8);
+  box-shadow: none;
+  transition: translate 180ms cubic-bezier(0.16, 1, 0.3, 1), scale 120ms ease, background-color 160ms ease;
+}
+.lgs.hz .lgt-gel:hover:not(:disabled) .lgt-gel-thumb {
+  scale: 1.12;
+}
+.lgs.hz .lgt-gel[aria-checked="true"] .lgt-gel-thumb {
+  translate: 20px 0;
+  background: #fff;
+}
+[dir="rtl"] .lgs.hz .lgt-gel[aria-checked="true"] .lgt-gel-thumb {
+  translate: -20px 0;
+}
+/* Status bar under the page. */
+.lgs.hz .hz-foot {
+  border-top: 1px solid rgb(255 255 255 / 0.07);
+  background: rgb(0 0 0 / 0.18);
+}
+/* The page fades up when the tab changes. */
+.lgs.hz .lgs-main .lb-thin-scroll > * {
+  animation: hz-page-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes hz-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.lgs.hz .lgw-choice {
+  border-radius: 8px;
+  box-shadow: none;
+}
+.lgs.hz .lgw-choice[aria-checked="true"] {
+  border-color: var(--set-accent, var(--lb-accent));
+  background: color-mix(in srgb, var(--set-accent, var(--lb-accent)) 14%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lgs.hz .lgs-main .lb-thin-scroll > *,
+  .lgs.hz .hz-nav.lb-glass-capsule::before {
+    animation: none;
+  }
+}
