@@ -22,8 +22,9 @@ use crate::storage::secrets;
 use crate::storage::settings::Settings;
 
 pub const PROVIDERS: &[&str] = &[
-    "claude", "chatgpt", "gemini", "grok", "deepseek", "glm", "stripe", "polar", "dodo", "datafast", "gmail", "x",
-    "youtube", "instagram", "tiktok", "github", "leetcode", "api_counter", "weather", "calendar", "prayer",
+    // Build 140 (Richard, 2026-12-13): the creator and revenue providers (Stripe, Polar, Dodo, DataFast, X, YouTube,
+    // Instagram, TikTok, LeetCode, API counter) are gone from the app; nothing polls them any more.
+    "claude", "chatgpt", "gemini", "grok", "deepseek", "glm", "gmail", "github", "weather", "calendar", "prayer",
     "todoist", "github_prs", "ntfy", "stack_feeds",
 ];
 

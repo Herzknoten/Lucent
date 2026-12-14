@@ -152,23 +152,14 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: Tr
   { tab: "modules", label: "modules.title", hint: "modules.desc" },
   { tab: "widgets", label: "settings.pomodoroMinutes" },
   { tab: "accounts", label: "settings.localCli", hint: "settings.localCliHint" },
-  { tab: "integrations", label: "settings.leetcodeUser" },
   { tab: "integrations", label: "settings.githubUser", hint: "settings.githubUserHint" },
-  { tab: "integrations", label: "settings.xHandle" },
-  { tab: "integrations", label: "settings.youtubeChannel", hint: "settings.youtubeChannelHint" },
-  { tab: "integrations", label: "settings.instagramId", hint: "settings.instagramIdHint" },
-  { tab: "integrations", label: "settings.tiktokHandle", hint: "settings.tiktokHandleHint" },
   { tab: "integrations", label: "settings.gmailAddress", hint: "settings.gmailAddressHint" },
-  { tab: "integrations", label: "settings.endpointUrl" },
-  { tab: "integrations", label: "settings.jsonPath" },
-  { tab: "integrations", label: "settings.revenueGoal", hint: "settings.revenueGoalHint" },
   { tab: "integrations", label: "settings.deepseekBudget", hint: "settings.deepseekBudgetHint" },
   { tab: "integrations", label: "settings.grokBudget" },
   { tab: "automations", label: "settings.minutesBefore" },
   { tab: "automations", label: "settings.threshold" },
   { tab: "automations", label: "settings.critical" },
   { tab: "automations", label: "settings.horizon" },
-  { tab: "automations", label: "settings.milestones", hint: "settings.milestonesHint" },
   { tab: "automations", label: "settings.lookAhead" },
   { tab: "automations", label: "settings.keywords" },
   { tab: "automations", label: "settings.resetHistory", hint: "settings.resetHistoryHint" },
@@ -519,7 +510,7 @@ function BarFeaturesTab({ s }: { s: Settings }) {
         </Row>
       </Section>
       <CallDevices s={s} />
-      <Section title="Privacy" description="Presenting hides the content of private tiles (tasks, mail, sessions, revenue…) and keeps their shape.">
+      <Section title="Privacy" description="Presenting hides the content of private tiles (tasks, mail, sessions…) and keeps their shape.">
         <Row label="Presenting mode" hint="Ctrl+Alt+Shift+P from anywhere">
           <Toggle label="Presenting mode" checked={presenting} onChange={(v) => void ipc.setPresenting(v)} />
         </Row>
@@ -1100,14 +1091,7 @@ const AI_ACCOUNTS: AccountSpec[] = [
 ];
 
 const OTHER_ACCOUNTS: AccountSpec[] = [
-  { id: "stripe", name: "Stripe", fields: [{ name: "stripe_api_key", label: "account.stripe.key", hint: "rk_live_…" }] },
-  { id: "polar", name: "Polar", fields: [{ name: "polar_access_token", label: "account.polar.token" }] },
-  { id: "dodo", name: "Dodo Payments", fields: [{ name: "dodo_api_key", label: "account.apiKey" }] },
-  { id: "datafast", name: "DataFast", fields: [{ name: "datafast_api_key", label: "account.datafast.key", hint: "df_…" }] },
   { id: "gmail", name: "Gmail", fields: [{ name: "gmail_oauth_token", label: "account.gmail.oauth" }, { name: "gmail_app_password", label: "account.gmail.appPassword" }] },
-  { id: "x", name: "X", fields: [{ name: "x_bearer_token", label: "account.x.token" }] },
-  { id: "youtube", name: "YouTube", fields: [{ name: "youtube_api_key", label: "account.youtube.key" }] },
-  { id: "instagram", name: "Instagram", fields: [{ name: "instagram_access_token", label: "account.instagram.token" }] },
   { id: "github", name: "GitHub", fields: [{ name: "github_token", label: "account.github.token" }] },
 ];
 
@@ -1746,25 +1730,11 @@ function IntegrationsTab({ s }: { s: Settings }) {
   return (
     <Bento>
       <Section title={t("settings.handles")}>
-        <Row label={t("settings.leetcodeUser")}><CommitInput value={p.leetcodeUsername} onCommit={(v) => setP({ leetcodeUsername: v.trim() })} /></Row>
         <Row label={t("settings.githubUser")} hint={t("settings.githubUserHint")}><CommitInput value={p.githubUsername} onCommit={(v) => setP({ githubUsername: v.trim() })} /></Row>
-        <Row label={t("settings.xHandle")}><CommitInput value={p.xUsername} placeholder="@handle" onCommit={(v) => setP({ xUsername: v.trim() })} /></Row>
-        <Row label={t("settings.youtubeChannel")} hint={t("settings.youtubeChannelHint")}><CommitInput value={p.youtubeChannelId} onCommit={(v) => setP({ youtubeChannelId: v.trim() })} /></Row>
-        <Row label={t("settings.instagramId")} hint={t("settings.instagramIdHint")}><CommitInput value={p.instagramUserId} onCommit={(v) => setP({ instagramUserId: v.trim() })} /></Row>
-        <Row label={t("settings.tiktokHandle")} hint={t("settings.tiktokHandleHint")}><CommitInput value={p.tiktokUsername ?? ""} placeholder="@handle" onCommit={(v) => setP({ tiktokUsername: v.trim() })} /></Row>
         <Row label={t("settings.gmailAddress")} hint={t("settings.gmailAddressHint")}><CommitInput value={p.gmailAddress} onCommit={(v) => setP({ gmailAddress: v.trim() })} /></Row>
-      </Section>
-      <Section title={t("settings.apiCounter")} description={t("settings.apiCounterDesc")}>
-        <Row label={t("settings.endpointUrl")}><CommitInput width={280} value={p.apiCounterUrl} placeholder="https://api.example.com/stats" onCommit={(v) => setP({ apiCounterUrl: v.trim() })} /></Row>
-        <Row label={t("settings.jsonPath")}><CommitInput value={p.apiCounterJsonPath} placeholder="data.count" onCommit={(v) => setP({ apiCounterJsonPath: v.trim() })} /></Row>
-        <Row label={t("settings.label")}><CommitInput value={p.apiCounterLabel} onCommit={(v) => setP({ apiCounterLabel: v })} /></Row>
-        <div className="rounded-lg p-3" style={{ background: "var(--lb-card)" }}>
-          <SecretInput field={{ name: "api_counter_token", label: "settings.bearerToken" }} isSet={names.includes("api_counter_token")} onSaved={setNames} />
-        </div>
       </Section>
       <StackSection p={p} setP={setP} names={names} setNames={setNames} s={s} />
       <Section title={t("settings.goals")}>
-        <Row label={t("settings.revenueGoal")} hint={t("settings.revenueGoalHint")}><CommitInput type="number" width={110} value={p.revenueGoal} onCommit={(v) => setP({ revenueGoal: num(v, p.revenueGoal) })} /></Row>
         <Row label={t("settings.deepseekBudget")} hint={t("settings.deepseekBudgetHint")}><CommitInput type="number" width={110} value={p.deepseekBudget} onCommit={(v) => setP({ deepseekBudget: num(v, p.deepseekBudget) })} /></Row>
         <Row label={t("settings.grokBudget")}><CommitInput type="number" width={110} value={p.grokBudget} onCommit={(v) => setP({ grokBudget: num(v, p.grokBudget) })} /></Row>
       </Section>
@@ -1837,30 +1807,6 @@ function AutomationsTab({ s }: { s: Settings }) {
         </Row>
         <Row label={t("settings.horizon")}>
           <CommitInput type="number" width={70} value={a.aiLimitWarning.horizonHours} onCommit={(v) => setA({ aiLimitWarning: { ...a.aiLimitWarning, horizonHours: Math.max(1, Number(v) || 24) } })} />
-        </Row>
-      </Section>
-      <Section title={t("settings.rule3")} description={t("settings.rule3Desc")}>
-        <Row label={t("common.enabled")}>
-          <TestButton rule="revenueMilestone" />
-          <Toggle label={t("common.enabled")} checked={a.revenueMilestone.enabled} onChange={(v) => setA({ revenueMilestone: { ...a.revenueMilestone, enabled: v } })} />
-        </Row>
-        <Row label={t("settings.milestones")} hint={t("settings.milestonesHint")}>
-          <CommitInput
-            width={240}
-            value={a.revenueMilestone.milestones.join(", ")}
-            onCommit={(v) =>
-              setA({
-                revenueMilestone: {
-                  ...a.revenueMilestone,
-                  milestones: v
-                    .split(",")
-                    .map((x) => Number(x.replace(/[^0-9.]/g, "")))
-                    .filter((n) => Number.isFinite(n) && n > 0)
-                    .sort((x, y) => x - y),
-                },
-              })
-            }
-          />
         </Row>
       </Section>
       <Section title={t("settings.rule4")} description={t("settings.rule4Desc")}>

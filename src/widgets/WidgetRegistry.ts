@@ -18,7 +18,6 @@ import {
   Code,
   Cpu,
   Gpu,
-  DollarSign,
   FolderOpen,
   Globe,
   HardDrive,
@@ -35,7 +34,6 @@ import {
   Thermometer,
   Timer,
   ToggleRight,
-  Users,
   Watch,
   CloudSun,
   SunMedium,
@@ -56,12 +54,11 @@ import { smartFilter } from "../lib/smartSearch";
 import type { Capability, LayoutItem, Span, WidgetCategory, WidgetDefinition } from "../types/lucent";
 import { ChatGptWidget, ClaudeWidget, DeepSeekWidget, GeminiWidget, GlmWidget, GrokWidget } from "./AiUsageWidgets";
 import { CalendarWidget } from "./CalendarWidget";
-import { ApiCounterWidget, GithubWidget, LeetcodeWidget } from "./DevWidgets";
+import { GithubWidget } from "./DevWidgets";
 import { MediaController } from "./MediaController";
 import { PinnedRunningApps } from "./PinnedRunningApps";
-import { DataFastWidget, DodoWidget, PolarWidget, StripeWidget } from "./RevenueWidgets";
 import { ScreenTimeWidget } from "./ScreenTimeWidget";
-import { GmailWidget, InstagramWidget, TikTokWidget, XWidget, YouTubeWidget } from "./SocialMailWidgets";
+import { GmailWidget } from "./SocialMailWidgets";
 import {
   BatteryWidget,
   CpuWidget,
@@ -123,9 +120,8 @@ const CAPABILITIES: Record<string, Capability[]> = {
   "day-timeline": ["network:fetch"],
   clipboard: ["clipboard:read", "fs:appdata"],
   notes: ["fs:appdata"],
-  stripe: NET, polar: NET, dodo: NET, datafast: NET,
-  gmail: NET, x: NET, youtube: NET, instagram: NET, tiktok: NET,
-  github: NET, leetcode: NET, "api-counter": NET,
+  gmail: NET,
+  github: NET,
   todoist: NET, "pull-requests": NET, alerts: NET, "stack-feed": NET, "web-panel": ["network:fetch"],
   "quick-toggles": ["system:network", "system:devices"],
   network: ["system:network"],
@@ -166,20 +162,10 @@ const BASE_WIDGETS: Omit<WidgetDefinition, "capabilities">[] = [
   { id: "sticky", name: "Sticky notes", description: "Colored notes in the bar that you can put on the desktop and keep on top", category: "Today", sizes: S12, defaultSize: "1x1", icon: StickyNote, keywords: ["sticky", "post-it", "memo", "notes", "pense-bête"], component: StickyNotesWidget },
   { id: "notes", name: "Quick Notes", description: "Popover scratchpad saved as you type", category: "Today", sizes: S12, defaultSize: "1x1", icon: StickyNote, keywords: ["scratchpad", "memo"], component: QuickNotesWidget },
 
-  { id: "stripe", name: "Stripe", description: "30-day revenue, goal ring and sparkline", category: "Business", sizes: S123, defaultSize: "3x1", icon: DollarSign, keywords: ["payments", "mrr", "sales"], providerId: "stripe", component: StripeWidget },
-  { id: "polar", name: "Polar", description: "30-day revenue from Polar metrics", category: "Business", sizes: S123, defaultSize: "2x1", icon: DollarSign, keywords: ["payments", "sales"], providerId: "polar", component: PolarWidget },
-  { id: "dodo", name: "Dodo Payments", description: "30-day succeeded payments", category: "Business", sizes: S123, defaultSize: "2x1", icon: DollarSign, keywords: ["payments", "sales"], providerId: "dodo", component: DodoWidget },
-  { id: "datafast", name: "DataFast", description: "Attributed revenue from analytics", category: "Business", sizes: S123, defaultSize: "2x1", icon: DollarSign, keywords: ["analytics", "revenue"], providerId: "datafast", component: DataFastWidget },
 
   { id: "gmail", name: "Gmail", description: "Unread count and today's new mail", category: "Social", sizes: S12, defaultSize: "2x1", icon: Mail, keywords: ["email", "inbox"], providerId: "gmail", component: GmailWidget },
-  { id: "x", name: "X", description: "Live follower counter", category: "Social", sizes: S12, defaultSize: "1x1", icon: Users, keywords: ["twitter", "followers"], providerId: "x", component: XWidget },
-  { id: "youtube", name: "YouTube", description: "Live subscriber counter", category: "Social", sizes: S12, defaultSize: "1x1", icon: Users, keywords: ["subscribers", "channel"], providerId: "youtube", component: YouTubeWidget },
-  { id: "instagram", name: "Instagram", description: "Live follower counter", category: "Social", sizes: S12, defaultSize: "1x1", icon: Users, keywords: ["followers", "ig"], providerId: "instagram", component: InstagramWidget },
-  { id: "tiktok", name: "TikTok", description: "Live follower counter", category: "Social", sizes: S12, defaultSize: "1x1", icon: Users, keywords: ["followers", "tiktok"], providerId: "tiktok", component: TikTokWidget },
 
   { id: "github", name: "GitHub", description: "52-week contribution heatmap + notifications", category: "Developer", sizes: S123, defaultSize: "3x1", icon: Code, keywords: ["contributions", "commits", "notifications"], providerId: "github", component: GithubWidget },
-  { id: "leetcode", name: "LeetCode", description: "Problems solved and daily streak", category: "Developer", sizes: S12, defaultSize: "2x1", icon: Code, keywords: ["algorithms", "streak"], providerId: "leetcode", component: LeetcodeWidget },
-  { id: "api-counter", name: "API Counter", description: "Any JSON endpoint metric", category: "Developer", sizes: S12, defaultSize: "1x1", icon: Activity, keywords: ["webhook", "metric", "json"], providerId: "api_counter", component: ApiCounterWidget },
 
   { id: "now", name: "Now", description: "One slot for what matters now: the next meeting, a running timer, your top Todoist task, the music", category: "Today", sizes: S12, defaultSize: "2x1", icon: Sparkle, keywords: ["now", "next", "todoist", "meeting", "timer", "live", "island"], component: NowWidget },
   { id: "syncfit", name: "syncfit", description: "Files on their way to your server: what is still arriving, the last send and why anything was not sent; drop files on it to send", category: "Files", sizes: S12, defaultSize: "1x1", icon: FolderSync, keywords: ["syncfit", "send", "rec-dev", "syncthing", "upload", "queue"], component: SyncfitWidget },
