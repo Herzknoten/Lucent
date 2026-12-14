@@ -1,6 +1,6 @@
 /**
  * Shared building blocks for the control center's sub-pages (Audio & video, the agent inbox, …), so the pages
- * added since build 90 read like the original Lucent panels: cards with a clear header, one type scale (12 px
+ * added since build 90 read like the original Herzbar panels: cards with a clear header, one type scale (12 px
  * titles, 11.5 px rows, 10.5 px hints), switches instead of raw checkboxes, styled dropdowns, sliders with a
  * value readout, and a sentence where a feature is missing instead of rows that silently vanish.
  * Styles: `.lb-pcard`, `.lb-switch`, `.lb-select`, `.lb-seg` in index.css.

@@ -13,7 +13,7 @@
 //! 3. Windows 10 (and Windows 11 before `NotifyIconSettings`): the same history in Explorer's
 //!    `TrayNotify\IconStreams` registry value (`parse_icon_streams`). Explorer writes it back when
 //!    it exits, so an app seen for the very first time joins the list after the next sign-in.
-//!    Lucent never reads another process's memory: registry, process list and UIA only.
+//!    Herzbar never reads another process's memory: registry, process list and UIA only.
 //!
 //! Icons: the executable's (SHGetFileInfo, bounded LRU), else one of the app's window icons
 //! (WM_GETICON / GCLP_HICON), else the shell's `IconSnapshot`; with none the dock draws a fallback
@@ -692,7 +692,7 @@ fn main_window(windows: &[ProcWindow], visible: bool) -> Option<ProcWindow> {
         .cloned()
 }
 
-/// Tray frameworks whose hidden icon host window has a fixed, public callback message, so Lucent can post the
+/// Tray frameworks whose hidden icon host window has a fixed, public callback message, so Herzbar can post the
 /// same left click the shell would, without the shell (its icon table lives in Explorer's memory, never read).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayHost {
@@ -773,7 +773,7 @@ fn host_rank(host: TrayHost) -> u8 {
 }
 
 /// Post a left click to the app's tray icon host, as the shell would: `AllowSetForegroundWindow` first so the app may
-/// raise its window, `PostMessageW` only (a hung app never blocks Lucent). False when no known host exists or Windows
+/// raise its window, `PostMessageW` only (a hung app never blocks Herzbar). False when no known host exists or Windows
 /// refused the post (an elevated app: UIPI), and when nothing of the app showed within `CLICK_ANSWER` (wrong host
 /// guessed, or an app that opens on double-click only): the caller then tries its next way.
 fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> Option<Vec<isize>> {
@@ -844,14 +844,14 @@ pub fn wait_closed(shown: &[isize], max: Duration) {
         if !open {
             return;
         }
-        // The expanded tray card is a topmost Lucent window that is re-raised when it updates, so a
+        // The expanded tray card is a topmost Herzbar window that is re-raised when it updates, so a
         // menu opened from it can land behind it. Keep the menu on top while it is open.
         raise_menus(shown);
         std::thread::sleep(Duration::from_millis(120));
     }
 }
 
-/// Bring the app's menu windows to the top of the topmost band, above Lucent's own windows. Only
+/// Bring the app's menu windows to the top of the topmost band, above Herzbar's own windows. Only
 /// windows that are already topmost (menus are: class #32768, and Qt / Electron popup menus) are
 /// touched: a normal window is never made topmost by this.
 fn raise_menus(shown: &[isize]) {
@@ -868,7 +868,7 @@ fn raise_menus(shown: &[isize]) {
 }
 
 /// Open the app's own tray menu; Ok(the menu's windows) to wait on, Err("menu-unavailable") when the app
-/// has no known tray host or did not answer (the dock shows Lucent's menu instead).
+/// has no known tray host or did not answer (the dock shows Herzbar's menu instead).
 pub fn open_menu(id: &str) -> Result<Vec<isize>, String> {
     let target = target_by_id(id)?;
     if target.pids.is_empty() {
@@ -1010,7 +1010,7 @@ pub fn act(id: &str, action: Action) -> Result<Outcome, String> {
     }
     match action {
         Action::Open | Action::Settings => open_target(&target),
-        // No known tray host (or the app ignored the click): the dock shows Lucent's own menu instead.
+        // No known tray host (or the app ignored the click): the dock shows Herzbar's own menu instead.
         Action::Menu => {
             if target.pids.is_empty() {
                 return Err("this app is no longer running".into());
@@ -1190,10 +1190,10 @@ mod tests {
             assert!(!is_shell_owned(&t.exe.to_ascii_lowercase()));
             assert!(!t.name.is_empty(), "{}", t.exe);
         }
-        // The dev / release binary is lucent.exe, the bundled app Lucent.exe.
+        // The dev / release binary is lucent.exe, the bundled app Herzbar.exe.
         let is_app = |p: &str| p.ends_with("\\lucent.exe") || p.ends_with("\\lucent.exe");
         if procs.iter().any(|p| is_app(p)) {
-            assert!(icons.iter().any(|t| is_app(&t.exe.to_ascii_lowercase())), "a running Lucent must list itself");
+            assert!(icons.iter().any(|t| is_app(&t.exe.to_ascii_lowercase())), "a running Herzbar must list itself");
         }
         assert!(act("no-such-id", Action::Open).is_err());
     }

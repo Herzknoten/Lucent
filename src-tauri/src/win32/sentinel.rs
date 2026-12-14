@@ -67,12 +67,12 @@ pub enum SentinelEvent {
     TaskbarRecreated,
     /// A volume arrived or left (WM_DEVICECHANGE): the USB widget re-lists its drives.
     DevicesChanged,
-    /// The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent.
+    /// The laptop panel's brightness changed outside Herzbar (Fn keys, Windows' slider), in percent.
     BrightnessChanged(u32),
     ForegroundChanged(isize),
-    /// Alt+Space (`searchHotkey`): open Lucent search.
+    /// Alt+Space (`searchHotkey`): open Herzbar search.
     SearchHotkey,
-    /// Ctrl+Alt+Shift+B: snapshot Lucent's state, then open the bug report.
+    /// Ctrl+Alt+Shift+B: snapshot Herzbar's state, then open the bug report.
     BugReportHotkey,
     /// Ctrl+Alt+Shift+P: presenting mode on / off.
     PresentingHotkey,
@@ -157,7 +157,7 @@ fn keyboard_event(hwnd: HWND, burst: Burst) {
 /// winuser.h: HSHELL_LANGUAGE.
 const HSHELL_LANGUAGE: usize = 8;
 
-/// Something switched the keyboard from inside Lucent (the tile's list): read once.
+/// Something switched the keyboard from inside Herzbar (the tile's list): read once.
 pub fn keyboard_nudge() {
     let hwnd = HWND_SENTINEL.load(Ordering::SeqCst);
     if hwnd != 0 {
@@ -350,7 +350,7 @@ static THREAD_ID: AtomicU32 = AtomicU32::new(0);
 /// The sentinel window (0 = not running yet), for messages from other threads.
 static HWND_SENTINEL: AtomicIsize = AtomicIsize::new(0);
 
-/// The sentinel's window (0 before it is up): a window of Lucent's own that is always there.
+/// The sentinel's window (0 before it is up): a window of Herzbar's own that is always there.
 pub fn window() -> isize {
     HWND_SENTINEL.load(Ordering::SeqCst)
 }
@@ -483,7 +483,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if let Some(next) = follow.get(step) {
                 schedule_keyboard_read(hwnd, next - follow[step - 1]);
             } else if step == follow.len() {
-                // The burst's last read, in the diagnostics log: what Lucent saw, to compare with the app's own.
+                // The burst's last read, in the diagnostics log: what Herzbar saw, to compare with the app's own.
                 crate::diagnostics::action("keyboard", &super::telemetry::keyboard_probe(&label));
             }
             publish_keyboard(label);

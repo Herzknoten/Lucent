@@ -1,5 +1,5 @@
 //! Windows' « Power mode » (Settings › System › Power & battery) for the Battery panel (Richard, 2026-12-10: « look
-//! into what's going on with the laptop mode, Dell Optimizer and the battery settings, and embed it into Lucent »).
+//! into what's going on with the laptop mode, Dell Optimizer and the battery settings, and embed it into Herzbar »).
 //! His laptop sat on « Best power efficiency » plugged in AND on battery, which throttles it at the desk.
 //!
 //! The mode is a power-scheme overlay: Windows keeps one for mains and one for battery

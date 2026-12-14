@@ -484,7 +484,7 @@ function CallDevices({ s }: { s: Settings }) {
     </Row>
   );
   return (
-    <Section title="Call devices" description="When a call starts, Lucent switches to these. When it ends, the ones you had before come back.">
+    <Section title="Call devices" description="When a call starts, Herzbar switches to these. When it ends, the ones you had before come back.">
       {pick("Microphone", mixer?.inputs ?? [], s.callInput ?? "", (id) => update((x) => ({ ...x, callInput: id })))}
       {pick("Speakers or headset", mixer?.outputs ?? [], s.callOutput ?? "", (id) => update((x) => ({ ...x, callOutput: id })))}
     </Section>
@@ -625,7 +625,7 @@ function GeneralTab({ s }: { s: Settings }) {
         <Row label="Highlight the session window after jumping" hint="Win+Alt+C or a session click: an amber ring around that window until you type, click or scroll in it.">
           <Toggle label="Highlight the session window after jumping" checked={s.highlightAfterJump !== false} onChange={(v) => update((x) => ({ ...x, highlightAfterJump: v }))} />
         </Row>
-        <Row label="Sync my edits notices" hint="A short toast when Lucent sends a deck's edits through Syncthing (« Sync my edits »), and when they are synced.">
+        <Row label="Sync my edits notices" hint="A short toast when Herzbar sends a deck's edits through Syncthing (« Sync my edits »), and when they are synced.">
           <Toggle label="Sync my edits notices" checked={s.syncPauseToasts !== false} onChange={(v) => update((x) => ({ ...x, syncPauseToasts: v }))} />
         </Row>
         <Row label="Music visualizer" hint="Live bars from what is playing in the music tile, its flyout and the floating player, and a pulse with the bass. Off in Mode économie.">
@@ -665,7 +665,7 @@ function GeneralTab({ s }: { s: Settings }) {
         <Row label={t("settings.winKeySearch")} hint={t("settings.winKeySearchHint")}>
           <Toggle label={t("settings.winKeySearch")} checked={s.winKeySearch === true} onChange={(v) => update((x) => ({ ...x, winKeySearch: v, winKeyMenu: v ? false : x.winKeyMenu }))} />
         </Row>
-        <Row label="Win+1 … Win+0 open the bar's apps" hint="Like the Windows taskbar, whether or not the Windows key opens the Lucent menu">
+        <Row label="Win+1 … Win+0 open the bar's apps" hint="Like the Windows taskbar, whether or not the Windows key opens the Herzbar menu">
           <Toggle label="Win+number opens the bar's apps" checked={s.winKeyDigits !== false} onChange={(v) => update((x) => ({ ...x, winKeyDigits: v }))} />
         </Row>
         <SearchHotkeyRow on={s.searchHotkey === true} />
@@ -1521,7 +1521,7 @@ function GoogleCalendarSection() {
   return (
     <Section
       title="Google Calendar"
-      description="Your schedule in the clock's flyout and on the bar's timeline, read-only. Sign-in happens in your browser; Lucent keeps only an encrypted sign-in token."
+      description="Your schedule in the clock's flyout and on the bar's timeline, read-only. Sign-in happens in your browser; Herzbar keeps only an encrypted sign-in token."
     >
       {status && (!status.hasClient || editing) ? (
         <div className="flex flex-col gap-2">
@@ -1530,7 +1530,7 @@ function GoogleCalendarSection() {
               <span className="min-w-0 flex-1">
                 <span className="block font-semibold">Use the Daily Dashboard's Google client</span>
                 <span className="block truncate lb-muted" title={dashboard}>
-                  Same client, your own sign-in (pick your Penn account). Lucent keeps a separate token.
+                  Same client, your own sign-in (pick your Penn account). Herzbar keeps a separate token.
                 </span>
               </span>
               <button className="lgs-primary lb-focus shrink-0 rounded-lg border-none px-3 py-1.5 text-[12px] font-semibold" disabled={busy} onClick={() => void run(async () => { await ipc.importGoogleClient(null); setEditing(false); })}>
@@ -1862,7 +1862,7 @@ function CustomCss({ value }: { value: string }) {
   );
 }
 
-const ISSUES_URL = "https://github.com/Ayoub-Yone/Lucent/issues/new";
+const ISSUES_URL = "https://github.com/Herzknoten/Lucent/issues/new";
 /** GitHub refuses an issue body over 65 536 characters. */
 const ISSUE_BODY_MAX = 60_000;
 
@@ -1870,7 +1870,7 @@ const ISSUE_BODY_MAX = 60_000;
 function reportMarkdown(what: string, steps: string, snapshot: Record<string, unknown>): string {
   const pretty = JSON.stringify(snapshot, null, 2);
   const head = ["### What happened", what.trim() || "_(not filled in)_", "", "### Steps to reproduce", steps.trim() || "_(not filled in)_", ""];
-  const tail = (json: string) => ["<details><summary>System & Lucent State Snapshot</summary>", "", "```json", json, "```", "", "</details>"];
+  const tail = (json: string) => ["<details><summary>System & Herzbar State Snapshot</summary>", "", "```json", json, "```", "", "</details>"];
   const full = [...head, ...tail(pretty)].join("\n");
   return full.length <= ISSUE_BODY_MAX ? full : [...head, ...tail(JSON.stringify(snapshot))].join("\n");
 }
@@ -2052,7 +2052,7 @@ function AdvancedTab({ s }: { s: Settings }) {
   );
 }
 
-/** Quiet updates (build 98): Lucent builds each push itself and waits for a click on the bar's chip. */
+/** Quiet updates (build 98): Herzbar builds each push itself and waits for a click on the bar's chip. */
 function QuietUpdatesSection() {
   const { t } = useI18n();
   const state = useUpdateState();
@@ -2246,7 +2246,7 @@ export function SettingsModal() {
     return () => window.clearTimeout(timer);
   }, [settings]);
 
-  // An answer stays a few seconds; « Installing… » stays until the installer closes Lucent.
+  // An answer stays a few seconds; « Installing… » stays until the installer closes Herzbar.
   useEffect(() => {
     if (!updateCheck || updateCheck.checking || updateCheck.installing) return;
     const timer = window.setTimeout(() => setUpdateCheck(null), 5000);
@@ -2312,7 +2312,7 @@ export function SettingsModal() {
         >
           <div data-tauri-drag-region className="flex items-center gap-2 px-1 pt-0.5">
             <img src={appIconUrl(settings?.theme)} alt="" width={26} height={26} className="rounded-[7px]" draggable={false} />
-            <span data-tauri-drag-region className="text-[15px] font-bold tracking-tight">Lucent</span>
+            <span data-tauri-drag-region className="text-[15px] font-bold tracking-tight">Herzbar</span>
             <button
               type="button"
               onClick={checkUpdate}

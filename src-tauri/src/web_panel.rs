@@ -7,8 +7,8 @@
 //!   `IDLE_DESTROY` hidden so it does not hold memory all day. Cookies stay in the WebView2
 //!   profile, so sign-ins (SSO, Cloudflare Access, …) survive both.
 //! * The page is remote content: no capability lists this label (no Tauri IPC), and the `glass`
-//!   and `wgmedia` protocols refuse it (lib.rs), so it can read none of Lucent's resources.
-//! * Alt+F4 hides it (lib.rs): closing the panel never quits Lucent.
+//!   and `wgmedia` protocols refuse it (lib.rs), so it can read none of Herzbar's resources.
+//! * Alt+F4 hides it (lib.rs): closing the panel never quits Herzbar.
 
 use std::time::{Duration, Instant};
 
@@ -137,14 +137,14 @@ pub fn toggle(app: &AppHandle, from: &WebviewWindow, url: &str, anchor_css: Rect
 fn build(app: &AppHandle, url: Url) -> Result<WebviewWindow, String> {
     crate::win32::dwm_guard::trace("web panel create", 0);
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
-        .title("Lucent web panel")
+        .title("Herzbar web panel")
         .decorations(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(true)
         .shadow(true)
         .visible(false);
-    // Same WebView2 environment as every other Lucent window (shared user-data folder): different
+    // Same WebView2 environment as every other Herzbar window (shared user-data folder): different
     // browser arguments would make WebView2 refuse to create this one.
     if let Some(args) = crate::win32::window_manager::shared_browser_args(app) {
         builder = builder.additional_browser_args(&args);

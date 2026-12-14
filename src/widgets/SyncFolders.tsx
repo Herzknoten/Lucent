@@ -1,7 +1,7 @@
 // Syncthing's folders without its web page (Richard, 2026-12-10: « replaces the syncthing website … pause and restart
 // that specific folder for a deck sync when im editing a deck on powerpoint »; « add folders remove organize as well »).
 // Opened from the syncfit flyout. All changes go through win32/syncthing.rs (the REST API); syncfit's own folders are
-// shown locked and the backend refuses to change them. Order, pins and groups are Lucent's own (Syncthing has none).
+// shown locked and the backend refuses to change them. Order, pins and groups are Herzbar's own (Syncthing has none).
 
 import { ChevronDown, ChevronUp, FolderOpen, GripVertical, Lock, Pause, Pin, Play, Plus, Presentation, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -58,7 +58,7 @@ export function folderState(f: SyncthingFolder): { text: string; tone?: "amber" 
   return { text: f.state === "unknown" ? "Waiting for Syncthing" : f.state };
 }
 
-/** Pinned first, then by group (in the group list's order, ungrouped last), then Lucent's order, then by name. */
+/** Pinned first, then by group (in the group list's order, ungrouped last), then Herzbar's order, then by name. */
 export function arrange(folders: SyncthingFolder[], o: Organize): { group: string | null; folders: SyncthingFolder[] }[] {
   const rank = (f: SyncthingFolder) => {
     const i = o.order.indexOf(f.id);
@@ -322,7 +322,7 @@ function EditFolder(props: {
         <span>
           Sync my edits
           <span className="block text-[10.5px] lb-faint">
-            While PowerPoint (or Word, Excel) has a file from here open, Lucent rescans it as soon as OneDrive writes your edits to this PC, and again after you close it. Nothing is paused. OneDrive saves AutoSave edits here every so often or when you close the file, so save and close sends them out fastest.
+            While PowerPoint (or Word, Excel) has a file from here open, Herzbar rescans it as soon as OneDrive writes your edits to this PC, and again after you close it. Nothing is paused. OneDrive saves AutoSave edits here every so often or when you close the file, so save and close sends them out fastest.
           </span>
         </span>
         <input

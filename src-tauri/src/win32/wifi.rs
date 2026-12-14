@@ -1,7 +1,7 @@
 //! « Wi-Fi … » list in the Start menu quick settings: nearby networks through the native WLAN API
 //! (wlanapi.dll, Windows Vista+), connect to a network Windows already has a profile for (or an open
 //! one), disconnect. A secured network without a saved profile needs its password: the UI sends the user
-//! to Windows' own Wi-Fi page instead (Lucent never handles Wi-Fi keys).
+//! to Windows' own Wi-Fi page instead (Herzbar never handles Wi-Fi keys).
 //!
 //! Windows 11 24H2+ hides SSIDs from desktop apps that lack location access: the list call then fails
 //! with ERROR_ACCESS_DENIED and the UI offers the location privacy page.
@@ -167,8 +167,8 @@ pub fn psk_profile_xml(ssid: &str, auth: i32, cipher: i32, key: &str) -> Result<
     ))
 }
 
-/// Connect to a secured network with the password typed in Lucent: Windows saves the profile (encrypting the key,
-/// as it does for its own menu) and connects with it. Lucent keeps nothing.
+/// Connect to a secured network with the password typed in Herzbar: Windows saves the profile (encrypting the key,
+/// as it does for its own menu) and connects with it. Herzbar keeps nothing.
 pub fn connect_with_key(ssid: &str, key: &str) -> Result<(), String> {
     let wlan = Wlan::open()?;
     let all = wlan.networks()?;

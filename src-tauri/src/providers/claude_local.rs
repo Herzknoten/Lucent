@@ -307,7 +307,7 @@ pub fn cloud_id(v: &str) -> bool {
 }
 
 /// Every Claude config folder's `sessions`: `~/.claude` and the other accounts' `~/.claude-<name>` (each used through
-/// CLAUDE_CONFIG_DIR in its own shell, which Lucent does not see), plus CLAUDE_CONFIG_DIR if Lucent has one.
+/// CLAUDE_CONFIG_DIR in its own shell, which Herzbar does not see), plus CLAUDE_CONFIG_DIR if Herzbar has one.
 fn sessions_dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {

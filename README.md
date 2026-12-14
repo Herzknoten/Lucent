@@ -1,4 +1,8 @@
-# Lucent
+# Herzbar
+
+> Herzbar is Herzknoten's bar for Windows. It began as a fork of [Lucent](https://github.com/Ayoub-Yone/Lucent) by Ayoub-Yone (MIT) and was renamed in build 2.1.5-143; the first start copies settings, layout, notes and pins from `%APPDATA%\lucent`. The text below is upstream's README and still describes Lucent.
+
+# Lucent (upstream README)
 
 > **This fork (Herzknoten/Lucent)** adds a "Stack" widget category and a Windows-style bar layout on top of upstream Lucent:
 >

@@ -218,7 +218,7 @@ function UsageDetail({ id, name, data, now, onClose }: { id: ProviderId; name: s
           ) : usageSeries.length > 1 ? (
             <PanelGraph values={usageSeries} max={100} color={usageColor(chart.percent, GREEN)} caption={`${chart.label} usage, ${GRAPH_RANGES.find((r) => r.value === range)?.caption ?? ""}`} />
           ) : (
-            <div className="py-3 text-center text-[11.5px] lb-muted">Collecting: this fills in as Lucent records usage.</div>
+            <div className="py-3 text-center text-[11.5px] lb-muted">Collecting: this fills in as Herzbar records usage.</div>
           )}
         </section>
       )}

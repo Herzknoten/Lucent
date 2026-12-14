@@ -52,9 +52,9 @@ const TABLE: [[&str; 8]; 14] = [
         "Restaurer la barre des tâches",
         "Restaurer la barre des tâches et quitter",
         "Ajouter des widgets",
-        "Paramètres Lucent",
+        "Paramètres Herzbar",
         "Barre des tâches Windows restaurée",
-        "Ctrl + Alt + Maj + R · Lucent reste ouvert",
+        "Ctrl + Alt + Maj + R · Herzbar reste ouvert",
     ],
     // en
     [
@@ -63,9 +63,9 @@ const TABLE: [[&str; 8]; 14] = [
         "Restore Windows Taskbar",
         "Restore Windows Taskbar & Quit",
         "Add Widgets",
-        "Lucent Settings",
+        "Herzbar Settings",
         "Windows taskbar restored",
-        "Ctrl + Alt + Shift + R · Lucent keeps running",
+        "Ctrl + Alt + Shift + R · Herzbar keeps running",
     ],
     // es
     [
@@ -74,9 +74,9 @@ const TABLE: [[&str; 8]; 14] = [
         "Restaurar la barra de tareas",
         "Restaurar la barra de tareas y salir",
         "Añadir widgets",
-        "Configuración de Lucent",
+        "Configuración de Herzbar",
         "Barra de tareas de Windows restaurada",
-        "Ctrl + Alt + Mayús + R · Lucent sigue abierto",
+        "Ctrl + Alt + Mayús + R · Herzbar sigue abierto",
     ],
     // de
     [
@@ -85,9 +85,9 @@ const TABLE: [[&str; 8]; 14] = [
         "Taskleiste wiederherstellen",
         "Taskleiste wiederherstellen und beenden",
         "Widgets hinzufügen",
-        "Lucent-Einstellungen",
+        "Herzbar-Einstellungen",
         "Windows-Taskleiste wiederhergestellt",
-        "Strg + Alt + Umschalt + R · Lucent läuft weiter",
+        "Strg + Alt + Umschalt + R · Herzbar läuft weiter",
     ],
     // tr
     [
@@ -96,9 +96,9 @@ const TABLE: [[&str; 8]; 14] = [
         "Görev çubuğunu geri yükle",
         "Görev çubuğunu geri yükle ve çık",
         "Widget ekle",
-        "Lucent Ayarları",
+        "Herzbar Ayarları",
         "Windows görev çubuğu geri yüklendi",
-        "Ctrl + Alt + Shift + R · Lucent çalışmaya devam ediyor",
+        "Ctrl + Alt + Shift + R · Herzbar çalışmaya devam ediyor",
     ],
     // ar
     [
@@ -107,9 +107,9 @@ const TABLE: [[&str; 8]; 14] = [
         "استعادة شريط المهام",
         "استعادة شريط المهام والخروج",
         "إضافة أدوات",
-        "إعدادات Lucent",
+        "إعدادات Herzbar",
         "تمت استعادة شريط مهام Windows",
-        "Ctrl + Alt + Shift + R · يبقى Lucent قيد التشغيل",
+        "Ctrl + Alt + Shift + R · يبقى Herzbar قيد التشغيل",
     ],
     // ja
     [
@@ -118,9 +118,9 @@ const TABLE: [[&str; 8]; 14] = [
         "タスクバーを元に戻す",
         "タスクバーを元に戻して終了",
         "ウィジェットを追加",
-        "Lucent の設定",
+        "Herzbar の設定",
         "Windows のタスクバーを元に戻しました",
-        "Ctrl + Alt + Shift + R · Lucent は動作を続けます",
+        "Ctrl + Alt + Shift + R · Herzbar は動作を続けます",
     ],
     // pt (Brasil)
     [
@@ -129,9 +129,9 @@ const TABLE: [[&str; 8]; 14] = [
         "Restaurar a barra de tarefas",
         "Restaurar a barra de tarefas e sair",
         "Adicionar widgets",
-        "Configurações do Lucent",
+        "Configurações do Herzbar",
         "Barra de tarefas do Windows restaurada",
-        "Ctrl + Alt + Shift + R · O Lucent continua aberto",
+        "Ctrl + Alt + Shift + R · O Herzbar continua aberto",
     ],
     // it
     [
@@ -140,9 +140,9 @@ const TABLE: [[&str; 8]; 14] = [
         "Ripristina la barra delle applicazioni",
         "Ripristina la barra delle applicazioni ed esci",
         "Aggiungi widget",
-        "Impostazioni di Lucent",
+        "Impostazioni di Herzbar",
         "Barra delle applicazioni ripristinata",
-        "Ctrl + Alt + Maiusc + R · Lucent resta aperto",
+        "Ctrl + Alt + Maiusc + R · Herzbar resta aperto",
     ],
     // ru
     [
@@ -151,9 +151,9 @@ const TABLE: [[&str; 8]; 14] = [
         "Восстановить панель задач",
         "Восстановить панель задач и выйти",
         "Добавить виджеты",
-        "Параметры Lucent",
+        "Параметры Herzbar",
         "Панель задач Windows восстановлена",
-        "Ctrl + Alt + Shift + R · Lucent продолжает работать",
+        "Ctrl + Alt + Shift + R · Herzbar продолжает работать",
     ],
     // ko
     [
@@ -162,9 +162,9 @@ const TABLE: [[&str; 8]; 14] = [
         "작업 표시줄 복원",
         "작업 표시줄 복원 후 종료",
         "위젯 추가",
-        "Lucent 설정",
+        "Herzbar 설정",
         "Windows 작업 표시줄이 복원되었습니다",
-        "Ctrl + Alt + Shift + R · Lucent는 계속 실행됩니다",
+        "Ctrl + Alt + Shift + R · Herzbar는 계속 실행됩니다",
     ],
     // zh (简体)
     [
@@ -173,9 +173,9 @@ const TABLE: [[&str; 8]; 14] = [
         "还原任务栏",
         "还原任务栏并退出",
         "添加小组件",
-        "Lucent 设置",
+        "Herzbar 设置",
         "已还原 Windows 任务栏",
-        "Ctrl + Alt + Shift + R · Lucent 仍在运行",
+        "Ctrl + Alt + Shift + R · Herzbar 仍在运行",
     ],
     // nl
     [
@@ -184,9 +184,9 @@ const TABLE: [[&str; 8]; 14] = [
         "Taakbalk terugzetten",
         "Taakbalk terugzetten en afsluiten",
         "Widgets toevoegen",
-        "Instellingen van Lucent",
+        "Instellingen van Herzbar",
         "Windows-taakbalk teruggezet",
-        "Ctrl + Alt + Shift + R · Lucent blijft actief",
+        "Ctrl + Alt + Shift + R · Herzbar blijft actief",
     ],
     // fa
     [
@@ -195,9 +195,9 @@ const TABLE: [[&str; 8]; 14] = [
         "بازیابی نوار وظیفه ویندوز",
         "بازیابی نوار وظیفه ویندوز و خروج",
         "افزودن ابزارک‌ها",
-        "تنظیمات Lucent",
+        "تنظیمات Herzbar",
         "نوار وظیفه ویندوز بازیابی شد",
-        "Ctrl + Alt + Shift + R · Lucent باز می‌ماند",
+        "Ctrl + Alt + Shift + R · Herzbar باز می‌ماند",
     ],
 ];
 
@@ -205,7 +205,7 @@ pub fn tr(lang: Lang, text: Text) -> &'static str {
     TABLE[lang as usize][text as usize]
 }
 
-/// The UI language for a Windows LANGID (`GetUserDefaultUILanguage`): its primary language when Lucent
+/// The UI language for a Windows LANGID (`GetUserDefaultUILanguage`): its primary language when Herzbar
 /// has a dictionary for it, English otherwise.
 pub fn code_for_langid(langid: u16) -> &'static str {
     match langid & 0x3ff {
@@ -272,9 +272,9 @@ mod tests {
             for text in TEXTS {
                 assert!(!tr(lang, text).trim().is_empty(), "{lang:?} {text:?} is empty");
             }
-            // The hotkey hint keeps the shortcut; Lucent stays a brand name everywhere.
+            // The hotkey hint keeps the shortcut; Herzbar stays a brand name everywhere.
             assert!(tr(lang, Text::ToastTaskbarRestoredSub).contains("R ·"));
-            assert!(tr(lang, Text::SettingsTitle).contains("Lucent"));
+            assert!(tr(lang, Text::SettingsTitle).contains("Herzbar"));
         }
     }
 

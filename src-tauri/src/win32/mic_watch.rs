@@ -1,7 +1,7 @@
 //! Who moves the microphone level (Richard's Dell, 2026-12-13: the default capture device was set to 75 % in the
 //! morning and read 42 % that afternoon; earlier it sat at 4 % and Wispr Flow heard nothing). Every change to the
 //! default recording device's level or mute is written to exit.log with the app in front and the change's context
-//! GUID (Lucent tags its own changes). Event-driven: Core Audio calls back, nothing polls; a drag is one line.
+//! GUID (Herzbar tags its own changes). Event-driven: Core Audio calls back, nothing polls; a drag is one line.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -42,7 +42,7 @@ fn front_app() -> String {
 /// Who a change's context GUID points to, when it is one we know.
 pub fn who(context: &GUID) -> Option<&'static str> {
     if *context == super::audio::LUCENT_CONTEXT || *context == super::microphone::LUCENT_MIC_CONTEXT {
-        Some("Lucent")
+        Some("Herzbar")
     } else if *context == GUID::zeroed() {
         None
     } else {
@@ -151,8 +151,8 @@ pub fn start() {
                     }
                     if let Some(p) = pending.as_mut() {
                         p.0 = (percent, muted);
-                        // The first app to touch it is the one named; a Lucent change after another keeps the other.
-                        if who(&p.1) == Some("Lucent") && who(&context) != Some("Lucent") {
+                        // The first app to touch it is the one named; a Herzbar change after another keeps the other.
+                        if who(&p.1) == Some("Herzbar") && who(&context) != Some("Herzbar") {
                             p.1 = context;
                             p.2 = front;
                         }

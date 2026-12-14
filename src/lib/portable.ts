@@ -1,6 +1,6 @@
 /**
  * Portable browser storage (build 95, the move to a new laptop). WebView storage stays with the old profile, so the
- * dock mirrors Lucent's own localStorage keys into the backend (exported with the settings), and every page start
+ * dock mirrors Herzbar's own localStorage keys into the backend (exported with the settings), and every page start
  * writes back what is missing before the first render. Right after an import (`force`) the imported values win.
  */
 import { invoke } from "@tauri-apps/api/core";

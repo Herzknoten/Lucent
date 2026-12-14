@@ -394,10 +394,10 @@ fn input_thread(fg: HWND) -> u32 {
     }
 }
 
-/// The window the user types in: the foreground window as Windows has it right now, unless it is one of Lucent's own
+/// The window the user types in: the foreground window as Windows has it right now, unless it is one of Herzbar's own
 /// (a click on the bar), then the last one that was not. Read at the moment, not from the foreground hook's store:
 /// on 2.1.5-40..42 the stored window could be stale after Alt+Tab into WeChat (Richard, 2026-12-09), and a stale or
-/// closed window has no thread, which made GetKeyboardLayout(0) answer with Lucent's own keyboard: ENG.
+/// closed window has no thread, which made GetKeyboardLayout(0) answer with Herzbar's own keyboard: ENG.
 fn typing_window() -> HWND {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     let now = unsafe { GetForegroundWindow() };
@@ -408,7 +408,7 @@ fn typing_window() -> HWND {
     HWND(sentinel::last_external_foreground() as *mut core::ffi::c_void)
 }
 
-/// The typing window's keyboard; None when there is no such window or its thread is gone (never Lucent's own).
+/// The typing window's keyboard; None when there is no such window or its thread is gone (never Herzbar's own).
 fn foreground_hkl() -> Option<HKL> {
     let fg = typing_window();
     if fg.is_invalid() {

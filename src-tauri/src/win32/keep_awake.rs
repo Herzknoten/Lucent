@@ -3,7 +3,7 @@
 //! PowerToys Awake does. No third-party tray app is needed.
 //!
 //! The request belongs to the thread that made it, so one dedicated thread owns it: it sets the
-//! state, sleeps until the deadline (or a new request) and clears it. Quitting Lucent ends the
+//! state, sleeps until the deadline (or a new request) and clears it. Quitting Herzbar ends the
 //! thread, and Windows drops the request with it: the machine is never left awake by accident.
 
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};

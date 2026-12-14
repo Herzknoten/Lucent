@@ -3,10 +3,10 @@
 //! tao makes a transparent window see-through with a single `DwmEnableBlurBehindWindow` call when
 //! the window is created, and that state lives inside dwm.exe. A new dwm.exe forgets it: the dock's
 //! whole window (`POPOVER_SPACE` included) turned into an opaque black band at the bottom of every
-//! screen after dwm.exe crashed in udwm.dll on 2026-12-04, and stayed black until Lucent restarted.
+//! screen after dwm.exe crashed in udwm.dll on 2026-12-04, and stayed black until Herzbar restarted.
 //! Only the owning process may set it again (from another process DWM answers E_INVALIDARG).
 //! dwm.exe owns the "Dwm" class window (DWM Notification Window) and a new dwm.exe creates a new one,
-//! so the fullscreen watcher looks it up every 500 ms and re-applies the transparency of every Lucent
+//! so the fullscreen watcher looks it up every 500 ms and re-applies the transparency of every Herzbar
 //! window when it changes. DWM's timing counters are counted per caller and never showed the restart.
 
 use tauri::{AppHandle, Manager};
@@ -66,7 +66,7 @@ fn restore_transparency(hwnd: HWND) -> bool {
 
 static ALL_FIXED_AT: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
 
-/// Re-applies the transparency of every Lucent window (all of them are created transparent).
+/// Re-applies the transparency of every Herzbar window (all of them are created transparent).
 pub fn recover(app: &AppHandle) {
     super::dwm_guard::hush("dwm restarted", super::dwm_guard::AFTER_DWM_RESTART_S);
     let handle = app.clone();

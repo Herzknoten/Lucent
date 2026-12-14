@@ -99,7 +99,7 @@ fn create_window() -> Option<HWND> {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             w!("LucentBarBackdrop"),
-            w!("Lucent bar backdrop"),
+            w!("Herzbar bar backdrop"),
             WS_POPUP,
             0,
             0,

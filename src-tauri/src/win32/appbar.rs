@@ -144,7 +144,7 @@ pub fn release_all() {
     }
 }
 
-/// Guardian / next launch: remove the appbars a killed Lucent left behind.
+/// Guardian / next launch: remove the appbars a killed Herzbar left behind.
 pub fn repair_from_persisted() {
     let Some(path) = state_file() else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
@@ -155,7 +155,7 @@ pub fn repair_from_persisted() {
 }
 
 fn state_file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("lucent").join("appbars.json"))
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(crate::storage::db::APP_DIR).join("appbars.json"))
 }
 
 fn persist() {

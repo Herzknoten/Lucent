@@ -1,6 +1,6 @@
 //! Desktop icon positions kept across a taskbar auto-hide change. Hiding or restoring the taskbar resizes the work
 //! area, and Explorer then re-flows the desktop icons into the new space (reported: shortcuts shuffled on every
-//! Lucent start). The positions are read just before the change and written back once Explorer has re-flowed.
+//! Herzbar start). The positions are read just before the change and written back once Explorer has re-flowed.
 //! Through the shell's own desktop view (`IShellWindows` -> `IFolderView`), never Explorer's memory. With « Auto
 //! arrange icons » on, Explorer places them itself and nothing is written.
 

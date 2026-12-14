@@ -4,10 +4,10 @@
 //! Sign-in is Google's installed-app flow: a « Desktop app » OAuth client that Richard creates in his own Google
 //! Cloud project (client ID and secret pasted in Settings › Calendar), the browser consent page, a one-shot loopback
 //! listener on 127.0.0.1 for the redirect, PKCE (S256), scope `calendar.readonly`. Only the refresh token is kept,
-//! DPAPI-encrypted in the secrets store; access tokens live in memory. No password ever passes through Lucent.
+//! DPAPI-encrypted in the secrets store; access tokens live in memory. No password ever passes through Herzbar.
 //!
 //! Which calendars show is filtered here, not in the UI, so the bar's timeline and the session glow see the same
-//! events as the flyout. A calendar's default is Google's own « shown in the list » flag; a toggle in Lucent stores
+//! events as the flyout. A calendar's default is Google's own « shown in the list » flag; a toggle in Herzbar stores
 //! an override per calendar id.
 
 use std::io::{Read, Write};
@@ -149,7 +149,7 @@ fn wait_for_redirect(listener: std::net::TcpListener) -> Result<String, String> 
                     let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     continue;
                 }
-                let body = "<!doctype html><meta charset=utf-8><title>Lucent</title><body style=\"font:15px system-ui;background:#202020;color:#eee;display:grid;place-items:center;height:90vh\"><div>Lucent has your answer. You can close this tab.</div>";
+                let body = "<!doctype html><meta charset=utf-8><title>Herzbar</title><body style=\"font:15px system-ui;background:#202020;color:#eee;display:grid;place-items:center;height:90vh\"><div>Herzbar has your answer. You can close this tab.</div>";
                 let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
                 return Ok(line);
             }
@@ -172,7 +172,7 @@ fn remember(token: &Value) -> Option<String> {
 }
 
 /// The Daily Dashboard's desktop client (Richard, 2026-12-10: « check how daily dashboard does it »): a « Desktop
-/// app » client in his personal Google Cloud project that his Penn account signs in to. Lucent reuses that client
+/// app » client in his personal Google Cloud project that his Penn account signs in to. Herzbar reuses that client
 /// and gets its own refresh token; the dashboard's session file is never read.
 pub fn dashboard_client_file() -> Option<std::path::PathBuf> {
     let p = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("pi-dashboard-desktop").join("config").join("google-client.json");

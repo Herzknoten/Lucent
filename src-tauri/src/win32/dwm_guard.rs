@@ -1,8 +1,8 @@
-//! Keeps Lucent's hands off DWM while it is fragile.
+//! Keeps Herzbar's hands off DWM while it is fragile.
 //!
 //! Richard's laptop (Intel Arc 140V, 3 monitors): dwm.exe faults in udwm.dll (c0000005), every time 1.5 to 2 min
 //! after a resume from Modern Standby and an unlock (12-11 23:44Z, 12-13 04:25Z, 4 of the 7 earlier ones). In that
-//! window the monitors come back one by one, and Lucent was registering live thumbnails, genie thumbnails,
+//! window the monitors come back one by one, and Herzbar was registering live thumbnails, genie thumbnails,
 //! acrylic and Desktop Duplication on top. For a while after a resume, an unlock, a display change or a DWM
 //! restart, those calls wait: previews show their still image, minimize / restore use Windows' own animation,
 //! acrylic and liquid glass come back once it is quiet.
@@ -20,8 +20,8 @@ const TRACE_CAP: u64 = 5000;
 static TRACE_FILE: parking_lot::Mutex<Option<std::fs::File>> = parking_lot::Mutex::new(None);
 
 /// Diagnostic (build 107; dwm.exe crashed in udwm.dll 78 s after a resume, inside a quiet period, 2026-12-13):
-/// while tracing, each call Lucent makes that touches DWM or a window's shape, position, style or z-order is logged
-/// with a ms timestamp and its thread, so the crash time in the Event Log can be lined up with what Lucent did.
+/// while tracing, each call Herzbar makes that touches DWM or a window's shape, position, style or z-order is logged
+/// with a ms timestamp and its thread, so the crash time in the Event Log can be lined up with what Herzbar did.
 pub fn trace(site: &str, hwnd: isize) {
     if now_ms() >= TRACE_UNTIL.load(Ordering::Relaxed) {
         return;
@@ -41,7 +41,7 @@ fn trace_line(text: &str) {
     use std::io::Write;
     let mut f = TRACE_FILE.lock();
     if f.is_none() {
-        let Some(dir) = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("lucent")) else { return };
+        let Some(dir) = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join(crate::storage::db::APP_DIR)) else { return };
         let path = dir.join("dwm-trace.log");
         // Kept small: a fresh file once it passes 4 MB.
         let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 4 << 20);
@@ -65,7 +65,7 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// True while Lucent should not register thumbnails, set acrylic or start Desktop Duplication.
+/// True while Herzbar should not register thumbnails, set acrylic or start Desktop Duplication.
 pub fn quiet() -> bool {
     now_ms() < QUIET_UNTIL.load(Ordering::SeqCst)
 }

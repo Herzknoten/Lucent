@@ -3,7 +3,7 @@
 //! or a reconnect mid-call does not flicker it. A manual override from the Now capsule wins: « on » until he turns it
 //! off, « off » until this meeting ends.
 //!
-//! While on, Lucent is quiet: no toasts, no island popups, no automation alerts (`quiet()`). Privacy during calls
+//! While on, Herzbar is quiet: no toasts, no island popups, no automation alerts (`quiet()`). Privacy during calls
 //! (`private_in_calls`) rides the same grace period.
 
 use std::time::{Duration, Instant};
@@ -179,7 +179,7 @@ pub fn state() -> MeetingState {
     with(|t| t.state())
 }
 
-/// Lucent stays quiet: no toasts or popups.
+/// Herzbar stays quiet: no toasts or popups.
 pub fn quiet() -> bool {
     state().on
 }

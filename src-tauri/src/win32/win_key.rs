@@ -1,5 +1,5 @@
-//! « La touche Windows ouvre le menu Lucent » (`winKeyMenu`) / « … la recherche » (`winKeySearch`): a
-//! `WH_KEYBOARD_LL` hook on its own thread turns every *lone* Windows key press-and-release into a toggle of Lucent's
+//! « La touche Windows ouvre le menu Herzbar » (`winKeyMenu`) / « … la recherche » (`winKeySearch`): a
+//! `WH_KEYBOARD_LL` hook on its own thread turns every *lone* Windows key press-and-release into a toggle of Herzbar's
 //! Start menu (or search) instead of Windows' Start (`winkey:press`; the menu wins when both are on). Press 1 opens
 //! it, press 2 closes it, press 3 opens it again: the dock flips its own open state, so a menu closed by a click
 //! outside or Esc is never out of step. Windows Start never opens from a lone press.
@@ -12,7 +12,7 @@
 //! the process), the dock hidden behind a fullscreen app, or an elevated foreground window (UIPI would drop the
 //! replayed Win press there). Ctrl+Alt+Shift+R and the tray menu stay the escapes if the dock stops answering.
 //!
-//! **The hook lives in a helper process** (`lucent.exe --lucent-winkey`, no window, exits with Lucent): Windows
+//! **The hook lives in a helper process** (`lucent.exe --lucent-winkey`, no window, exits with Herzbar): Windows
 //! never calls a low-level keyboard hook of the process that owns the foreground window (measured 2026-12-04: with
 //! the dock focused our in-process hook saw no Win press, another process's hook saw it), so the press that should
 //! close the open menu went to Windows Start. The helper posts each toggle to the dock process's `lucent-winkey`
@@ -33,7 +33,7 @@ pub enum Verdict {
     Swallow,
     /// First other key while Win is held back: inject the Win press, then let this key through.
     ReplayWin,
-    /// The release of a lone Win press Windows never saw: swallowed, the Lucent menu toggles.
+    /// The release of a lone Win press Windows never saw: swallowed, the Herzbar menu toggles.
     Toggle,
     /// Win+1 … Win+9, Win+0 while Win is held back: swallowed, the dock opens or focuses its Nth app
     /// (0 = the 10th), like the Windows taskbar. The Win release that follows is swallowed too.
@@ -44,7 +44,7 @@ pub enum Verdict {
 }
 
 /// Digits-only mode (Richard, 2026-12-09: Win+1/2/3 stopped opening the bar's apps once « Windows key opens the
-/// Lucent menu » was off): Win goes to Windows untouched, only the digit of a Win+digit is taken. `down` = the Win vk
+/// Herzbar menu » was off): Win goes to Windows untouched, only the digit of a Win+digit is taken. `down` = the Win vk
 /// physically held, `used` = a digit was taken during it. `take` (read on a digit press only): the hook may take it.
 pub fn digits_only(down: u32, used: bool, vk: u32, pressed: bool, injected: bool, take: impl FnOnce() -> bool) -> (u32, bool, Verdict) {
     let is_win = vk == VK_LWIN || vk == VK_RWIN;
@@ -155,7 +155,7 @@ const WM_UNLOCKED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x37;
 /// Helper: `KBDLLHOOKSTRUCT.time` of the physical Win press (ms, wraps).
 static WIN_DOWN_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Held this long, Win was held to look (the bar's number badges show after 450 ms), not tapped: its release opens
-/// neither Start nor the Lucent menu (Richard, 2026-12-10).
+/// neither Start nor the Herzbar menu (Richard, 2026-12-10).
 pub const LONG_HOLD_MS: u32 = 450;
 pub fn long_hold(down_at: u32, now: u32) -> bool {
     now.wrapping_sub(down_at) >= LONG_HOLD_MS
@@ -170,7 +170,7 @@ const REHOOK_DELAYS: [u64; 2] = [150, 600];
 pub const WINKEY_FLAG: &str = "--lucent-winkey";
 
 /// Helper: foreground changed. Windows calls the most recently installed low-level keyboard hook first, and a
-/// focused WebView2 (the dock with the Lucent menu open) installs its own, which took the Windows key before ours.
+/// focused WebView2 (the dock with the Herzbar menu open) installs its own, which took the Windows key before ours.
 /// Re-registering ours after each foreground change keeps it first.
 unsafe extern "system" fn foreground_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     let tid = HOOK_THREAD.load(Ordering::SeqCst);
@@ -255,7 +255,7 @@ pub fn set_enabled(app: &AppHandle, dock: Option<HWND>) {
     }
 }
 
-/// Start the helper process (idempotent); it is killed by the thread that started it, and exits with Lucent.
+/// Start the helper process (idempotent); it is killed by the thread that started it, and exits with Herzbar.
 fn start(app: &AppHandle, dock: HWND, mode: u8) {
     let _ = APP.set(app.clone());
     let dock = dock.0 as isize;
@@ -313,7 +313,7 @@ fn start(app: &AppHandle, dock: HWND, mode: u8) {
     }
 }
 
-/// Helper process entry point (`args` = what follows `WINKEY_FLAG`). Hooks the keyboard until Lucent exits.
+/// Helper process entry point (`args` = what follows `WINKEY_FLAG`). Hooks the keyboard until Herzbar exits.
 pub fn run_helper(args: &[String]) {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
@@ -328,7 +328,7 @@ pub fn run_helper(args: &[String]) {
     wlog_start();
     wlog(format!("helper started, pid {}, mode {}, Win down per Windows: {}", std::process::id(), HELPER_MODE.load(Ordering::SeqCst), async_win()));
     unsafe {
-        // Lucent gone (quit, crash, hard kill): so is the hook.
+        // Herzbar gone (quit, crash, hard kill): so is the hook.
         let Ok(lucent) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid as u32) else { return };
         let lucent = lucent.0 as isize;
         let _ = std::thread::Builder::new().name("lucent-winkey-watch".into()).spawn(move || {
@@ -360,7 +360,7 @@ pub fn run_helper(args: &[String]) {
         session_events(hook_tid);
         TARGET_THREAD.store(target as u32, Ordering::SeqCst);
         DOCK.store(dock as isize, Ordering::SeqCst);
-        // Out of context: posted to this thread's queue, Lucent's own windows included.
+        // Out of context: posted to this thread's queue, Herzbar's own windows included.
         let events = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(foreground_changed), 0, 0, WINEVENT_OUTOFCONTEXT);
         let instance = GetModuleHandleW(None).unwrap_or_default();
         let Ok(mut hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(instance.into()), 0) else { return };
@@ -866,7 +866,7 @@ fn open_search() {
         }
     }
     let press = PRESSES.fetch_add(1, Ordering::SeqCst) + 1;
-    crate::diagnostics::action("winkey", "Win key: Lucent menu toggled");
+    crate::diagnostics::action("winkey", "Win key: Herzbar menu toggled");
     let target = target.map_or_else(|| "dock".to_string(), |(label, _)| label);
     let _ = app.emit("winkey:press", serde_json::json!({ "press": press, "target": target }));
     std::thread::sleep(ANSWER_WAIT);

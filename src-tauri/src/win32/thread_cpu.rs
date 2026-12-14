@@ -1,4 +1,4 @@
-//! Which of Lucent's own threads use the CPU (build 99; 94 idled at 3.6 % of a core in lucent.exe itself, and
+//! Which of Herzbar's own threads use the CPU (build 99; 94 idled at 3.6 % of a core in lucent.exe itself, and
 //! guessing which loop is not measuring). `lucent://diag/threads` samples every thread of this process twice,
 //! 10 s apart, and writes `%APPDATA%\lucent\threads.txt`: busiest first, with each thread's name (Rust threads are
 //! named, e.g. `lucent-hittest`; WebView2 and system threads show as « unnamed »).
@@ -89,7 +89,7 @@ pub fn report() -> Result<String, String> {
     let rows = rank(&a, &b, t0.elapsed());
     let total: f64 = rows.iter().map(|r| r.2).sum();
     let mut text = format!(
-        "Lucent {} thread CPU, {} s from {} ({} threads, total {:.2} % of one core)\n\n",
+        "Herzbar {} thread CPU, {} s from {} ({} threads, total {:.2} % of one core)\n\n",
         env!("CARGO_PKG_VERSION"),
         SAMPLE.as_secs(),
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),

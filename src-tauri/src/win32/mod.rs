@@ -84,7 +84,7 @@ pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
 /// a dock that disappears can then be told apart from a crash, a quit command or a session end.
 pub fn exit_log(reason: &str) {
     use std::io::Write;
-    let Some(dir) = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("lucent")) else { return };
+    let Some(dir) = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join(crate::storage::db::APP_DIR)) else { return };
     let path = dir.join("exit.log");
     if std::fs::metadata(&path).map(|m| m.len() > 64 * 1024).unwrap_or(false) {
         let _ = std::fs::remove_file(&path);
@@ -140,7 +140,7 @@ pub fn arm_exit_watchdog() {
 /// Add/remove lucent from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
     let subkey = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let value_name = wide("lucent");
+    let value_name = wide("herzbar");
     unsafe {
         if enabled {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -167,7 +167,7 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
             }
         }
         // Pre-rename builds registered as "wingloss" / "winglass": drop them so an old exe never starts at sign-in next to us.
-        for legacy in [w!("wingloss"), w!("winglass")] {
+        for legacy in [w!("lucent"), w!("wingloss"), w!("winglass")] {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, windows::core::PCWSTR(subkey.as_ptr()), legacy);
         }
     }

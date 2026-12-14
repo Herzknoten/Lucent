@@ -1,4 +1,4 @@
-//! Drag files out of Lucent (Shelf items) into Explorer, the desktop or any app, as a real Windows file drag.
+//! Drag files out of Herzbar (Shelf items) into Explorer, the desktop or any app, as a real Windows file drag.
 //!
 //! The shell builds the data object (`IShellItemArray` -> `BHID_DataObject`: CF_HDROP plus the shell formats, so
 //! Explorer copies / moves and chat apps attach), and OLE runs the drag loop (`DoDragDrop`) on its own STA thread.

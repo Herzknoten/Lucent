@@ -1237,7 +1237,7 @@ html[data-preview="on"] .lb-mag-label {
     filter: blur(4px);
   }
 }
-/* Ink-relative (currentColor), so the cards read on the dark slab and on every Lucent colour tile, light or dark. */
+/* Ink-relative (currentColor), so the cards read on the dark slab and on every Herzbar colour tile, light or dark. */
 .lgw-choice {
   border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
   background: linear-gradient(180deg, color-mix(in srgb, currentColor 8%, transparent), color-mix(in srgb, currentColor 3%, transparent));
@@ -1598,7 +1598,7 @@ html[data-preview="on"] .lb-mag-label {
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.2);
 }
 
-/* Settings in a Lucent colour theme: the theme tile and its ink instead of dark glass over the desktop (the glass
+/* Settings in a Herzbar colour theme: the theme tile and its ink instead of dark glass over the desktop (the glass
    themes keep the black glass above). `--th-ink` is the theme ink read at the root, before `.lgs` overrides it. */
 :root {
   --th-ink: var(--lb-text);
@@ -2146,7 +2146,7 @@ html[data-blink="1"] .lb-stack-pulse {
   align-items: flex-end;
   padding-inline: 0;
 }
-/* Start: the four-tile mark on the full bar, Lucent's capsule on the floating dock. */
+/* Start: the four-tile mark on the full bar, Herzbar's capsule on the floating dock. */
 .lb-start-grid {
   display: none;
 }

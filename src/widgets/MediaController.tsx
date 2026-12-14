@@ -23,7 +23,7 @@ import { wheelStep } from "./VolumeWidget";
 import { exeKey } from "../lib/dockApps";
 
 // Detached state + floating window position, shared by the dock and the mini-player window (same origin).
-// Pre-rename localStorage keys, kept so the mini player keeps its place after the Lucent rename.
+// Pre-rename localStorage keys, kept so the mini player keeps its place after the Herzbar rename.
 const DETACHED_KEY = "winglass.miniPlayer";
 const POSITION_KEY = "winglass.miniPlayer.position";
 /** Logical size of the floating player, the same as `modal_spec("mini-player")` in window_manager.rs. */

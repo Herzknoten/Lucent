@@ -1,5 +1,5 @@
 // Prayer alerts (dock window, checked every second): optional reminder N minutes before the adhan,
-// then the adhan itself. Each goes to the Lucent toast stack and, if enabled, a native Windows
+// then the adhan itself. Each goes to the Herzbar toast stack and, if enabled, a native Windows
 // toast plus a short chime. `once` (AutomationEngine) makes every alert fire a single time.
 
 import { meetingQuiet } from "../lib/meeting";

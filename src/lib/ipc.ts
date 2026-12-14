@@ -90,7 +90,7 @@ export const ipc = {
 
   setGlassRect: (rect: HitRect) => invoke<void>("set_glass_rect", { rect }),
   overlayReady: () => invoke<void>("overlay_ready"),
-  /** Show a Lucent toast; the backend creates the toast window on demand. */
+  /** Show a Herzbar toast; the backend creates the toast window on demand. */
   pushToast: (spec: ToastSpec) => invoke<void>("push_toast", { spec }),
   toastTakePending: () => invoke<ToastSpec[]>("toast_take_pending"),
   toastIdle: () => invoke<void>("toast_idle"),
@@ -122,7 +122,7 @@ export const ipc = {
   setWinKeySearch: (enabled: boolean) => invoke<void>("set_win_key_search", { enabled }),
   /** The page handled lone Windows key press `press`: without it the backend gives the key back to Windows. */
   winKeyAck: (press: number) => invoke<void>("winkey_ack", { press }),
-  /** `null`: this is the latest version; else the version now downloading (it installs and relaunches Lucent). */
+  /** `null`: this is the latest version; else the version now downloading (it installs and relaunches Herzbar). */
   checkForUpdate: () => invoke<string | null>("check_for_update"),
   launchApp: (path: string) => invoke<void>("launch_app", { path }),
   /** « Nouvelle fenêtre »: starts the app again (a browser with its new-window switch), never focuses the open one. */
@@ -356,7 +356,7 @@ export const ipc = {
   exportRecipe: (name: string, recipe: object) => invoke<string>("export_recipe", { name, recipe }),
   /** Takes a diagnostic snapshot, then opens Settings on the bug report page. */
   openBugReport: () => invoke<void>("open_bug_report"),
-  /** Redacted system + Lucent state (the hotkey's snapshot when it is fresh). */
+  /** Redacted system + Herzbar state (the hotkey's snapshot when it is fresh). */
   bugReportSnapshot: () => invoke<Record<string, unknown>>("bug_report_snapshot"),
   /** Written to Downloads (redacted again) and shown in Explorer; returns the path. */
   saveBugReport: (report: string) => invoke<string>("save_bug_report", { report }),
@@ -364,11 +364,11 @@ export const ipc = {
   reportClientError: (level: "warn" | "error", message: string) => invoke<void>("report_client_error", { level, message }),
   /** Feeds the bug report's activity trail (memory only). */
   reportAction: (what: string) => invoke<void>("report_action", { what }),
-  /** Writes the settings file into Documents\\Lucent and returns its path. */
+  /** Writes the settings file into Documents\\Herzbar and returns its path. */
   settingsExport: () => invoke<string>("settings_export"),
-  /** Imports an exported file's text; Lucent restarts on success. */
+  /** Imports an exported file's text; Herzbar restarts on success. */
   settingsImport: (text: string) => invoke<void>("settings_import", { text }),
-  /** Quiet updates (build 98): Lucent builds pushes itself and waits for a click to install. */
+  /** Quiet updates (build 98): Herzbar builds pushes itself and waits for a click to install. */
   updatesState: () => invoke<UpdateState>("updates_state"),
   updatesInstall: () => invoke<void>("updates_install"),
   updatesCheck: () => invoke<void>("updates_check"),
@@ -491,7 +491,7 @@ export interface AppEvents {
   "keepawake:update": KeepAwakeState;
   "updates:state": UpdateState;
   "tray:menu-closed": null;
-  /** The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent. */
+  /** The laptop panel's brightness changed outside Herzbar (Fn keys, Windows' slider), in percent. */
   "brightness:changed": number;
   /** The launcher index changed (app installed / removed); payload = app count. */
   "apps-index-updated": number;
@@ -506,7 +506,7 @@ export interface AppEvents {
   "miniplayer:attach": null;
   /** The music tile was pulled out of the bar: detach it into the floating player. */
   "miniplayer:detach": null;
-  /** A lone Windows key press (backend `win_key`): the Lucent menu (`winKeyMenu`) toggles, or the Search widget opens. */
+  /** A lone Windows key press (backend `win_key`): the Herzbar menu (`winKeyMenu`) toggles, or the Search widget opens. */
   /** `target`: the dock label on the cursor's screen, the one that opens its menu. */
   "winkey:press": { press: number; target: string };
   "av:levels": AvLevels;

@@ -52,7 +52,7 @@ function baseName(p: string): string {
   return p.split(/[\\/]/).pop() || p;
 }
 
-const SOURCE: Record<string, string> = { explorer: "Explorer", lucent: "Lucent", "drop-window": "drop window", cli: "the command line" };
+const SOURCE: Record<string, string> = { explorer: "Explorer", lucent: "Herzbar", "drop-window": "drop window", cli: "the command line" };
 
 export function SyncfitWidget({ span }: WidgetProps) {
   const preview = usePreview();
@@ -129,7 +129,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
   const status = !s?.found
     ? "syncfit is not installed"
     : !s.supported
-      ? "syncfit is newer than this Lucent"
+      ? "syncfit is newer than this Herzbar"
       : s.stopping
         ? "syncfit is restarting"
         : !running

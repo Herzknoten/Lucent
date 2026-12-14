@@ -1,4 +1,4 @@
-//! syncfit (Richard, 2026-12-09: « yes and both »): Lucent shows syncfit's send queue and sends files through it.
+//! syncfit (Richard, 2026-12-09: « yes and both »): Herzbar shows syncfit's send queue and sends files through it.
 //!
 //! syncfit's daemon writes `%LOCALAPPDATA%\syncthing-fit\widget.json` (atomic rename, every heartbeat and on change):
 //! `{v:1, heartbeatAt, staleAfterS, stopping, peerConnected, queue:{items, bytes, oldestAt, sending}|null,
@@ -71,7 +71,7 @@ pub struct Send {
 pub struct Status {
     /// widget.json exists (syncfit is installed on this machine).
     pub found: bool,
-    /// Its `v` is one Lucent understands.
+    /// Its `v` is one Herzbar understands.
     pub supported: bool,
     pub heartbeat_at: Option<String>,
     /// The daemon counts as not running once its heartbeat is older than this.
@@ -83,7 +83,7 @@ pub struct Status {
     pub last_receipt_at: Option<String>,
     pub last_error: Option<Problem>,
     pub last_send: Option<Send>,
-    /// sendCommand is present and passes Lucent's checks.
+    /// sendCommand is present and passes Herzbar's checks.
     pub can_send: bool,
     /// Why sending is unavailable, when it is.
     pub send_problem: Option<String>,
@@ -130,7 +130,7 @@ pub fn send_of(v: &Value) -> Option<Send> {
     })
 }
 
-/// Lucent's own check on syncfit's sendCommand (the file is not trusted to say where the daemon lives).
+/// Herzbar's own check on syncfit's sendCommand (the file is not trusted to say where the daemon lives).
 pub fn check_command(cmd: &[String], local_app_data: &Path, exists: impl Fn(&Path) -> bool) -> Result<(), String> {
     if cmd.len() < 2 || cmd.last().map(String::as_str) != Some("--") {
         return Err("send-command-malformed".into());
@@ -251,7 +251,7 @@ pub fn send(paths: &[String]) -> Result<Send, String> {
     let text = widget_path().and_then(|p| std::fs::read_to_string(p).ok()).ok_or("syncfit is not installed (no widget.json)")?;
     let v: Value = serde_json::from_str(&text).map_err(|_| "syncfit's widget.json is unreadable".to_string())?;
     if v.get("v").and_then(Value::as_u64) != Some(1) {
-        return Err("syncfit's widget.json is a newer version than this Lucent understands".into());
+        return Err("syncfit's widget.json is a newer version than this Herzbar understands".into());
     }
     let cmd: Vec<String> = v
         .get("sendCommand")
@@ -261,7 +261,7 @@ pub fn send(paths: &[String]) -> Result<Send, String> {
             let why = v.get("lastError").and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("no send command");
             format!("syncfit can't take files right now ({why})")
         })?;
-    check_command(&cmd, &local, |p| p.is_file()).map_err(|e| format!("Lucent refused syncfit's send command ({e})"))?;
+    check_command(&cmd, &local, |p| p.is_file()).map_err(|e| format!("Herzbar refused syncfit's send command ({e})"))?;
 
     // A GUI-subsystem exe: run it directly with stdout piped and wait for it to end (syncfit, 2026-12-09).
     let mut child = Command::new(&cmd[0])
@@ -286,7 +286,7 @@ pub fn send(paths: &[String]) -> Result<Send, String> {
         let _ = stdout.read_to_string(&mut out);
         let _ = tx.send(out);
     });
-    // syncfit gives a Lucent send (-Source lucent) a 15 min budget and ends it itself (deadlineAt in last-send.json):
+    // syncfit gives a Herzbar send (-Source lucent) a 15 min budget and ends it itself (deadlineAt in last-send.json):
     // wait a little longer than that, never kill it. Its tile shows progress meanwhile.
     let out = match rx.recv_timeout(std::time::Duration::from_secs(16 * 60)) {
         Ok(out) => out,

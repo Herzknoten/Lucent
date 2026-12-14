@@ -1,6 +1,6 @@
 // « Status »: the network, volume and battery icons as ONE button at the right of the bar, as on the
 // Windows 11 taskbar. Clicking it opens a control center in the same spirit as Windows' Quick
-// Settings: Wi-Fi / Bluetooth / Hotspot / Focus / Keep awake / Power mode tiles (a tile's chevron opens Lucent's
+// Settings: Wi-Fi / Bluetooth / Hotspot / Focus / Keep awake / Power mode tiles (a tile's chevron opens Herzbar's
 // network or device list, captive-portal sign-in included), volume and brightness sliders, the battery
 // level, and a way into Windows' own Quick Settings and Settings.
 

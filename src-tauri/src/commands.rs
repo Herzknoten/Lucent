@@ -125,7 +125,7 @@ pub fn set_bar_backdrop(app: AppHandle, window: WebviewWindow, rect: Option<[f64
     crate::win32::dwm_guard::when_settled(&key, move || crate::win32::backdrop::set(&app, &window, rect.filter(|_| on), css_width, radius));
 }
 
-/// "off" | "on" | "taken": whether Alt+Space is Lucent's (`searchHotkey`), or another program holds it.
+/// "off" | "on" | "taken": whether Alt+Space is Herzbar's (`searchHotkey`), or another program holds it.
 #[tauri::command]
 pub fn search_hotkey_status() -> &'static str {
     crate::win32::sentinel::search_hotkey_status()
@@ -199,7 +199,7 @@ pub async fn close_window(app: AppHandle, label: String) -> Result<(), String> {
     window_manager::close_modal(&app, &label)
 }
 
-/// Show a Lucent toast; the toast window is created on demand (see `window_manager::push_toast`).
+/// Show a Herzbar toast; the toast window is created on demand (see `window_manager::push_toast`).
 /// Async on purpose: a sync command runs on the main thread, and building the window there (inside
 /// the IPC handler) deadlocks WebView2.
 #[tauri::command]
@@ -315,7 +315,7 @@ fn save_pins(state: &AppState, pins: Vec<apps_enum::Pin>) -> Result<(), String> 
     Ok(())
 }
 
-/// Appends to the Lucent pin list (dock order = list order); no-op if already pinned.
+/// Appends to the Herzbar pin list (dock order = list order); no-op if already pinned.
 #[tauri::command]
 pub async fn pin_app(state: State<'_, AppState>, target: String, name: String, icon_key: String) -> Result<(), String> {
     let lookup = target.clone();
@@ -738,7 +738,7 @@ pub async fn set_dell_setting(name: String, value: String) -> Result<(), String>
     blocking(move || crate::win32::dell::set(&name, &value)).await
 }
 
-/// Whether the « Lucent Dell helper » task exists (Dell changes without a UAC prompt each time).
+/// Whether the « Herzbar Dell helper » task exists (Dell changes without a UAC prompt each time).
 #[tauri::command]
 pub async fn dell_helper() -> Result<bool, String> {
     blocking(|| Ok(crate::win32::dell::helper_enabled())).await
@@ -928,7 +928,7 @@ pub fn winkey_ack(press: u64) {
 }
 
 /// Settings' « Check for updates »: `None` when this is the latest version, else the version now downloading
-/// (the installer then replaces and relaunches Lucent; a dev build only reports it).
+/// (the installer then replaces and relaunches Herzbar; a dev build only reports it).
 #[tauri::command]
 pub async fn check_for_update(app: AppHandle) -> Result<Option<String>, String> {
     crate::updater::check(&app).await
@@ -1419,7 +1419,7 @@ pub async fn add_local_event(app: AppHandle, title: String, start: String, end: 
             "allDay": false,
             "location": null,
             "url": null,
-            "calendar": "Lucent",
+            "calendar": "Herzbar",
         }));
         // Past events are pruned so the list stays small.
         let cutoff = chrono::Utc::now() - chrono::Duration::days(30);
@@ -1907,7 +1907,7 @@ pub async fn wifi_connect(ssid: String) -> Result<(), String> {
     blocking(move || crate::win32::wifi::connect(&ssid)).await
 }
 
-/// A secured network's password typed in Lucent's Wi-Fi list (Windows saves the profile, as its own menu does).
+/// A secured network's password typed in Herzbar's Wi-Fi list (Windows saves the profile, as its own menu does).
 #[tauri::command]
 pub async fn wifi_connect_with_key(ssid: String, key: String) -> Result<(), String> {
     blocking(move || crate::win32::wifi::connect_with_key(&ssid, &key)).await
@@ -2353,26 +2353,26 @@ pub fn web_state_ack(state: State<'_, AppState>) {
     crate::storage::portable::ack_web_state(&state.db);
 }
 
-/// Writes « Lucent settings <date>.json » into Documents\Lucent (OneDrive carries it to the next PC) and shows it.
+/// Writes « Herzbar settings <date>.json » into Documents\Herzbar (OneDrive carries it to the next PC) and shows it.
 #[tauri::command]
 pub fn settings_export(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let now = chrono::Local::now();
     let doc = crate::storage::portable::bundle(&state.db, &app.package_info().version.to_string(), &now.to_rfc3339());
     let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    let dir = documents_dir().join("Lucent");
+    let dir = documents_dir().join("Herzbar");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("Lucent settings {}.json", now.format("%Y-%m-%d %H%M")));
+    let path = dir.join(format!("Herzbar settings {}.json", now.format("%Y-%m-%d %H%M")));
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     let shown = path.to_string_lossy().to_string();
     let _ = apps_enum::shell_open("explorer.exe", Some(&format!("/select,\"{shown}\"")));
     Ok(shown)
 }
 
-/// Loads an exported file (its text, read by the page), then restarts Lucent so every window and setting reloads.
+/// Loads an exported file (its text, read by the page), then restarts Herzbar so every window and setting reloads.
 #[tauri::command]
 pub fn settings_import(app: AppHandle, state: State<'_, AppState>, text: String) -> Result<(), String> {
     if text.len() > 8 * 1024 * 1024 {
-        return Err("this file is too large to be a Lucent settings file".into());
+        return Err("this file is too large to be a Herzbar settings file".into());
     }
     crate::storage::portable::import(&state.db, &text)?;
     crate::win32::exit_log("settings imported: restarting");

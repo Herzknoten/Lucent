@@ -3,7 +3,7 @@
 //!
 //! PowerPoint, Excel and Word are asked through the Running Object Table (GetActiveObject: never starts them) for
 //! the FullName of each open presentation, workbook and document; nothing else is read and every reference is
-//! released before the call returns, so Lucent never keeps an Office app alive. https FullNames become local paths
+//! released before the call returns, so Herzbar never keeps an Office app alive. https FullNames become local paths
 //! through the OneDrive sync engine's mounts (HKCU\Software\SyncEngines\Providers\OneDrive\<key>: UrlNamespace,
 //! MountPoint).
 

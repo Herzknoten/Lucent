@@ -28,7 +28,7 @@ type R<T> = Result<T, String>;
 pub const NOT_RUNNING: &str = "Syncthing isn't running";
 const AUTO_KEY: &str = "syncthing_autopause";
 const HELD_KEY: &str = "syncthing_lucent_paused";
-/// The last lock file must stay gone this long (PowerPoint's save renames settle) before Lucent resumes.
+/// The last lock file must stay gone this long (PowerPoint's save renames settle) before Herzbar resumes.
 const SETTLE: Duration = Duration::from_secs(5);
 const EVENTS: &str = "FolderSummary,FolderPaused,FolderResumed,ConfigSaved,StateChanged,FolderCompletion,FolderErrors,FolderScanProgress";
 const OFFICE: [&str; 9] = ["pptx", "ppt", "pptm", "xlsx", "xls", "xlsm", "docx", "doc", "docm"];
@@ -66,7 +66,7 @@ struct Api {
     key: String,
 }
 
-/// syncfit's folders: never paused, edited or removed from Lucent.
+/// syncfit's folders: never paused, edited or removed from Herzbar.
 pub fn owned_by_syncfit(id: &str) -> bool {
     id.starts_with("fit-") || id.starts_with("rec-dev-")
 }
@@ -92,7 +92,7 @@ pub fn parse_gui(xml: &str) -> Option<(String, String)> {
     let key = tag("apikey").filter(|k| !k.is_empty() && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))?;
     let address = tag("address").unwrap_or_else(|| "127.0.0.1:8384".into());
     let port = address.rsplit(':').next().and_then(|p| p.trim_end_matches('/').parse::<u16>().ok()).unwrap_or(8384);
-    // Whatever address the GUI listens on, Lucent talks to this PC only: the key never leaves it.
+    // Whatever address the GUI listens on, Herzbar talks to this PC only: the key never leaves it.
     Some((format!("{}://127.0.0.1:{port}", if tls { "https" } else { "http" }), key))
 }
 
@@ -122,7 +122,7 @@ async fn call_with(client: &Client, method: Method, path: &str, body: Option<&Va
             if attempt == 0 {
                 continue; // the key may have changed: read it again once
             }
-            return Err("Syncthing refused Lucent's key".into());
+            return Err("Syncthing refused Herzbar's key".into());
         }
         if status.is_redirection() {
             return Err(format!("Syncthing answered {status}"));
@@ -135,7 +135,7 @@ async fn call_with(client: &Client, method: Method, path: &str, body: Option<&Va
         }
         return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
     }
-    Err("Syncthing refused Lucent's key".into())
+    Err("Syncthing refused Herzbar's key".into())
 }
 
 async fn call(method: Method, path: &str, body: Option<&Value>) -> R<Value> {
@@ -158,7 +158,7 @@ pub struct Held {
     /// Builds 83 to 85 only (auto-pause, since replaced by « Sync my edits »): read once to resume what they paused.
     /// The lock file's document name (without « ~$ »).
     pub file: String,
-    /// Resumed by hand while the document was still open: Lucent leaves it alone until the lock goes.
+    /// Resumed by hand while the document was still open: Herzbar leaves it alone until the lock goes.
     #[serde(default)]
     pub overridden: bool,
 }
@@ -183,7 +183,7 @@ pub struct Folder {
     pub devices: Vec<String>,
     /// « Sync my edits » is on (stored under the auto-pause key of builds 83 to 85, so his opt-ins carry over).
     pub auto_pause: bool,
-    /// The document Lucent follows here right now, if any.
+    /// The document Herzbar follows here right now, if any.
     pub edit: Option<Edit>,
     /// Syncthing's first file error here (« path: message »), with errors > 0.
     pub error_text: Option<String>,
@@ -325,7 +325,7 @@ pub fn first_error(v: &Value) -> Option<String> {
     Some(if path.is_empty() { msg } else { format!("{path}: {msg}") })
 }
 
-/// Pure: a folder id Lucent may put in a request path: one segment of plain characters (no separators or dot
+/// Pure: a folder id Herzbar may put in a request path: one segment of plain characters (no separators or dot
 /// segments a router could resolve to another folder's route).
 pub fn plain_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id != "." && id != ".." && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
@@ -333,9 +333,9 @@ pub fn plain_id(id: &str) -> bool {
 
 fn editable(id: &str) -> R<()> {
     if !plain_id(id) {
-        Err("Lucent only changes folders with a plain id".into())
+        Err("Herzbar only changes folders with a plain id".into())
     } else if owned_by_syncfit(id) {
-        Err("This folder belongs to syncfit: Lucent never changes it".into())
+        Err("This folder belongs to syncfit: Herzbar never changes it".into())
     } else {
         Ok(())
     }
@@ -679,7 +679,7 @@ fn start_events(app: AppHandle) {
 // Richard, 2026-12-10: « its not that i need it held whil ei edit, previously, it does not update while i was working
 // on the deck in syncthing ». Decks open from OneDrive by their SharePoint URL (AutoSave): edits go to SharePoint and
 // OneDrive writes them into the local file later (now and then, or on close), in place, which Syncthing's watcher
-// can miss until its hourly scan. His pause/resume in the GUI was a forced rescan. So, per opted-in folder, Lucent
+// can miss until its hourly scan. His pause/resume in the GUI was a forced rescan. So, per opted-in folder, Herzbar
 // follows each open Office document (PowerPoint, Excel, Word through COM, mapped to the local path; a « ~$ » lock
 // file as the fallback for plain folders) and, once the local file has changed and stayed put for 5 s, asks
 // Syncthing to rescan just that file. After the document closes it looks again at 1, 2 and 5 minutes, then stops.
@@ -747,7 +747,7 @@ fn sig_of(path: &Path) -> Option<Sig> {
 /// After a close: look again this long after it, then stop.
 pub const RETRIES: [Duration; 3] = [Duration::from_secs(60), Duration::from_secs(120), Duration::from_secs(300)];
 
-/// One open (or just closed) document Lucent follows.
+/// One open (or just closed) document Herzbar follows.
 #[derive(Debug, Clone)]
 pub struct Track {
     pub id: String,
@@ -756,9 +756,9 @@ pub struct Track {
     pub rel: String,
     pub path: PathBuf,
     pub open: bool,
-    /// What the file was when first seen, or at the last rescan Lucent asked for.
+    /// What the file was when first seen, or at the last rescan Herzbar asked for.
     pub base: Option<Sig>,
-    /// A newer state and when it was first seen; once it holds for SETTLE, Lucent rescans.
+    /// A newer state and when it was first seen; once it holds for SETTLE, Herzbar rescans.
     pub seen: Option<(Sig, Instant)>,
     pub closed_at: Option<Instant>,
     /// Timed looks after the close already done.
@@ -947,7 +947,7 @@ fn refresh_watch(app: &AppHandle, folders: &[Folder]) {
     }
 }
 
-/// Builds 83 to 85 paused folders while a deck was open. Resume any pause Lucent made, once, and forget the records.
+/// Builds 83 to 85 paused folders while a deck was open. Resume any pause Herzbar made, once, and forget the records.
 fn release_old_holds(app: &AppHandle) -> bool {
     let db = &app.state::<crate::AppState>().db;
     let held = helds(db);
@@ -978,7 +978,7 @@ impl Watcher {
     fn turn(&mut self, app: &AppHandle, list: &[(String, PathBuf, String)]) -> bool {
         let now = Instant::now();
         // Perf (build 103): Office lock files exist only while Office runs, so without it neither COM nor the tree walk
-        // (every followed folder, every 30 s: the busiest Lucent thread at idle after the main one) can find anything.
+        // (every followed folder, every 30 s: the busiest Herzbar thread at idle after the main one) can find anything.
         let office = super::office_docs::office_running();
         if !office {
             self.docs.clear();

@@ -285,7 +285,7 @@ fn sync_extra_docks(app: &AppHandle, settings: &crate::storage::settings::Settin
         std::thread::spawn(move || {
             crate::win32::dwm_guard::trace("extra dock create", 0);
             let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html?window=dock&extra=1".into()))
-                .title("Lucent")
+                .title("Herzbar")
                 .decorations(false)
                 .transparent(true)
                 .always_on_top(true)
@@ -383,9 +383,9 @@ pub fn modal_spec(label: &str, lang: Lang) -> Option<(f64, f64, &'static str)> {
         "picker" => Some((920.0, 640.0, tr(lang, Text::PickerTitle))),
         "settings" => Some((1000.0, 680.0, tr(lang, Text::SettingsTitle))),
         // The Setup Wizard's copy is English by design (it previews the language picked on slide 1).
-        "setup" => Some((760.0, 640.0, "Lucent Setup")),
+        "setup" => Some((760.0, 640.0, "Herzbar Setup")),
         // Music tile detached from the dock (« Détacher »): dragged anywhere, position kept by the page.
-        "mini-player" => Some((330.0, 60.0, "Lucent Music")),
+        "mini-player" => Some((330.0, 60.0, "Herzbar Music")),
         _ => None,
     }
 }
@@ -510,7 +510,7 @@ pub fn overlays_hidden() -> bool {
     OVERLAYS_HIDDEN.load(Ordering::SeqCst)
 }
 
-/// The pointer is on a Lucent window's interactive area, or one holds a flyout / menu / text field open.
+/// The pointer is on a Herzbar window's interactive area, or one holds a flyout / menu / text field open.
 pub fn dock_in_use() -> bool {
     HIT_REGIONS.lock().values().any(|e| e.hold || e.interactive == Some(true))
 }
@@ -587,7 +587,7 @@ fn build_toast_window(app: &AppHandle) {
         return;
     }
     let mut builder = WebviewWindowBuilder::new(app, "toast", WebviewUrl::App("index.html?window=toast".into()))
-        .title("Lucent notifications")
+        .title("Herzbar notifications")
         .inner_size(440.0, 380.0)
         .decorations(false)
         .transparent(true)
@@ -1021,7 +1021,7 @@ fn set_click_through(hwnd: HWND, click_through: bool) {
 
 /// Style for an overlay window: a bare popup. tao keeps WS_CAPTION | WS_SYSMENU (extra docks also
 /// WS_MINIMIZEBOX) on a frameless window and only hides the frame through WM_NCCALCSIZE; a shaped dock then
-/// drew a « Lucent × » caption once activated (see `overlay_proc`).
+/// drew a « Herzbar × » caption once activated (see `overlay_proc`).
 fn overlay_style(current: u32) -> u32 {
     let frame = WS_CAPTION.0 | WS_SYSMENU.0 | WS_THICKFRAME.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
     (current & !frame) | WS_POPUP.0
@@ -1234,7 +1234,7 @@ pub fn should_hide_for(fg: Option<&ForegroundInfo>, dock_monitor: RECT, d3d_full
     !fg.has_caption || d3d_fullscreen
 }
 
-/// « Seulement sur le bureau »: the desktop, a shell surface (Start, Alt+Tab, the tray) or Lucent is in front.
+/// « Seulement sur le bureau »: the desktop, a shell surface (Start, Alt+Tab, the tray) or Herzbar is in front.
 pub fn desktop_in_front(fg: Option<&ForegroundInfo>) -> bool {
     fg.is_none_or(|fg| fg.own_process || SHELL_CLASSES.contains(&fg.class.as_str()))
 }
@@ -2127,7 +2127,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
 /// The main dock is slid away by auto-hide (mirrors the last `emit_hidden`), for the bug report.
 static MAIN_AUTO_HIDDEN: AtomicBool = AtomicBool::new(false);
 
-/// Bug report (`diagnostics.rs`): every Lucent window as Windows sees it (rect, visibility, cloak, styles, region),
+/// Bug report (`diagnostics.rs`): every Herzbar window as Windows sees it (rect, visibility, cloak, styles, region),
 /// the hit-test state the dock reported, the fullscreen / auto-hide state and the foreground window (class and rect,
 /// never its title).
 pub fn diagnostics(app: &AppHandle) -> serde_json::Value {
@@ -2472,7 +2472,7 @@ mod tests {
         assert!(top_on_monitor_hides(&[(other_screen.clone(), false), (pill.clone(), true), (video.clone(), false)], MON));
         // An ordinary window above the video on this screen: the bar shows.
         assert!(!top_on_monitor_hides(&[(editor.clone(), false), (video.clone(), false)], MON));
-        // Lucent's own windows and the shell never count.
+        // Herzbar's own windows and the shell never count.
         let own = ForegroundInfo { own_process: true, ..fg("Tauri", MON) };
         assert!(top_on_monitor_hides(&[(own, false), (fg("Progman", MON), false), (video, false)], MON));
         assert!(!top_on_monitor_hides(&[(pill, true), (editor, false)], MON));
@@ -2521,7 +2521,7 @@ mod tests {
         let discord = fg("Chrome_WidgetWin_1", RECT { left: 0, top: 0, right: 1200, bottom: 800 });
         assert!(!should_hide_for(Some(&discord), MON, true));
         assert!(!should_hide_for(None, MON, true));
-        // Desktop-only mode: the wallpaper, shell surfaces and Lucent keep the dock; any app window hides it.
+        // Desktop-only mode: the wallpaper, shell surfaces and Herzbar keep the dock; any app window hides it.
         assert!(desktop_in_front(None));
         assert!(desktop_in_front(Some(&fg("Progman", MON))));
         assert!(desktop_in_front(Some(&fg("WorkerW", MON))));

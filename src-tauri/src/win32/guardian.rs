@@ -47,7 +47,7 @@ pub fn run(pid: u32) {
             // Exit code 0 after a logged quit is normal; anything else is a crash or a hard kill.
             super::exit_log(&format!("guardian: lucent pid {pid} ended with exit code {code:#x}"));
             taskbar::repair_from_persisted();
-            // A killed Lucent never removed its appbars: Explorer would keep their bands off the work area.
+            // A killed Herzbar never removed its appbars: Explorer would keep their bands off the work area.
             super::appbar::repair_from_persisted();
         }
     }

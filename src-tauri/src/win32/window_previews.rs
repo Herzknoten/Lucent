@@ -198,7 +198,7 @@ struct Live {
 }
 static LIVE: once_cell::sync::Lazy<parking_lot::Mutex<Vec<Live>>> = once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(Vec::new()));
 
-/// Unregisters every live thumbnail (dock closing, Lucent exiting).
+/// Unregisters every live thumbnail (dock closing, Herzbar exiting).
 pub fn clear_live() {
     for l in LIVE.lock().drain(..) {
         unsafe {

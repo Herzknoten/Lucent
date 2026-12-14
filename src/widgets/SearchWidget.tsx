@@ -109,7 +109,7 @@ export function SearchWidget({ span, preview, palette }: WidgetProps & { palette
   /** 1x1: the flyout (with the input) is open. */
   const [expanded, setExpanded] = useState(isPalette);
   const settings = useSettings();
-  // The Lucent menu takes the Windows key when both are on.
+  // The Herzbar menu takes the Windows key when both are on.
   const winKey = settings?.winKeySearch === true && settings.winKeyMenu !== true;
 
   useEffect(() => (preview || isPalette || isExtraDock || !winKey ? undefined : acquireWinKey()), [preview, isPalette, winKey]);

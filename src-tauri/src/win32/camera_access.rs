@@ -1,5 +1,5 @@
 //! The « Audio & Video » page's camera preview runs in the dock's own webview (`getUserMedia`). WebView2 would ask
-//! for camera permission with a prompt over the dock: Lucent's own pages are allowed instead (camera only; any
+//! for camera permission with a prompt over the dock: Herzbar's own pages are allowed instead (camera only; any
 //! other page or permission keeps WebView2's default).
 
 use std::collections::HashSet;
@@ -13,7 +13,7 @@ use windows::core::{Interface, PWSTR};
 
 static HOOKED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
 
-/// Lucent's own origin (packaged build, or the dev server).
+/// Herzbar's own origin (packaged build, or the dev server).
 pub fn own_page(uri: &str) -> bool {
     ["http://tauri.localhost/", "https://tauri.localhost/", "tauri://localhost/", "http://localhost:"].iter().any(|p| uri.starts_with(p))
 }

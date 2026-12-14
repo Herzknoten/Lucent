@@ -1,5 +1,5 @@
 // The Windows button at the far left of the dock, right against the app icons, and its menu laid out
-// like the Windows 11 Start menu in glass: app search on top, the Lucent pins as an « Épinglé » grid,
+// like the Windows 11 Start menu in glass: app search on top, the Herzbar pins as an « Épinglé » grid,
 // option rows with liquid glass switches (network, Bluetooth, Mode Clear, Ambiance Musique, Do not
 // disturb) and Windows settings, and the user + power footer (lock, sleep, restart and shut down, the last two behind an
 // in-menu confirmation). Closes on an outside click or Escape.
@@ -87,7 +87,7 @@ const SURFACE: CSSProperties = {
 
 type PowerKind = "lock" | "sleep" | "restart" | "shutdown";
 
-/** Lucent "Liquid-Glass Capsule" mark (same design as the app icon, public/favicon.svg): one floating
+/** Herzbar "Liquid-Glass Capsule" mark (same design as the app icon, public/favicon.svg): one floating
  *  horizontal glass pill with a bright top rim, a soft inner highlight and a faint warm prism along its lower
  *  edge. Follows the text color, so it turns graphite on the light theme. */
 export function BrandGlyph() {
@@ -164,7 +164,7 @@ function OptionRow(props: { icon: LucideIcon; label: string; title: string; chec
   );
 }
 
-/** Footer icon button (Lucent settings, native options, power). */
+/** Footer icon button (Herzbar settings, native options, power). */
 function FooterButton({ icon: Icon, label, onClick, testId, expanded, dot }: { icon: LucideIcon; label: string; onClick: () => void; testId: string; expanded?: boolean; dot?: boolean }) {
   return (
     <button data-testid={testId} title={label} aria-label={label} aria-expanded={expanded} className="lb-icon-btn lb-focus relative h-9 w-9" style={{ borderRadius: INNER }} onClick={onClick}>
@@ -1038,7 +1038,7 @@ export function WindowsButton() {
   const settings = useSettings();
   const glass = settings ? (THEMES[settings.theme]?.usesGlassShader ?? false) && !settings.clearMode : false;
   const winKey = settings?.winKeyMenu === true;
-  // « La touche Windows ouvre le menu Lucent »: every lone Win press toggles this menu like Start (the backend
+  // « La touche Windows ouvre le menu Herzbar »: every lone Win press toggles this menu like Start (the backend
   // already brought the dock to the front, so the search box gets the caret). It flips the real open state, so a
   // menu closed by a click outside or Esc opens again on the next press. Windows Start never opens from a lone press.
   // Only the main dock holds the key; the press opens the menu on the dock of the cursor's screen (`target`) and

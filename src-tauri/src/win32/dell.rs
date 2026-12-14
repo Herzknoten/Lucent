@@ -163,6 +163,8 @@ pub fn helper_args(req: &Request) -> Result<Vec<String>, String> {
 
 fn data_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join("lucent"))
+    // Kept under the former name (build 143): the installed helper task is a copy of an older exe that reads and
+    // writes this folder, and replacing a per-machine task needs an administrator prompt.
 }
 
 fn helper_dir() -> std::path::PathBuf {

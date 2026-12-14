@@ -1,11 +1,11 @@
 //! Quiet updates (Richard, 2026-12-12: « when i tell u i dont wanna be interrupted then u push via that »).
 //!
 //! Normally the helper session builds and installs each push itself. In quiet mode (`lucent://updates/mode?quiet=1`,
-//! or the switch in Settings) Lucent does it instead, without interrupting: every 10 minutes (or on
+//! or the switch in Settings) Herzbar does it instead, without interrupting: every 10 minutes (or on
 //! `lucent://updates/check`) it fetches the fork's branch; when there is something new it runs
-//! `scripts\windows\lucent-build.ps1` at below-normal priority with no window, and when that passes (tests included,
+//! `scripts\windows\herzbar-build.ps1` at below-normal priority with no window, and when that passes (tests included,
 //! fail closed) the bar shows a small « Update ready » chip. Nothing installs until he clicks it; then
-//! `lucent-install.ps1` runs detached, quits Lucent gracefully, installs and starts it again.
+//! `herzbar-install.ps1` runs detached, quits Herzbar gracefully, installs and starts it again.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -56,7 +56,7 @@ pub fn state() -> UpdateState {
 fn set(app: &AppHandle, next: UpdateState) {
     let changed = std::mem::discriminant(&*STATE.lock()) != std::mem::discriminant(&next) || matches!(next, UpdateState::Failed { .. });
     *STATE.lock() = next.clone();
-    if let Some(dir) = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("lucent")) {
+    if let Some(dir) = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(crate::storage::db::APP_DIR)) {
         let doc = serde_json::json!({ "at": chrono::Local::now().to_rfc3339(), "quiet": quiet(app), "status": &next });
         let _ = std::fs::write(dir.join("quiet-update.json"), doc.to_string());
     }
@@ -154,12 +154,12 @@ pub fn setup_from_output(out: &str) -> Option<String> {
 }
 
 fn setup_path(version: &str) -> PathBuf {
-    Path::new(BUILD_CACHE).join(format!(r"local\bundle\nsis\Lucent_{version}_x64-setup.exe"))
+    Path::new(BUILD_CACHE).join(format!(r"local\bundle\nsis\Herzbar_{version}_x64-setup.exe"))
 }
 
 fn check(app: &AppHandle) {
     let repo = repo();
-    if !repo.join(r"scripts\windows\lucent-build.ps1").is_file() {
+    if !repo.join(r"scripts\windows\herzbar-build.ps1").is_file() {
         set(app, UpdateState::Unavailable { reason: format!("no fork checkout with its build script at {}", repo.display()) });
         return;
     }
@@ -183,14 +183,14 @@ fn check(app: &AppHandle) {
         .filter(|c| c.len() >= 7);
     let range = since.map(|c| format!("{c}..FETCH_HEAD")).unwrap_or_else(|| "-6".to_string());
     let notes = notes_from_log(&git(&repo, &["log", "--format=%s", &range]).unwrap_or_default());
-    // Built earlier (Lucent restarted before he clicked): ready again without rebuilding.
+    // Built earlier (Herzbar restarted before he clicked): ready again without rebuilding.
     let prebuilt = setup_path(&version);
     if head == fetched && prebuilt.is_file() {
         set(app, UpdateState::Ready { version, setup: prebuilt.to_string_lossy().into_owned(), notes });
         return;
     }
     set(app, UpdateState::Building { version: version.clone(), notes: notes.clone() });
-    let script = repo.join(r"scripts\windows\lucent-build.ps1");
+    let script = repo.join(r"scripts\windows\herzbar-build.ps1");
     let out = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script)
@@ -226,7 +226,7 @@ fn check(app: &AppHandle) {
     }
 }
 
-/// He clicked the chip: the installer runs on its own (it quits this Lucent, installs, starts the new one).
+/// He clicked the chip: the installer runs on its own (it quits this Herzbar, installs, starts the new one).
 pub fn install(app: &AppHandle) -> Result<(), String> {
     let UpdateState::Ready { version, setup, .. } = state() else {
         return Err("no update is ready".into());
@@ -236,7 +236,7 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         request();
         return Err("the built setup is gone".into());
     }
-    let script = repo().join(r"scripts\windows\lucent-install.ps1");
+    let script = repo().join(r"scripts\windows\herzbar-install.ps1");
     let spawn = |flags: u32| {
         Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
@@ -302,10 +302,10 @@ mod tests {
 
     #[test]
     fn parses_script_output_versions_and_notes() {
-        assert_eq!(conf_version(r#"{"productName":"Lucent","version":"2.1.5-98"}"#).as_deref(), Some("2.1.5-98"));
+        assert_eq!(conf_version(r#"{"productName":"Herzbar","version":"2.1.5-98"}"#).as_deref(), Some("2.1.5-98"));
         assert_eq!(conf_version("nope"), None);
-        let out = "abc123 Build 98\nTAURI_EXIT=0\nSETUP=C:\\BuildCache\\lucent\\local\\bundle\\nsis\\Lucent_2.1.5-98_x64-setup.exe\n";
-        assert_eq!(setup_from_output(out).as_deref(), Some(r"C:\BuildCache\lucent\local\bundle\nsis\Lucent_2.1.5-98_x64-setup.exe"));
+        let out = "abc123 Build 98\nTAURI_EXIT=0\nSETUP=C:\\BuildCache\\lucent\\local\\bundle\\nsis\\Herzbar_2.1.5-98_x64-setup.exe\n";
+        assert_eq!(setup_from_output(out).as_deref(), Some(r"C:\BuildCache\lucent\local\bundle\nsis\Herzbar_2.1.5-98_x64-setup.exe"));
         assert_eq!(setup_from_output("SETUP=C:\\evil.bat"), None);
         assert_eq!(setup_from_output("TAURI_EXIT=1"), None);
         let notes = notes_from_log("Build 98: quiet updates\nMerge branch x\n\nBuild 97: inbox\n");

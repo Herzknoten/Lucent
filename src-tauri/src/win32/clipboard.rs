@@ -540,7 +540,7 @@ fn dib_from_rgba(img: &image::RgbaImage) -> Vec<u8> {
     out
 }
 
-/// The window that owns what Lucent puts on the clipboard: the history listener when the Clipboard tile runs, else
+/// The window that owns what Herzbar puts on the clipboard: the history listener when the Clipboard tile runs, else
 /// the sentinel (always up). Copy path failed with « clipboard listener not running » on a bar without the Clipboard
 /// tile (Richard, 2026-12-09).
 fn owner_window() -> HWND {
@@ -552,7 +552,7 @@ fn owner_window() -> HWND {
 fn write_clipboard(content: &Content) -> Result<(), String> {
     let owner = owner_window();
     if owner.is_invalid() {
-        return Err("Lucent's clipboard window is not up yet; try again in a moment".into());
+        return Err("Herzbar's clipboard window is not up yet; try again in a moment".into());
     }
     let guard = open_clipboard(owner)?;
     unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;

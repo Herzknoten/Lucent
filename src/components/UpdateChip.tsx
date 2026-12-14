@@ -11,8 +11,8 @@ export function UpdateChip() {
   const installing = state.state === "installing";
   const notes = state.state === "ready" ? state.notes : [];
   const title = installing
-    ? `Installing build ${buildNumber(state.version)}: Lucent restarts in a moment`
-    : [`Build ${buildNumber(state.version)} is built and tested. Click to install (Lucent restarts).`, ...notes.map((n) => `• ${n}`), error ? `Error: ${error}` : ""]
+    ? `Installing build ${buildNumber(state.version)}: Herzbar restarts in a moment`
+    : [`Build ${buildNumber(state.version)} is built and tested. Click to install (Herzbar restarts).`, ...notes.map((n) => `• ${n}`), error ? `Error: ${error}` : ""]
         .filter(Boolean)
         .join("\n");
   return (

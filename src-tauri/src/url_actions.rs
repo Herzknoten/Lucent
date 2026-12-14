@@ -1,13 +1,13 @@
-//! `lucent://` action links (Richard, 2026-12-12: his Logi buttons and Raycast quicklinks drive Lucent).
+//! `lucent://` action links (Richard, 2026-12-12: his Logi buttons and Raycast quicklinks drive Herzbar).
 //!
 //! - Windows opens `lucent://…` with the exe (`HKCU\Software\Classes\lucent`, written at every start so it follows
-//!   the install path). A second Lucent cannot start (single-instance mutex): it hands the link to the running one
+//!   the install path). A second Herzbar cannot start (single-instance mutex): it hands the link to the running one
 //!   over a local named pipe and exits.
-//! - Every action is harmless to repeat and touches only what Lucent's own buttons touch (syncfit's folders stay
+//! - Every action is harmless to repeat and touches only what Herzbar's own buttons touch (syncfit's folders stay
 //!   refused by `syncthing::editable`). Each shows a short toast so a link that did something is visible.
 //!
 //! Launching one from a script: `Start-Process 'lucent://…'` (ShellExecute). `explorer.exe "lucent://…?a=b"` silently drops
-//! links that carry a query (2026-12-13), so it never reaches Lucent.
+//! links that carry a query (2026-12-13), so it never reaches Herzbar.
 //!
 //! Links:
 //! - `lucent://mic/toggle`, `mic/mute`, `mic/unmute` (also Win+Alt+M)
@@ -15,12 +15,22 @@
 //! - `lucent://awake?minutes=30` (no minutes: until turned off), `lucent://awake/off`
 //! - `lucent://sync/pause?folder=ID`, `sync/resume?folder=ID`, `sync/rescan?folder=ID`
 //! - `lucent://settings?tab=advanced`, `lucent://sessions/next`
-//! - `lucent://diag/threads`: which of Lucent's threads use the CPU (`%APPDATA%\lucent\threads.txt`)
+//! - `lucent://diag/threads`: which of Herzbar's threads use the CPU (`%APPDATA%\lucent\threads.txt`)
 //! - `lucent://updates/mode?quiet=1|0`, `lucent://updates/check` (quiet updates, `self_update`)
 
 use tauri::{AppHandle, Emitter};
 
-pub const SCHEME: &str = "lucent";
+pub const SCHEME: &str = "herzbar";
+/// The former name's scheme keeps working (build 143): links written before the rename, and the helper session's.
+pub const OLD_SCHEME: &str = "lucent";
+
+/// Pure: what follows `herzbar://` or `lucent://` in `url`, None for any other link.
+pub fn after_scheme(url: &str) -> Option<&str> {
+    [SCHEME, OLD_SCHEME].into_iter().find_map(|s| {
+        let n = s.len() + 3;
+        url.get(..n).filter(|p| p.get(..s.len()).is_some_and(|h| h.eq_ignore_ascii_case(s)) && p.get(s.len()..) == Some("://")).map(|_| &url[n..])
+    })
+}
 const MAX_URL: usize = 2048;
 pub const QUIET_UPDATES_KEY: &str = "updates_quiet";
 
@@ -84,11 +94,7 @@ pub fn parse(url: &str) -> Result<Action, String> {
     if url.len() > MAX_URL {
         return Err("link too long".into());
     }
-    let rest = url
-        .get(..SCHEME.len() + 3)
-        .filter(|p| p.eq_ignore_ascii_case("lucent://"))
-        .map(|_| &url[SCHEME.len() + 3..])
-        .ok_or("not a lucent:// link")?;
+    let rest = after_scheme(url).ok_or("not a herzbar:// link")?;
     let (route, query) = rest.split_once('?').unwrap_or((rest, ""));
     let route = route.trim_matches('/').to_ascii_lowercase();
     let q = |key: &str| {
@@ -142,9 +148,9 @@ pub fn choose<'a>(list: &'a [(String, String, bool)], pick: &Pick) -> Option<&'a
     }
 }
 
-/// The link among the process arguments, if Lucent was opened by one.
+/// The link among the process arguments, if Herzbar was opened by one.
 pub fn url_arg() -> Option<String> {
-    std::env::args().skip(1).find(|a| a.len() > 9 && a[..9].eq_ignore_ascii_case("lucent://"))
+    std::env::args().skip(1).find(|a| after_scheme(a).is_some_and(|rest| !rest.is_empty()))
 }
 
 fn toast(app: &AppHandle, id: &str, title: &str, subtitle: Option<&str>) {
@@ -164,7 +170,7 @@ pub fn open(app: &AppHandle, url: &str) {
         Ok(action) => run_logged(app, action, Some(shown)),
         Err(e) => {
             crate::win32::exit_log(&format!("link: {shown} -> not understood: {e}"));
-            toast(app, "lucent-link", "Lucent link not understood", Some(&e));
+            toast(app, "lucent-link", "Herzbar link not understood", Some(&e));
         }
     }
 }
@@ -183,7 +189,7 @@ fn run_logged(app: &AppHandle, action: Action, link: Option<String>) {
             crate::win32::exit_log(&format!("link: {link} -> {what} -> {}", result.as_ref().map(|_| "ok".to_string()).unwrap_or_else(|e| format!("error: {e}"))));
         }
         if let Err(e) = result {
-            toast(&app, "lucent-link", "Lucent link failed", Some(&e));
+            toast(&app, "lucent-link", "Herzbar link failed", Some(&e));
         }
     });
 }
@@ -291,7 +297,7 @@ fn perform(app: &AppHandle, action: Action) -> Result<(), String> {
             toast(app, "updates-mode", if quiet { "Quiet updates on" } else { "Quiet updates off" }, None);
         }
         Action::DiagThreads => {
-            toast(app, "diag-threads", "Measuring Lucent's threads for 10 s", None);
+            toast(app, "diag-threads", "Measuring Herzbar's threads for 10 s", None);
             let path = crate::win32::thread_cpu::report()?;
             toast(app, "diag-threads", "Thread report saved", Some(&path));
         }
@@ -334,12 +340,15 @@ pub fn register_scheme() {
             (wide.len() * 2) as u32,
         );
     };
-    set(r"Software\Classes\lucent", None, "URL:Lucent");
-    set(r"Software\Classes\lucent", Some("URL Protocol"), "");
-    set(r"Software\Classes\lucent\shell\open\command", None, &command);
+    // Both names point at this exe: the old install's uninstall removed the exe `lucent://` pointed at.
+    for scheme in [SCHEME, OLD_SCHEME] {
+        set(&format!(r"Software\Classes\{scheme}"), None, "URL:Herzbar");
+        set(&format!(r"Software\Classes\{scheme}"), Some("URL Protocol"), "");
+        set(&format!(r"Software\Classes\{scheme}\shell\open\command"), None, &command);
+    }
 }
 
-/// A second Lucent hands its link to the running one (true when delivered).
+/// A second Herzbar hands its link to the running one (true when delivered).
 #[cfg(windows)]
 pub fn forward(url: &str) -> bool {
     use std::io::Write;
@@ -425,6 +434,11 @@ mod tests {
         assert_eq!(parse("lucent://updates/mode?quiet=0"), Ok(Action::UpdatesQuiet(false)));
         assert_eq!(parse("lucent://diag/threads"), Ok(Action::DiagThreads));
         assert!(parse("lucent://nope").is_err());
+        // Build 143: the new name's scheme, and the old one still.
+        assert_eq!(parse("herzbar://mic/toggle"), Ok(Action::Mic(Mic::Toggle)));
+        assert_eq!(parse("HERZBAR://awake/off"), Ok(Action::Awake(Some(0))));
+        assert!(parse("https://mic/toggle").is_err());
+        assert!(parse("lucentx://mic/toggle").is_err());
         assert!(parse("http://mic/toggle").is_err());
         assert!(parse("lucent:/").is_err());
         assert_eq!(parse("lucent://updates/mode?quiet=1/"), Ok(Action::UpdatesQuiet(true)), "trailing slash from the shell");

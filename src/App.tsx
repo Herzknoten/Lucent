@@ -147,7 +147,7 @@ export default function App() {
       if (!(e.target as HTMLElement).closest("input, textarea")) e.preventDefault();
     };
     window.addEventListener("contextmenu", block);
-    // Overlays: Lucent's own hover label instead of WebView2's tooltip window (#32).
+    // Overlays: Herzbar's own hover label instead of WebView2's tooltip window (#32).
     const stopTips = kind === "dock" || kind === "toast" ? installTooltips() : undefined;
     const stopErrors = installErrorReporter();
     const stopTrail = kind === "dock" ? installActivityTrail() : undefined;

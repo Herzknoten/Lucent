@@ -174,13 +174,13 @@ export interface Settings {
   appsMax: number;
   /** Percent per wheel notch over a dock app icon: 1, 2 or 5. */
   appVolumeStep: number;
-  /** A lone Windows key press opens Lucent search instead of Start. */
+  /** A lone Windows key press opens Herzbar search instead of Start. */
   winKeySearch: boolean;
-  /** A lone Windows key press opens Lucent's Start menu instead of Windows' (wins over `winKeySearch`). */
+  /** A lone Windows key press opens Herzbar's Start menu instead of Windows' (wins over `winKeySearch`). */
   winKeyMenu: boolean;
   /** Win+1 … Win+0 open the bar's apps (default on), independent of winKeyMenu. */
   winKeyDigits?: boolean;
-  /** Alt+Space opens Lucent search (off by default: Windows' window menu and PowerToys Run use it). */
+  /** Alt+Space opens Herzbar search (off by default: Windows' window menu and PowerToys Run use it). */
   searchHotkey: boolean;
   /** "float": windows go under the dock; "reserve": maximized windows stop above it (never with auto-hide). */
   windowOverlap: "float" | "reserve";
@@ -577,7 +577,7 @@ export interface TrayIcon {
   isSelf: boolean;
 }
 
-/** Keep awake (SetThreadExecutionState held by Lucent). */
+/** Keep awake (SetThreadExecutionState held by Herzbar). */
 /** The Network panel's details (win32/telemetry.rs `network_details`). */
 export interface NetworkDetails {
   kind: "wifi" | "ethernet" | "disconnected";
@@ -713,7 +713,7 @@ export interface CallState {
   zoomVideo?: boolean | null;
 }
 
-/** syncfit (backend win32/syncfit.rs): its widget.json, as Lucent read it. */
+/** syncfit (backend win32/syncfit.rs): its widget.json, as Herzbar read it. */
 export interface SyncfitItem {
   path: string;
   state: string;
@@ -974,7 +974,7 @@ export interface ClaudeSession {
   since: string | null;
   idleS: number;
   url: string | null;
-  /** On this PC (read by Lucent itself), not from the status URL. */
+  /** On this PC (read by Herzbar itself), not from the status URL. */
   local?: boolean;
   /** Its Remote Control id, and the session that started it (id or title) when it is a child. */
   bridge?: string | null;
@@ -1070,13 +1070,13 @@ export interface SyncthingFolder {
   devices: string[];
   /** « Sync my edits » is on here. */
   autoPause: boolean;
-  /** The Office document Lucent follows here right now. */
+  /** The Office document Herzbar follows here right now. */
   edit: SyncthingEdit | null;
   /** Syncthing's first file error (« path: message ») when errors > 0. */
   errorText: string | null;
 }
 
-/** An open (or just closed) Office document whose edits Lucent pushes through Syncthing (« Sync my edits »). */
+/** An open (or just closed) Office document whose edits Herzbar pushes through Syncthing (« Sync my edits »). */
 export interface SyncthingEdit {
   id: string;
   label: string;

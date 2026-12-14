@@ -55,7 +55,7 @@ static CACHE: Lazy<Mutex<HashMap<String, ProviderResult>>> = Lazy::new(|| Mutex:
 pub(crate) static CLIENT: Lazy<Client> = Lazy::new(|| {
     Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent(concat!("Lucent/", env!("CARGO_PKG_VERSION"), " (Windows)"))
+        .user_agent(concat!("Herzbar/", env!("CARGO_PKG_VERSION"), " (Windows)"))
         .build()
         .expect("build HTTP client")
 });

@@ -101,7 +101,7 @@ fn tray_menu(app: &AppHandle, lang: Lang) -> tauri::Result<Menu<tauri::Wry>> {
 
 fn build_tray(app: &AppHandle, lang: Lang) -> tauri::Result<()> {
     let menu = tray_menu(app, lang)?;
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID).tooltip("Lucent").menu(&menu);
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID).tooltip("Herzbar").menu(&menu);
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
@@ -153,19 +153,19 @@ pub fn run() {
         }
     }
 
-    // Every start and every refusal is logged (2026-12-10: after a reboot Lucent did not come up and left no trace, so
+    // Every start and every refusal is logged (2026-12-10: after a reboot Herzbar did not come up and left no trace, so
     // a launch that never happened could not be told from one that quit at once).
     let since_boot = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
     win32::exit_log(&format!("start {} ({} s after boot)", env!("CARGO_PKG_VERSION"), since_boot));
     // Invariant 4: refuse to start (and touch nothing) when another instance is running.
     let Some(instance_guard) = win32::acquire_single_instance() else {
-        // Opened by a lucent:// link: the running Lucent does it.
+        // Opened by a lucent:// link: the running Herzbar does it.
         if let Some(url) = url_actions::url_arg() {
             let sent = url_actions::forward(&url);
-            win32::exit_log(&format!("link handed to the running Lucent (delivered: {sent})"));
+            win32::exit_log(&format!("link handed to the running Herzbar (delivered: {sent})"));
             return;
         }
-        win32::exit_log("start refused: another Lucent holds the single-instance mutex");
+        win32::exit_log("start refused: another Herzbar holds the single-instance mutex");
         return;
     };
     // Before anything below opens %APPDATA%\lucent (taskbar state, db) or creates the WebView2 profile.
@@ -189,7 +189,7 @@ pub fn run() {
     let db = Db::open().expect(r"open %APPDATA%\lucent\lucent.db");
     let settings = Settings::load(&db);
     // Autostart follows the setting (on for a fresh install) and is re-pointed at this exe on every
-    // start, so a moved or renamed copy (lucent.exe -> Lucent.exe) keeps launching with Windows.
+    // start, so a moved or renamed copy (lucent.exe -> Herzbar.exe) keeps launching with Windows.
     // Builds run from cargo's `target\` (dev, e2e) never register implicitly; the Settings toggle still does.
     let build_output = std::env::current_exe().map(|p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("target") || c.as_os_str().eq_ignore_ascii_case("debug"))).unwrap_or(true);
     if settings.launch_at_login && !build_output {
@@ -202,7 +202,7 @@ pub fn run() {
         .manage(AppState { db, settings: RwLock::new(settings) })
         // Image-frame widget files (read-only, our own file names only).
         .register_asynchronous_uri_scheme_protocol("wgmedia", |ctx, request, responder| {
-            // The web panel shows remote pages: none of Lucent's own resources are served to it.
+            // The web panel shows remote pages: none of Herzbar's own resources are served to it.
             if ctx.webview_label() == web_panel::LABEL {
                 return responder.respond(web_panel::forbidden());
             }
@@ -477,7 +477,7 @@ pub fn run() {
                 // destroyed with them). Closing the dock or toast overlay (Alt+F4, `taskkill`)
                 // quits, restoring the taskbar first.
                 if window.label() == web_panel::LABEL {
-                    // Alt+F4 on the web panel closes the panel, not Lucent.
+                    // Alt+F4 on the web panel closes the panel, not Herzbar.
                     api.prevent_close();
                     let _ = window.hide();
                 } else if window_manager::modal_spec(window.label(), Lang::Fr).is_none() {
@@ -501,7 +501,7 @@ pub fn run() {
 
             // The taskbar mode is applied by the dock page's first `overlay_ready`, never before: a dock that never came up
             // (broken WebView2, GPU) left the PC with neither taskbar nor Start, again after every reboot (autostart).
-            // A Lucent killed before its guardian ran may have left its reserved bands behind.
+            // A Herzbar killed before its guardian ran may have left its reserved bands behind.
             win32::appbar::repair_from_persisted();
             win32::sentinel::set_search_hotkey(settings.search_hotkey);
 

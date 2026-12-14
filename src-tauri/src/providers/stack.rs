@@ -47,7 +47,7 @@ static NO_REDIRECT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::La
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("Lucent/", env!("CARGO_PKG_VERSION"), " (Windows)"))
+        .user_agent(concat!("Herzbar/", env!("CARGO_PKG_VERSION"), " (Windows)"))
         .build()
         .expect("build HTTP client")
 });
@@ -235,7 +235,7 @@ pub fn looks_like_name(filter: &str) -> bool {
 /// filter endpoint answers an empty list for a query with a comma, so each section is its own request.
 const OLD_DEFAULT: &str = "today | overdue";
 /// Richard's saved « Now » filter (his start page; the Daily Panel's Now), used when the saved one cannot be read
-/// (Richard, 2026-12-09: Lucent's Now was less « forgiving »: the old fallback « today | overdue » dropped every
+/// (Richard, 2026-12-09: Herzbar's Now was less « forgiving »: the old fallback « today | overdue » dropped every
 /// undated task). Due date = the day to start, deadline = the real due date; undated tasks count unless @later.
 pub const NOW_QUERY: &str =
     "(overdue | today) & no deadline | deadline before: tomorrow, (overdue | today) & deadline after: today, no date & !@later";

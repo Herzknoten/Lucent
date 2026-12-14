@@ -42,7 +42,7 @@ pub struct CallState {
     pub camera: bool,
     /// Granola holds the microphone: it is recording.
     pub recording: bool,
-    /// The default microphone is muted (Windows' own mute, the one Lucent's mic button flips).
+    /// The default microphone is muted (Windows' own mute, the one Herzbar's mic button flips).
     pub muted: bool,
     /// During a Zoom call: Zoom's own mute, read from its Mute/Unmute button (build 118). None: not found.
     pub zoom_muted: Option<bool>,
@@ -239,7 +239,7 @@ pub fn current() -> CallState {
     LAST.lock().clone().unwrap_or_else(state)
 }
 
-/// After Lucent pressed a Zoom button: show the new state at once instead of on the watcher's next beat.
+/// After Herzbar pressed a Zoom button: show the new state at once instead of on the watcher's next beat.
 pub fn publish_zoom(app: &AppHandle, z: super::zoom_ctl::ZoomState) -> CallState {
     let mut s = current();
     s.zoom_muted = z.muted.or(s.zoom_muted);

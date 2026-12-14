@@ -29,9 +29,9 @@ const STATE_LABEL: Record<ReturnType<typeof dotState>, string> = { waiting: "Nee
 const SAMPLE: ClaudeSessionsData = {
   generatedAt: "",
   sessions: [
-    { id: "a", title: "Lucent fork with widgets", project: "general", state: "working", since: null, idleS: 120, url: null, bridge: "session_A" },
+    { id: "a", title: "Herzbar fork with widgets", project: "general", state: "working", since: null, idleS: 120, url: null, bridge: "session_A" },
     { id: "a1", title: "Installation message", project: "lucent", state: "waiting", since: null, idleS: 30, url: null, parent: "session_A", ask: "Bash: Install build 96 on the Dell" },
-    { id: "a2", title: "Codex review of the calendar change", project: "general", state: "done", since: null, idleS: 200, url: null, parentTitle: "Lucent fork with widgets" },
+    { id: "a2", title: "Codex review of the calendar change", project: "general", state: "done", since: null, idleS: 200, url: null, parentTitle: "Herzbar fork with widgets" },
     { id: "b", title: "Recruiting digest fix", project: "src", state: "working", since: null, idleS: 4, url: null },
     { id: "c", title: "FNCE 1000 review", project: "general", state: "done", since: null, idleS: 600, url: null },
     { id: "d", title: "Custom instructions audit", project: "remote", state: "idle", since: null, idleS: 9000, url: null },

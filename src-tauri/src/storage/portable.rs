@@ -1,4 +1,4 @@
-//! Portable settings (Richard's move to a new laptop, 2026-12): everything that makes Lucent his, in one file he can
+//! Portable settings (Richard's move to a new laptop, 2026-12): everything that makes Herzbar his, in one file he can
 //! carry over (`export`), and back (`import`).
 //!
 //! - The backend's own state: settings, widget layout, pinned apps (`lucent.db`).
@@ -100,12 +100,12 @@ pub fn bundle(db: &Db, app_version: &str, now: &str) -> Value {
 
 /// Checks an export document and returns (rows to store as text, web state).
 pub fn unbundle(text: &str) -> Result<Unbundled, String> {
-    let v: Value = serde_json::from_str(text).map_err(|_| "this is not a Lucent settings file".to_string())?;
+    let v: Value = serde_json::from_str(text).map_err(|_| "this is not a Herzbar settings file".to_string())?;
     if v.get("kind").and_then(Value::as_str) != Some(KIND) {
-        return Err("this is not a Lucent settings file".into());
+        return Err("this is not a Herzbar settings file".into());
     }
     if v.get("version").and_then(Value::as_u64).unwrap_or(0) > 1 {
-        return Err("this settings file comes from a newer Lucent: update Lucent first".into());
+        return Err("this settings file comes from a newer Herzbar: update Herzbar first".into());
     }
     let mut rows = Vec::new();
     if let Some(map) = v.get("rows").and_then(Value::as_object) {
@@ -143,7 +143,7 @@ pub fn unbundle(text: &str) -> Result<Unbundled, String> {
     Ok(Unbundled { rows, web, notes, todos })
 }
 
-/// Stores an imported file; Lucent restarts afterwards to load it everywhere.
+/// Stores an imported file; Herzbar restarts afterwards to load it everywhere.
 pub fn import(db: &Db, text: &str) -> Result<(), String> {
     let Unbundled { rows, web, notes, todos } = unbundle(text)?;
     for (key, raw) in &rows {

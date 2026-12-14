@@ -1,7 +1,7 @@
 //! « Micro » widget: the default communications microphone, its mute switch, its live level, and
 //! which apps are using it right now.
 //!
-//! * Level: `IAudioMeterInformation` peak, non-zero only while some app is capturing (Lucent never
+//! * Level: `IAudioMeterInformation` peak, non-zero only while some app is capturing (Herzbar never
 //!   opens a capture stream itself, so it never lights Windows' "microphone in use" indicator).
 //! * In use: the registry Windows' own privacy indicator reads,
 //!   `HKCU\…\CapabilityAccessManager\ConsentStore\microphone` (packaged apps by family name, desktop apps

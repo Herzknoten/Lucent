@@ -26,7 +26,7 @@ import { patchSettings, usePreview, useSettings } from "../lib/hooks";
 import type { TrayAction, TrayIcon, WidgetProps } from "../types/lucent";
 
 const SAMPLE: TrayIcon[] = [
-  { id: "s0", name: "Lucent", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: true },
+  { id: "s0", name: "Herzbar", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: true },
   { id: "s1", name: "Riot Client", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: false },
   { id: "s2", name: "Discord", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: false },
   { id: "s3", name: "AMD Software", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: false },
@@ -465,7 +465,7 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
       )}
       <Popover anchor={anchor} open={open} onClose={closeCardUnlessQuitting} width={CARD_WIDTH} testId="tray-card">
         <div data-testid="tray-panel" className="relative">
-          <PanelHeader title={<span title="Right-click: the app's menu · Shift+right-click: Lucent's options">Background apps</span>} value={<span className="lb-muted text-[12px] font-normal">{cardIcons.length}</span>} />
+          <PanelHeader title={<span title="Right-click: the app's menu · Shift+right-click: Herzbar's options">Background apps</span>} value={<span className="lb-muted text-[12px] font-normal">{cardIcons.length}</span>} />
           {cardIcons.length > 0 ? (
             <div
               ref={gridRef}

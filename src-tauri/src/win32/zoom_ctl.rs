@@ -1,5 +1,5 @@
 //! Zoom's own Mute and Video buttons (Richard, 2026-12-13: « any chance u can mute the zoom mic instead and control it
-//! there, along with video »). During a Zoom call Lucent presses Zoom's buttons through UI Automation (what screen
+//! there, along with video »). During a Zoom call Herzbar presses Zoom's buttons through UI Automation (what screen
 //! readers use), without switching windows, and reads Zoom's state from their names: « Unmute … » means muted,
 //! « Stop … video » means the camera is on.
 //!
@@ -353,7 +353,7 @@ pub fn shared_monitor() -> Option<RECT> {
     found
 }
 
-/// Zoom's window list, logged when it changes (at most 30 times a run), so a share Lucent misses can be traced.
+/// Zoom's window list, logged when it changes (at most 30 times a run), so a share Herzbar misses can be traced.
 fn log_classes(mut classes: Vec<String>) {
     static LAST: Mutex<(String, u32)> = Mutex::new((String::new(), 0));
     classes.sort();

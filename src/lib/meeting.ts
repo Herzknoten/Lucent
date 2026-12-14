@@ -1,5 +1,5 @@
 // Meeting mode (Richard, 2026-12-13): on while a call app holds the microphone or Granola records, off 30 s after;
-// the backend (`meeting.rs`) decides and pushes "meeting:changed". While on, Lucent stays quiet (`meetingQuiet`).
+// the backend (`meeting.rs`) decides and pushes "meeting:changed". While on, Herzbar stays quiet (`meetingQuiet`).
 
 import { useSyncExternalStore } from "react";
 import { ipc, subscribe, type MeetingState } from "./ipc";

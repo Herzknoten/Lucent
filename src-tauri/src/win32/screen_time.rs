@@ -103,7 +103,7 @@ pub fn start(app: AppHandle) {
                     });
                     if let Some(label) = label {
                         let lower = label.to_ascii_lowercase();
-                        // Our own windows never count, whatever the executable is called (lucent.exe / Lucent.exe).
+                        // Our own windows never count, whatever the executable is called (lucent.exe / Herzbar.exe).
                         if lower != "lockapp" && pid != std::process::id() {
                             let mut domain = String::new();
                             if BROWSERS.contains(&lower.as_str()) {

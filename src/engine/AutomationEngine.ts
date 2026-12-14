@@ -21,7 +21,7 @@ import type {
   UpcomingEvent,
 } from "../types/lucent";
 
-// Pre-rename localStorage keys, kept so alert history survives the Lucent rename.
+// Pre-rename localStorage keys, kept so alert history survives the Herzbar rename.
 const FIRED_KEY = "winglass.automation.fired.v1";
 const REVENUE_KEY = "winglass.automation.revenue.v1";
 const BURN_KEY = "winglass.automation.burn.v1";

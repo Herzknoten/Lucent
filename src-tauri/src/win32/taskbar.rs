@@ -55,7 +55,7 @@ static CURRENT_MODE: AtomicI64 = AtomicI64::new(0);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 fn state_file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("lucent").join("taskbar_state.json"))
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(crate::storage::db::APP_DIR).join("taskbar_state.json"))
 }
 
 fn persist_original(state: u32) {
@@ -267,7 +267,7 @@ pub fn restore_for_exit() {
     restore();
 }
 
-/// Lucent is exiting: nothing may hide the taskbar or reserve screen space again.
+/// Herzbar is exiting: nothing may hide the taskbar or reserve screen space again.
 pub fn quitting() -> bool {
     QUITTING.load(Ordering::SeqCst)
 }

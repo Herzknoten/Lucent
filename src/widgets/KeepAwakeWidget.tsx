@@ -1,6 +1,6 @@
 // « Keep awake »: stops the PC from sleeping (and, optionally, the screen from turning off) for a
 // while or until turned off, without a third-party tray app. Backed by SetThreadExecutionState on a
-// thread Lucent owns (win32/keep_awake.rs): quitting Lucent always lets the machine sleep again.
+// thread Herzbar owns (win32/keep_awake.rs): quitting Herzbar always lets the machine sleep again.
 //
 // Click the tile: on until turned off (or off). Right click, or the flyout's rows: 30 min, 1 h, 2 h,
 // 4 h, and whether the screen stays on too.

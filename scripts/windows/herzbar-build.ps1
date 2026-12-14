@@ -1,12 +1,12 @@
-# Builds Lucent from the fork on Richard's Windows laptop: fast-forwards stack-widgets, runs the Rust unit tests,
-# then the NSIS installer. Prints the setup this run produced (pass it to lucent-install.ps1).
+# Builds Herzbar (the former Lucent fork) from the fork on Richard's Windows laptop: fast-forwards stack-widgets, runs the Rust unit tests,
+# then the NSIS installer. Prints the setup this run produced (pass it to herzbar-install.ps1).
 # Fails closed: any failed step (fetch, fast-forward, npm ci, tests, tauri build) exits nonzero, and a setup
 # older than this run is never printed. Explicit $LASTEXITCODE checks are used instead of
 # $ErrorActionPreference = 'Stop', which in Windows PowerShell 5.1 turns git's ordinary stderr into a terminating error.
 # -BuildProfile `local` (default, build 98): release code built in parallel and incrementally (Cargo.toml [profile.local]);
 # `release` is the slow, smallest build. Tests run when this pull changed src-tauri (or always with -AlwaysTest).
-# The last line `SETUP=<path>` is what Lucent's quiet updater reads.
-#   .\lucent-build.ps1 [-Repo <fork checkout>] [-BuildCache C:\BuildCache\lucent] [-Arch x64|arm64] [-BuildProfile local|release] [-AlwaysTest]
+# The last line `SETUP=<path>` is what Herzbar's quiet updater reads.
+#   .\herzbar-build.ps1 [-Repo <fork checkout>] [-BuildCache C:\BuildCache\lucent] [-Arch x64|arm64] [-BuildProfile local|release] [-AlwaysTest]
 param(
   [string]$Repo = "$env:USERPROFILE\src\lucent-fork",
   [string]$BuildCache = 'C:\BuildCache\lucent',

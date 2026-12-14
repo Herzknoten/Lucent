@@ -76,7 +76,7 @@ pub(crate) struct RawWindow {
     pub app_id: Option<String>,
 }
 
-/// One Lucent pin, in dock order. Persisted as JSON in `kv.pinned_apps`.
+/// One Herzbar pin, in dock order. Persisted as JSON in `kv.pinned_apps`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pin {
@@ -308,7 +308,7 @@ fn bstr(r: windows::core::Result<windows::core::BSTR>) -> String {
 }
 
 /// Pure: how well a list entry's accessible name names the session (0 = not it). Exact (spacing and case aside)
-/// beats a prefix, and a prefix only counts for a long enough title, so « Lucent » never picks « Lucent fork… ».
+/// beats a prefix, and a prefix only counts for a long enough title, so « Herzbar » never picks « Herzbar fork… ».
 pub fn session_name_score(name: &str, title: &str) -> u8 {
     let norm = |s: &str| s.to_lowercase().replace('…', " ").split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches("...").trim().to_string();
     let (n, t) = (norm(name), norm(title));
@@ -1736,12 +1736,12 @@ mod tests {
     #[test]
     fn claude_windows_are_recognised() {
         assert!(claude_window("claude.exe", "Claude"));
-        assert!(claude_window("vivaldi.exe", "Lucent fork - Claude - Vivaldi"));
+        assert!(claude_window("vivaldi.exe", "Herzbar fork - Claude - Vivaldi"));
         assert!(claude_window("WindowsTerminal.exe", "✳ Keyboard tile fix"));
         assert!(!claude_window("vivaldi.exe", "Inbox - Outlook"));
         assert!(!claude_window("Weixin.exe", "Claude"));
         assert_eq!(claude_session_of("claude.exe", "Claude"), Some(None));
-        assert_eq!(claude_session_of("claude.exe", "Lucent fork with widgets and design"), Some(Some("Lucent fork with widgets and design".into())));
+        assert_eq!(claude_session_of("claude.exe", "Herzbar fork with widgets and design"), Some(Some("Herzbar fork with widgets and design".into())));
         assert_eq!(claude_session_of("vivaldi.exe", "Claude - Vivaldi"), Some(None));
         assert_eq!(claude_session_of("Weixin.exe", "Claude"), None);
     }
