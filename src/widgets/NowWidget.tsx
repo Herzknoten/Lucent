@@ -10,7 +10,7 @@ import { setMeeting, useMeeting } from "../lib/meeting";
 import { usePresenting } from "../lib/presenting";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
-import { clockText, joinLink, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
+import { clockText, joinLink, meetingApp, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
 import { useSyncProgress } from "../lib/syncProgress";
 import type { CalendarData, TodoistData, TodoistTask, WidgetProps } from "../types/lucent";
 
@@ -264,13 +264,12 @@ function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof
     case "meeting": {
       const e = item.event!;
       const live = (item.startsInMin ?? 0) <= 0;
+      // Build 138 (Richard: « just icon plus time for incoming », the name shows on click): no title on the bar.
+      // Join appears from 5 minutes before the start.
       return line(
-        <CalendarClock size={17} />,
-        <>
-          {e.title}
-          <span className="lb-muted font-normal"> · {live ? `${minutesText(item.endsInMin ?? 0)} left` : `in ${minutesText(item.startsInMin ?? 0)}`}</span>
-        </>,
-        joinLink(e) ? (
+        <MeetingIcon event={e} />,
+        <span className="tabular-nums">{live ? `${minutesText(item.endsInMin ?? 0)} left` : `in ${minutesText(item.startsInMin ?? 0)}`}</span>,
+        joinLink(e) && (item.startsInMin ?? 0) <= 5 ? (
           <button
             className="lb-now-join lb-focus shrink-0 rounded-full border-none px-2 py-0.5 text-[11px] font-semibold"
             data-testid="now-join"
@@ -329,10 +328,37 @@ function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof
         </>,
       );
     case "later":
-      return line(<CalendarClock size={17} className="lb-muted" />, <span className="font-normal">{item.event!.title} <span className="lb-muted">· {timeOf(item.event!.start)}</span></span>);
+      return line(<MeetingIcon event={item.event!} muted />, <span className="font-normal tabular-nums">{timeOf(item.event!.start)}</span>);
     default:
       return line(<Sparkles size={16} className="lb-muted" />, <span className="font-normal lb-muted">All clear</span>);
   }
+}
+
+/** The event's icon: Zoom's or Google Meet's when its link is one of theirs, else the calendar. Drawn here, no image. */
+function MeetingIcon({ event, muted }: { event: Parameters<typeof meetingApp>[0]; muted?: boolean }) {
+  const app = meetingApp(event);
+  if (app === "zoom") {
+    return (
+      <svg width={18} height={18} viewBox="0 0 24 24" aria-label="Zoom" data-testid="now-icon-zoom">
+        <rect width="24" height="24" rx="6.5" fill="#0B5CFF" />
+        <rect x="5" y="8" width="9.5" height="8" rx="2.2" fill="#fff" />
+        <path d="M15.5 11.2 19 8.8v6.4l-3.5-2.4z" fill="#fff" />
+      </svg>
+    );
+  }
+  if (app === "meet") {
+    return (
+      <svg width={18} height={18} viewBox="0 0 24 24" aria-label="Google Meet" data-testid="now-icon-meet">
+        <path d="M3 8.5 7 5v3.5z" fill="#EA4335" />
+        <path d="M7 5h8a1.5 1.5 0 0 1 1.5 1.5V10L14 12V8.5H7z" fill="#FBBC04" />
+        <path d="M3 8.5h4v7H3z" fill="#4285F4" />
+        <path d="M3 15.5h4V19H4.5A1.5 1.5 0 0 1 3 17.5z" fill="#1967D2" />
+        <path d="M7 15.5h7V12l2.5 2v3.5A1.5 1.5 0 0 1 15 19H7z" fill="#34A853" />
+        <path d="M14 12l5.6-4.6a.6.6 0 0 1 1 .5v8.2a.6.6 0 0 1-1 .5z" fill="#00AC47" />
+      </svg>
+    );
+  }
+  return app === "teams" ? <Video size={17} className={muted ? "lb-muted" : undefined} /> : <CalendarClock size={17} className={muted ? "lb-muted" : undefined} />;
 }
 
 function MuteButton({ muted, zoom }: { muted: boolean; zoom?: boolean }) {

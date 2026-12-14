@@ -1460,6 +1460,8 @@ const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
     ("layout_migration_now_back", "now", "2x1", &["todoist", "claude-sessions", "syncfit", "hidden-tray", "status", "clock"]),
     // Build 132, picked by Richard 2026-12-13: the health tile, in the right zone.
     ("layout_migration_health", "health", "1x1", &["hidden-tray", "status", "clock"]),
+    // Richard, 2026-12-13: he removed Weather, then « changed my mind … weather stays on ». Back once.
+    ("layout_migration_weather_back", "weather", "1x1", &["now", "todoist", "claude-sessions", "syncfit", "hidden-tray", "status", "clock"]),
 ];
 
 /// Widgets removed once from existing layouts (re-adding them from the picker sticks).

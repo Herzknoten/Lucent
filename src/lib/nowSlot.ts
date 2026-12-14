@@ -179,6 +179,15 @@ export function readTimers(storage: Pick<Storage, "length" | "key" | "getItem">,
   return out.sort((a, b) => (a.endsAt ?? Number.MAX_SAFE_INTEGER) - (b.endsAt ?? Number.MAX_SAFE_INTEGER)).filter((t) => t.endsAt === null || t.endsAt > nowMs - MIN);
 }
 
+/** Build 138: which meeting app an event's link belongs to (for its icon), null for none or another service. */
+export function meetingApp(e: { join?: string | null; url: string | null; location: string | null }): "zoom" | "meet" | "teams" | null {
+  const link = joinLink(e) ?? "";
+  if (/^https:\/\/[^/]*zoom\.us\//i.test(link)) return "zoom";
+  if (/^https:\/\/meet\.google\.com\//i.test(link)) return "meet";
+  if (/^https:\/\/teams\.(microsoft|live)\.com\//i.test(link)) return "teams";
+  return null;
+}
+
 /** Build 131, « Join from Now »: the event's video link. Google's own join link, else a Zoom / Meet / Teams / Webex
  *  link in its URL or location (pasted invitations put it there), else its URL when that is a web link. */
 export function joinLink(e: { join?: string | null; url: string | null; location: string | null }): string | null {
