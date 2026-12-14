@@ -15,7 +15,6 @@ import {
   Lock,
   Moon,
   Droplets,
-  Ellipsis,
   Gamepad2,
   Headphones,
   Keyboard,
@@ -34,6 +33,8 @@ import {
   Power,
   RotateCcw,
   Search,
+  File,
+  Folder,
   Settings,
   Speaker,
   Check,
@@ -62,14 +63,15 @@ import { EXTENSIONS, StillFrame, mayAnimate } from "../widgets/MediaFrameWidget"
 import { useHub } from "../engine/DataHub";
 import { clamp } from "../lib/format";
 import { APP_ICON_THEMES, appCapsuleUrl, appIconUrl, ICON_TILE_BACKGROUND, THEMES } from "../engine/ThemeEngine";
-import type { AppHit, BtDevice, ThemeId, WifiNetwork } from "../types/lucent";
+import type { AppHit, BtDevice, RecentItem, ThemeId, WifiNetwork } from "../types/lucent";
 
 /** Icons share one stroke weight across the button and the menu. */
 const STROKE = 1.75;
 /** Start-menu surface: radius 24, padding 14 -> inner tiles and rows use 24 - 14 = 10. */
-const RADIUS = 24;
+// Build 144 (Richard: « many rounded corners … feels very barebone »): squarer, as on Windows 11.
+const RADIUS = 12;
 const PAD = 14;
-const INNER = RADIUS - PAD;
+const INNER = 6;
 /** Width of the Start-style menu (the native-options list keeps the same card). */
 const MENU_WIDTH = 540;
 /** Pinned grid: 6 columns x 2 rows, like the Windows 11 Start menu. */
@@ -123,7 +125,7 @@ function AppCell({ name, iconKey, onClick, onContextMenu, active, testId }: { na
       data-testid={testId}
       data-active={active || undefined}
       title={name}
-      className="lb-row lb-focus flex min-w-0 flex-col items-center gap-1.5 border-none bg-transparent px-1 pb-1.5 pt-2.5"
+      className="lb-sm-cell lb-row lb-focus flex min-w-0 flex-col items-center gap-1.5 border-none bg-transparent px-1 pb-1.5 pt-2.5"
       style={{ borderRadius: INNER, color: "var(--lb-text)" }}
       onClick={onClick}
       onContextMenu={onContextMenu}
@@ -139,27 +141,38 @@ function AppCell({ name, iconKey, onClick, onContextMenu, active, testId }: { na
 function OptionRow(props: { icon: LucideIcon; label: string; title: string; checked?: boolean | null; busy?: boolean; onClick: () => void; testId: string; onMore?: () => void; moreLabel?: string }) {
   const { icon: Icon, label, title, checked, busy, onClick, testId, onMore, moreLabel } = props;
   const isSwitch = checked !== undefined;
+  const on = checked === true;
+  // Build 144: a quick-settings tile (lit when on, its label under it) instead of a row with a switch.
   return (
-    <div
-      data-testid={testId}
-      title={title}
-      className="lb-row flex min-w-0 items-center gap-2.5 py-1.5 ps-2.5 pe-2"
-      style={{ borderRadius: INNER, background: "rgb(255 255 255 / 0.05)", boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.07)", opacity: busy ? 0.6 : 1 }}
-    >
-      <Icon size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: checked ? "var(--lb-accent)" : "var(--lb-muted)" }} />
-      <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{label}</span>
-      {onMore && (
-        <button data-testid={`${testId}-more`} className="lb-icon-btn lb-focus h-6 w-6 shrink-0" style={{ borderRadius: INNER - 4 }} aria-label={moreLabel} title={moreLabel} onClick={onMore}>
-          <Ellipsis size={15} strokeWidth={STROKE} />
+    <div data-testid={testId} title={title} className="lb-sm-tile flex min-w-0 flex-col items-stretch gap-1" style={{ opacity: busy ? 0.6 : 1 }}>
+      <div className="lb-sm-tile-face flex h-[42px] items-stretch overflow-hidden" data-on={on || undefined} style={{ borderRadius: INNER + 2 }}>
+        <button
+          className="lb-sm-tile-main lb-focus flex min-w-0 flex-1 items-center justify-center border-none bg-transparent p-0"
+          role={isSwitch ? "switch" : undefined}
+          aria-checked={isSwitch ? on : undefined}
+          aria-label={label}
+          disabled={busy || checked === null}
+          onClick={onClick}
+        >
+          <Icon size={18} strokeWidth={STROKE} />
         </button>
-      )}
-      {isSwitch ? (
-        <LiquidGlassToggle size={20} label={label} onText="" offText="" checked={checked === true} disabled={busy || checked === null} onChange={onClick} />
-      ) : (
-        <button className="lb-icon-btn lb-focus h-7 w-7 shrink-0" style={{ borderRadius: INNER - 3 }} aria-label={title} onClick={onClick}>
-          <ChevronRight className="rtl-flip" size={15} strokeWidth={STROKE} />
-        </button>
-      )}
+        {onMore && (
+          <button data-testid={`${testId}-more`} className="lb-sm-tile-more lb-focus flex w-8 shrink-0 items-center justify-center border-none bg-transparent p-0" aria-label={moreLabel} title={moreLabel} onClick={onMore}>
+            <ChevronRight className="rtl-flip" size={15} strokeWidth={STROKE} />
+          </button>
+        )}
+      </div>
+      <span className="truncate text-center text-[10.5px] leading-tight" style={{ color: on ? "var(--lb-text)" : "var(--lb-muted)" }}>{label}</span>
+    </div>
+  );
+}
+
+/** A small caps section title, with an optional note at the right. */
+function SectionLabel({ children, note }: { children: React.ReactNode; note?: string }) {
+  return (
+    <div className="flex items-baseline px-1.5 pb-1.5 pt-3.5">
+      <span className="flex-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-muted">{children}</span>
+      {note && <span className="text-[10.5px] lb-faint">{note}</span>}
     </div>
   );
 }
@@ -678,6 +691,13 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
   const [powerOpen, setPowerOpen] = useState(false);
   const [powerMenu, setPowerMenu] = useState(false);
   const [query, setQuery] = useState("");
+  const [recent, setRecent] = useState<RecentItem[]>([]);
+  useEffect(() => {
+    void ipc
+      .recentFiles()
+      .then((r) => setRecent(r.slice(0, 6)))
+      .catch(() => undefined);
+  }, []);
   const [results, setResults] = useState<AppHit[]>([]);
   const [pinned, setPinned] = useState<{ name: string; path: string; iconKey: string }[]>([]);
   const [userName, setUserName] = useState("");
@@ -825,9 +845,9 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
   });
 
   return (
-    <div role="dialog" aria-label={t("sysmenu.title")} data-testid="system-menu" className="relative">
+    <div role="dialog" aria-label={t("sysmenu.title")} data-testid="system-menu" className="lb-sm relative">
       {/* Search, as on Start: typing switches the grid to matching apps; Enter opens the first. */}
-      <label className="flex h-10 items-center gap-2.5 rounded-full px-4" style={{ background: "rgb(0 0 0 / 0.22)", boxShadow: "inset 0 1px 2px rgb(0 0 0 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
+      <label className="lb-sm-search flex h-9 items-center gap-2.5 px-3" style={{ borderRadius: INNER + 2 }}>
         <Search size={16} strokeWidth={2.2} className="shrink-0" style={{ color: "var(--lb-accent)" }} />
         <input
           ref={searchRef}
@@ -850,10 +870,8 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
         />
       </label>
 
-      <div className="flex items-baseline px-2 pb-1 pt-4">
-        <span className="flex-1 text-[13px] font-semibold">{hits ? t("sysmenu.results") : t("sysmenu.pinned")}</span>
-      </div>
-      <div className="grid min-h-[150px] grid-cols-6 content-start gap-1" role="list">
+      <SectionLabel>{hits ? t("sysmenu.results") : t("sysmenu.pinned")}</SectionLabel>
+      <div className="lb-sm-grid grid min-h-[76px] grid-cols-6 content-start gap-1" role="list">
         {hits
           ? hits.slice(0, PINNED_MAX).map((hit, i) => <AppCell key={hit.path} testId="sysmenu-hit" name={hit.name} iconKey={hit.path} active={i === 0} {...cellProps(hit.path, hit.name)} />)
           : pinned.map((app) => <AppCell key={app.path} testId="sysmenu-pin" name={app.name} iconKey={app.iconKey} {...cellProps(app.path, app.name)} />)}
@@ -874,8 +892,34 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
         />
       )}
 
-      {/* Options, each with the liquid glass switch (two columns, so the menu still fits above the dock). */}
-      <div className="mt-2 grid grid-cols-2 gap-1.5" role="group" aria-label={t("sysmenu.appearance")}>
+      {/* Build 144: what was opened last, in the gap the pinned grid left empty. Hidden while searching. */}
+      {!hits && recent.length > 0 && (
+        <>
+          <SectionLabel>Recent</SectionLabel>
+          <div className="grid grid-cols-2 gap-x-1.5 gap-y-0.5" role="list" data-testid="sysmenu-recent">
+            {recent.map((r) => (
+              <button
+                key={r.path}
+                role="listitem"
+                className="lb-row lb-focus flex min-w-0 items-center gap-2.5 border-none bg-transparent px-2 py-1.5 text-start"
+                style={{ borderRadius: INNER, color: "var(--lb-text)" }}
+                title={r.path}
+                onClick={() => {
+                  onClose();
+                  void ipc.openRecent(r.path).catch(() => undefined);
+                }}
+              >
+                {r.isDir ? <Folder size={16} strokeWidth={STROKE} className="shrink-0 lb-muted" /> : <File size={16} strokeWidth={STROKE} className="shrink-0 lb-muted" />}
+                <span className="min-w-0 flex-1 truncate text-[12px]">{r.name}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* Quick settings: lit tiles, four across. */}
+      <SectionLabel>Quick settings</SectionLabel>
+      <div className="grid grid-cols-4 gap-x-2 gap-y-2.5" role="group" aria-label={t("sysmenu.appearance")}>
         {ethernet ? (
           <OptionRow testId="sysmenu-ethernet" icon={EthernetPort} label={t("sysmenu.ethernet")} title={`${t("sysmenu.ethernet")} · ${t("sysmenu.connected")}`} onClick={() => settingsPage("ms-settings:network-ethernet")} onMore={wifi === null ? undefined : () => setView("wifi")} moreLabel={t("net.networks")} />
         ) : (
@@ -905,7 +949,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
         <button
           data-testid="sysmenu-account"
           className="lb-row lb-focus flex min-w-0 items-center gap-2.5 border-none bg-transparent py-1 ps-1 pe-3"
-          style={{ borderRadius: 999, color: "var(--lb-text)" }}
+          style={{ borderRadius: INNER + 2, color: "var(--lb-text)" }}
           title={t("sysmenu.account")}
           onClick={() => settingsPage("ms-settings:yourinfo")}
         >
