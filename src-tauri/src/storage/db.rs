@@ -39,10 +39,17 @@ pub struct ScreenTimeDay {
 }
 
 pub fn data_dir() -> PathBuf {
+    // Build 146: the unit tests wrote an icon cache into the real `%APPDATA%\herzbar` on a build machine, and the
+    // first start then saw the folder and skipped the copy from Lucent. Tests get a folder of their own.
+    #[cfg(test)]
+    return std::env::temp_dir().join(format!("{APP_DIR}-tests"));
+    #[cfg(not(test))]
+    {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     base.join(APP_DIR)
+    }
 }
 
 /// The `%APPDATA%` folder and the db file stem. Build 143: Lucent became Herzbar (Richard, 2026-12-14).
@@ -65,12 +72,12 @@ fn legacy_source(appdata: &std::path::Path) -> Option<(&'static str, &'static st
 pub fn migrate_legacy_data() {
     let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) else { return };
     let Some((name, identifier)) = legacy_source(&appdata) else { return };
-    if let Err(err) = migrate_dir(&appdata.join(name), &data_dir()) {
+    if let Err(err) = migrate_dir(&appdata.join(name), &data_dir(), Some(&format!("{APP_DIR}.db"))) {
         eprintln!("[herzbar] could not copy the {name} data: {err}");
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         let storage: PathBuf = ["EBWebView", "Default", "Local Storage"].iter().collect();
-        if let Err(err) = migrate_dir(&local.join(identifier).join(&storage), &local.join(IDENTIFIER).join(&storage)) {
+        if let Err(err) = migrate_dir(&local.join(identifier).join(&storage), &local.join(IDENTIFIER).join(&storage), None) {
             eprintln!("[herzbar] could not copy the {name} localStorage: {err}");
         }
     }
@@ -78,8 +85,15 @@ pub fn migrate_legacy_data() {
 
 /// Copies `old` to `new` when `new` does not exist yet, renaming `wingloss.db` / `winglass.db` (and their WAL) to
 /// `lucent.db`. The copy lands in a sibling folder first, so an interrupted run is redone rather than leaving half the data.
-fn migrate_dir(old: &std::path::Path, new: &std::path::Path) -> std::io::Result<bool> {
-    if new.exists() || !old.is_dir() {
+///
+/// Build 146: with `marker` (the db file), the copy is decided on that file, not on the folder: something else may
+/// have made the folder first (seen on the Dell: the tests' icon cache), and starting empty loses his settings.
+fn migrate_dir(old: &std::path::Path, new: &std::path::Path, marker: Option<&str>) -> std::io::Result<bool> {
+    let done = match marker {
+        Some(file) => new.join(file).exists(),
+        None => new.exists(),
+    };
+    if done || !old.is_dir() {
         return Ok(false);
     }
     let partial = new.with_extension("migrating");
@@ -96,6 +110,9 @@ fn migrate_dir(old: &std::path::Path, new: &std::path::Path) -> std::io::Result<
     // Windows refuses to rename a folder while anything holds a file in it, typically the antivirus scanning the
     // fresh copy (seen live: "Access denied"). Retry for a few seconds, then copy into place rather than start empty.
     for _ in 0..20 {
+        if new.exists() {
+            break; // A folder without the db: copy into it.
+        }
         match std::fs::rename(&partial, new) {
             Ok(()) => return Ok(true),
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => std::thread::sleep(std::time::Duration::from_millis(250)),
@@ -503,7 +520,7 @@ mod tests {
         std::fs::write(old.join("winglass.db-wal"), "wal").unwrap();
         std::fs::write(old.join("widget_media").join("frame-1.gif"), "gif").unwrap();
 
-        assert!(migrate_dir(&old, &new).unwrap());
+        assert!(migrate_dir(&old, &new, Some("herzbar.db")).unwrap());
         assert_eq!(std::fs::read_to_string(new.join("herzbar.db")).unwrap(), "db");
         assert_eq!(std::fs::read_to_string(new.join("herzbar.db-wal")).unwrap(), "wal");
         assert_eq!(std::fs::read_to_string(new.join("widget_media").join("frame-1.gif")).unwrap(), "gif");
@@ -512,10 +529,10 @@ mod tests {
 
         // Once Lucent has its own folder, the old one is never copied over it again.
         std::fs::write(old.join("winglass.db"), "newer").unwrap();
-        assert!(!migrate_dir(&old, &new).unwrap());
+        assert!(!migrate_dir(&old, &new, Some("herzbar.db")).unwrap());
         assert_eq!(std::fs::read_to_string(new.join("herzbar.db")).unwrap(), "db");
         // Nothing to migrate on a fresh install.
-        assert!(!migrate_dir(&root.join("missing"), &root.join("fresh")).unwrap());
+        assert!(!migrate_dir(&root.join("missing"), &root.join("fresh"), None).unwrap());
         assert!(!root.join("fresh").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -531,7 +548,7 @@ mod tests {
         assert_eq!(legacy_source(&root), Some(("wingloss", "com.wingloss.app")));
 
         std::fs::write(root.join("wingloss").join("wingloss.db"), "db").unwrap();
-        assert!(migrate_dir(&root.join("wingloss"), &root.join("herzbar")).unwrap());
+        assert!(migrate_dir(&root.join("wingloss"), &root.join("herzbar"), None).unwrap());
         assert_eq!(std::fs::read_to_string(root.join("herzbar").join("herzbar.db")).unwrap(), "db");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -550,7 +567,7 @@ mod tests {
         std::fs::create_dir_all(root.join("winglass")).unwrap();
         assert_eq!(legacy_source(&root), Some(("lucent", "com.ayoubyone.lucent")));
         let new = root.join(super::APP_DIR);
-        assert!(migrate_dir(&old, &new).unwrap());
+        assert!(migrate_dir(&old, &new, Some("herzbar.db")).unwrap());
         assert_eq!(std::fs::read_to_string(new.join("herzbar.db")).unwrap(), "db");
         assert_eq!(std::fs::read_to_string(new.join("herzbar.db-wal")).unwrap(), "wal");
         assert_eq!(std::fs::read_to_string(new.join("widget_media").join("frame-1.png")).unwrap(), "img");
@@ -558,8 +575,25 @@ mod tests {
         assert!(old.join("lucent.db").exists(), "the Lucent folder stays as a backup");
         // A second start changes nothing, even when the old folder changed since.
         std::fs::write(old.join("lucent.db"), "newer").unwrap();
-        assert!(!migrate_dir(&old, &new).unwrap());
+        assert!(!migrate_dir(&old, &new, Some("herzbar.db")).unwrap());
         assert_eq!(std::fs::read_to_string(new.join("herzbar.db")).unwrap(), "db");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Dell, 2026-12-14: the build's tests had made `%APPDATA%\herzbar\icon_cache` before the first start.
+    #[test]
+    fn a_herzbar_folder_without_the_db_still_gets_the_lucent_data() {
+        let root = std::env::temp_dir().join(format!("herzbar-rename-nodb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("lucent"), root.join(super::APP_DIR));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("lucent.db"), "db").unwrap();
+        std::fs::create_dir_all(new.join("icon_cache")).unwrap();
+        std::fs::write(new.join("icon_cache").join("a.png"), "icon").unwrap();
+        assert!(migrate_dir(&old, &new, Some("herzbar.db")).unwrap());
+        assert_eq!(std::fs::read_to_string(new.join("herzbar.db")).unwrap(), "db");
+        assert!(new.join("icon_cache").join("a.png").exists());
+        assert!(!new.with_extension("migrating").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
