@@ -14,10 +14,9 @@ function firstLine(text: string): string {
   return text.split("\n").find((l) => l.trim())?.trim() ?? "";
 }
 
-function NoteCard({ note, focus }: { note: Sticky; focus: boolean }) {
+function NoteCard({ note, focus, onDelete }: { note: Sticky; focus: boolean; onDelete: (n: Sticky) => void }) {
   const { t } = useI18n();
   const c = STICKY_COLORS[note.color] ?? STICKY_COLORS.yellow;
-  const [armed, setArmed] = useState(false);
   const act = (p: Promise<unknown>) => void p.catch(() => undefined);
   return (
     <div data-testid="sticky-card" className="lb-sticky-card flex flex-col overflow-hidden rounded-[10px]" style={{ background: c.page, color: c.ink }}>
@@ -40,11 +39,10 @@ function NoteCard({ note, focus }: { note: Sticky; focus: boolean }) {
         </button>
         <button
           className="lb-sticky-btn"
-          title={armed ? t("sticky.deleteConfirm") : t("sticky.delete")}
+          title={t("sticky.delete")}
           aria-label={t("sticky.delete")}
-          style={armed ? { background: "#d13438", color: "#fff" } : undefined}
-          onClick={() => (armed ? act(ipc.stickyDelete(note.id)) : setArmed(true))}
-          onMouseLeave={() => setArmed(false)}
+          data-testid="sticky-delete"
+          onClick={() => onDelete(note)}
         >
           <Trash2 size={13} />
         </button>
@@ -64,8 +62,27 @@ export function StickyNotesWidget({ span, preview }: WidgetProps) {
   const { t } = useI18n();
   const ref = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const [notes] = useStickies(!preview);
+  const [notes, setNotes] = useStickies(!preview);
   const [fresh, setFresh] = useState<string | null>(null);
+  // Build 141: one click deletes at once (it took a second click to confirm, which read as a delay); Undo for 6 s.
+  const [undo, setUndo] = useState<Sticky | null>(null);
+  const undoTimer = useRef<number | undefined>(undefined);
+  const remove = (n: Sticky) => {
+    setNotes((notes ?? []).filter((x) => x.id !== n.id));
+    void ipc.stickyDelete(n.id).catch(() => undefined);
+    if (n.text.trim()) {
+      setUndo(n);
+      window.clearTimeout(undoTimer.current);
+      undoTimer.current = window.setTimeout(() => setUndo(null), 6000);
+    }
+  };
+  const restore = () => {
+    if (!undo) return;
+    window.clearTimeout(undoTimer.current);
+    // A new id: the old one stays deleted, so a late save of the old editor cannot bring back a second copy.
+    void ipc.stickySave({ ...undo, id: newId(), out: false, updated: Date.now() }).catch(() => undefined);
+    setUndo(null);
+  };
   // Newest created first, stable while typing (an edit never moves a card under the cursor).
   const list = [...(notes ?? [])].sort((a, b) => b.id.localeCompare(a.id));
   const top = list[0];
@@ -109,10 +126,18 @@ export function StickyNotesWidget({ span, preview }: WidgetProps) {
             {t("sticky.new")}
           </button>
         </div>
+        {undo && (
+          <div className="mb-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]" style={{ background: "var(--lb-card)" }} data-testid="sticky-undo">
+            <span className="min-w-0 flex-1 truncate lb-muted">Deleted « {firstLine(undo.text).slice(0, 40)} »</span>
+            <button className="lb-ghost lb-focus" data-tone="accent" onClick={restore}>
+              Undo
+            </button>
+          </div>
+        )}
         {notes && list.length === 0 && <div className="px-1 py-5 text-center text-[11.5px] lb-muted">{t("sticky.empty")}</div>}
         <div className="flex max-h-[440px] flex-col gap-2 overflow-y-auto pe-0.5">
           {list.map((n) => (
-            <NoteCard key={n.id} note={n} focus={n.id === fresh} />
+            <NoteCard key={n.id} note={n} focus={n.id === fresh} onDelete={remove} />
           ))}
         </div>
       </Popover>

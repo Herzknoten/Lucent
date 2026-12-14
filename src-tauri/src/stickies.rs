@@ -106,10 +106,17 @@ pub fn save(app: &AppHandle, note: Sticky) -> Result<Vec<Sticky>, String> {
         let _ = w.set_title(&window_title(&note.text));
     }
     edit(app, |notes| {
-        upsert(notes, note);
+        // A late save from an editor that was still open (typed, then deleted within its 500 ms save delay) must not
+        // bring a deleted note back (build 141; Richard: « takes a while before the note is deleted »).
+        if !DELETED.lock().contains(&note.id) {
+            upsert(notes, note);
+        }
         Ok(())
     })
 }
+
+/// Ids deleted in this run. Undo saves the note again under a new id.
+static DELETED: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
 
 /// Pure: « Note: first line » (60 characters at most), or « Sticky note » while empty.
 pub fn window_title(text: &str) -> String {
@@ -121,6 +128,13 @@ pub fn window_title(text: &str) -> String {
 
 pub fn delete(app: &AppHandle, id: &str) -> Result<Vec<Sticky>, String> {
     close_window(app, id);
+    {
+        let mut gone = DELETED.lock();
+        if gone.len() > 200 {
+            gone.clear();
+        }
+        gone.push(id.to_string());
+    }
     edit(app, |notes| {
         notes.retain(|n| n.id != id);
         Ok(())
