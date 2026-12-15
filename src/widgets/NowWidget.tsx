@@ -8,8 +8,8 @@ import { Popover, WidgetCard } from "../components/ui";
 import { toggleCallMute, toggleZoom, useCallState } from "../lib/calls";
 import { setMeeting, useMeeting } from "../lib/meeting";
 import { usePresenting } from "../lib/presenting";
-import { errorMessage, ipc, subscribe } from "../lib/ipc";
-import { useMedia, useNow, usePreview, useProvider } from "../lib/hooks";
+import { errorMessage, ipc, subscribe, type AvMixerState } from "../lib/ipc";
+import { useMedia, useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
 import { clockText, joinLink, meetingApp, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
 import { useSyncProgress } from "../lib/syncProgress";
 import type { CalendarData, TodoistData, TodoistTask, WidgetProps } from "../types/lucent";
@@ -541,9 +541,84 @@ function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
       </div>
     );
   }
-  const e = item.event!;
   const live = (item.startsInMin ?? 0) <= 0;
+  return <MeetingRow item={item} live={live} />;
+}
+
+/** Build 153 (Richard picked the pre-meeting check, 2026-12-14): from 15 minutes before a meeting its row offers
+ *  « Check »: the camera picture and which microphone and speakers the call will use, before he joins. */
+const CHECK_FROM_MIN = 15;
+
+function PreCheck() {
+  const video = useRef<HTMLVideoElement | null>(null);
+  const settings = useSettings();
+  const [mixer, setMixer] = useState<AvMixerState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let stopped = false;
+    let stream: MediaStream | null = null;
+    void ipc.avMixerState().then((m) => !stopped && setMixer(m)).catch(() => undefined);
+    const md = navigator.mediaDevices;
+    if (!md?.getUserMedia) {
+      setError("No camera found");
+    } else {
+      let remembered = "";
+      try {
+        remembered = localStorage.getItem("lucent.camera.id") ?? "";
+      } catch {
+        remembered = "";
+      }
+      const open = (deviceId: string): Promise<MediaStream> =>
+        md.getUserMedia({ video: { ...(deviceId ? { deviceId: { exact: deviceId } } : {}), width: { ideal: 480 }, height: { ideal: 270 } } }).catch((err) => {
+          // The remembered camera is unplugged: whatever Windows gives first.
+          if (deviceId && err?.name === "OverconstrainedError") return open("");
+          throw err;
+        });
+      open(remembered)
+        .then((s) => {
+          if (stopped) return s.getTracks().forEach((tr) => tr.stop());
+          stream = s;
+          if (video.current) video.current.srcObject = s;
+        })
+        .catch((err) => !stopped && setError(err?.name === "NotFoundError" ? "No camera found" : err?.name === "NotReadableError" ? "Another app is using the camera" : errorMessage(err)));
+    }
+    return () => {
+      stopped = true;
+      stream?.getTracks().forEach((tr) => tr.stop());
+    };
+  }, []);
+  // What the call will use: the call devices from Settings when set and connected, else Windows' defaults.
+  const pick = (list: AvMixerState["inputs"] | undefined, wanted: string | undefined) => {
+    const all = list ?? [];
+    const chosen = wanted ? all.find((d) => d.id === wanted) : undefined;
+    return { name: (chosen ?? all.find((d) => d.isDefault))?.name ?? "none", switched: !!chosen && !chosen.isDefault };
+  };
+  const mic = pick(mixer?.inputs, settings?.callInput);
+  const out = pick(mixer?.outputs, settings?.callOutput);
   return (
+    <div className="mx-2 mb-1.5 flex gap-2.5 rounded-lg p-2" style={{ background: "var(--lb-track)" }} data-testid="now-precheck">
+      <div className="relative aspect-video w-[150px] shrink-0 overflow-hidden rounded-md" style={{ background: "#000" }}>
+        <video ref={video} autoPlay muted playsInline className="h-full w-full object-cover" style={{ transform: "scaleX(-1)" }} />
+        {error && <div className="absolute inset-0 flex items-center justify-center p-2 text-center text-[10.5px] lb-muted">{error}</div>}
+      </div>
+      <div className="min-w-0 flex-1 text-[11px] leading-snug">
+        <div className="lb-muted">Microphone</div>
+        <div className="truncate font-semibold" title={mic.name}>{mic.name}</div>
+        <div className="lb-muted">{mixer ? (mixer.inputMuted ? "Muted in Windows" : `Level ${mixer.inputVolume}%`) : ""}{mic.switched ? " · switches when the call starts" : ""}</div>
+        <div className="mt-1 lb-muted">Speakers</div>
+        <div className="truncate font-semibold" title={out.name}>{out.name}</div>
+        {out.switched && <div className="lb-muted">Switches when the call starts</div>}
+      </div>
+    </div>
+  );
+}
+
+function MeetingRow({ item, live }: { item: NowItem; live: boolean }) {
+  const e = item.event!;
+  const [check, setCheck] = useState(false);
+  const canCheck = !live && (item.startsInMin ?? 99) <= CHECK_FROM_MIN;
+  return (
+    <>
     <div className="lb-row flex items-center gap-2.5 rounded-lg px-2 py-1.5">
       <CalendarClock size={16} className="shrink-0 lb-muted" />
       <div className="min-w-0 flex-1">
@@ -553,12 +628,26 @@ function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
           {e.location ? ` · ${e.location}` : ""}
         </div>
       </div>
+      {canCheck && (
+        <button
+          className="lb-focus shrink-0 rounded-md border-none px-2 py-1 text-[11.5px] font-semibold"
+          style={{ background: check ? "var(--lb-accent)" : "var(--lb-track)", color: check ? "#fff" : "inherit" }}
+          aria-pressed={check}
+          data-testid="now-check"
+          title="Check your camera, microphone and speakers before the meeting"
+          onClick={() => setCheck((c) => !c)}
+        >
+          Check
+        </button>
+      )}
       {joinLink(e) && (
         <button className="lb-now-join lb-focus shrink-0 rounded-full border-none px-2.5 py-1 text-[11.5px] font-semibold" onClick={() => void ipc.joinMeeting(joinLink(e)!)}>
           Join
         </button>
       )}
     </div>
+    {check && canCheck && <PreCheck />}
+    </>
   );
 }
 
