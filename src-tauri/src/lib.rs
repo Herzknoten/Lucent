@@ -422,6 +422,8 @@ pub fn run() {
             commands::health_note,
             commands::window_layout_save,
             commands::window_layout_restore,
+            commands::monitor_profile_save,
+            commands::monitor_profile_apply,
             commands::sticky_set_on_top,
             commands::sticky_restore,
             commands::display_confirm,

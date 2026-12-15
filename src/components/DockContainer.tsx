@@ -197,6 +197,31 @@ export function DockContainer() {
         .catch((e) => toast("Windows not moved", String(e)));
     }
   };
+  // Build 152: screen brightness and contrast, remembered per desk / away and put back on docking or undocking.
+  const screenProfile = (what: "save" | "restore") => {
+    const toast = (title: string, subtitle: string) => void ipc.pushToast({ id: `screens-${Date.now()}`, kind: "system", title, subtitle }).catch(() => undefined);
+    const where = barContext === "desk" ? "at the desk" : "away";
+    if (what === "save") {
+      void ipc
+        .monitorProfileSave(barContext)
+        .then((n) => toast("Screen settings remembered", `Brightness and contrast of ${n} screen${n === 1 ? "" : "s"}, for when you are ${where}`))
+        .catch((e) => toast("Could not remember the screens", String(e)));
+    } else {
+      void ipc
+        .monitorProfileApply(barContext)
+        .then(([set, saved]) => toast("Screen settings put back", `${set} of ${saved} remembered screens set`))
+        .catch((e) => toast("Screens not changed", String(e)));
+    }
+  };
+  const lastContext = useRef<string | null>(null);
+  useEffect(() => {
+    const before = lastContext.current;
+    lastContext.current = barContext;
+    if (before === null || before === barContext) return;
+    // Monitors take a few seconds to answer after docking.
+    const timer = window.setTimeout(() => void ipc.monitorProfileApply(barContext, true).catch(() => undefined), 5000);
+    return () => window.clearTimeout(timer);
+  }, [barContext]);
   const squeezable = useMemo(
     () =>
       full
@@ -800,6 +825,8 @@ export function DockContainer() {
                 },
                 // Window layouts (build 135): one saved arrangement per context; restoring moves open windows only.
                 { id: "windows-save", separatorBefore: true, label: `Windows: remember this arrangement (${barContext === "desk" ? "desk" : "away"})`, onSelect: () => windowLayout("save") },
+                { id: "screens-save", label: `Screens: remember brightness and contrast (${barContext === "desk" ? "desk" : "away"})`, onSelect: () => screenProfile("save") },
+                { id: "screens-restore", label: `Screens: put them back (${barContext === "desk" ? "desk" : "away"})`, onSelect: () => screenProfile("restore") },
                 { id: "windows-restore", label: `Windows: put them back (${barContext === "desk" ? "desk" : "away"})`, onSelect: () => windowLayout("restore") },
               ],
             } satisfies MenuItem,

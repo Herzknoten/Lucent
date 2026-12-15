@@ -2563,6 +2563,18 @@ pub async fn window_layout_restore(app: AppHandle, slot: String) -> Result<(usiz
     crate::win32::win_layouts::restore(&app.state::<AppState>().db, &slot)
 }
 
+/// Monitor profiles (build 152): `slot` is "desk" or "away". Returns how many screens were remembered.
+#[tauri::command]
+pub async fn monitor_profile_save(app: AppHandle, slot: String) -> Result<usize, String> {
+    blocking(move || crate::win32::monitor_controls::profile_save(&app.state::<AppState>().db, &slot)).await
+}
+
+/// Returns (screens set, screens saved).
+#[tauri::command]
+pub async fn monitor_profile_apply(app: AppHandle, slot: String, auto: bool) -> Result<(usize, usize), String> {
+    blocking(move || crate::win32::monitor_controls::profile_apply(&app.state::<AppState>().db, &slot, auto)).await
+}
+
 #[tauri::command]
 pub async fn disk_free() -> Result<serde_json::Value, String> {
     let (free, total) = telemetry::disk();

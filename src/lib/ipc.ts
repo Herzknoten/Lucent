@@ -323,6 +323,9 @@ export const ipc = {
   stickyStack: () => invoke<number>("sticky_stack"),
   stickySetOut: (id: string, out: boolean) => invoke<Sticky[]>("sticky_set_out", { id, out }),
   stickyShowAll: () => invoke<number>("sticky_show_all"),
+  /** Build 152: brightness and contrast of every screen, remembered per desk / away. */
+  monitorProfileSave: (slot: "desk" | "away") => invoke<number>("monitor_profile_save", { slot }),
+  monitorProfileApply: (slot: "desk" | "away", auto = false) => invoke<[number, number]>("monitor_profile_apply", { slot, auto }),
   windowLayoutSave: (slot: "desk" | "away") => invoke<number>("window_layout_save", { slot }),
   windowLayoutRestore: (slot: "desk" | "away") => invoke<[number, number]>("window_layout_restore", { slot }),
   healthNote: (kinds: string[]) => invoke<void>("health_note", { kinds }),
