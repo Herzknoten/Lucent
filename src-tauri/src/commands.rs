@@ -640,6 +640,18 @@ pub fn audio_state() -> AudioState {
     audio::latest()
 }
 
+/// Build 154 (Richard, 2026-12-15): the sound Windows' own volume flyout plays when its slider is let go, so the new
+/// level can be heard. It is the « Default Beep » of his sound scheme, on the default output, at the current volume;
+/// nothing plays when that scheme entry is set to none.
+#[tauri::command]
+pub fn audio_feedback() {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+    let alias = crate::win32::wide(".Default");
+    unsafe {
+        let _ = PlaySoundW(windows::core::PCWSTR(alias.as_ptr()), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+    }
+}
+
 #[tauri::command]
 pub async fn audio_set_volume(volume: u32) -> Result<AudioState, String> {
     blocking(move || audio::set_volume(volume)).await

@@ -260,6 +260,7 @@ pub fn run() {
             commands::search_installed_apps,
             commands::audio_state,
             commands::audio_set_volume,
+            commands::audio_feedback,
             commands::audio_step,
             commands::audio_set_mute,
             commands::audio_set_device,

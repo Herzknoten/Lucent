@@ -140,6 +140,8 @@ export const ipc = {
   searchInstalledApps: (query: string) => invoke<AppHit[]>("search_installed_apps", { query }),
 
   audioState: () => invoke<AudioState>("audio_state"),
+  /** Build 154: Windows' own sound at the current volume, as its volume flyout plays on letting go of the slider. */
+  audioFeedback: () => invoke<void>("audio_feedback"),
   audioSetVolume: (volume: number) => invoke<AudioState>("audio_set_volume", { volume: Math.round(Math.min(100, Math.max(0, volume))) }),
   audioStep: (delta: number) => invoke<AudioState>("audio_step", { delta }),
   /** null toggles. */

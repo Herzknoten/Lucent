@@ -105,8 +105,24 @@ export function VolumeSlider(props: {
   label: string;
   testId: string;
   disabled?: boolean;
+  /** Build 154 (Richard, 2026-12-15: « like the Windows menu »): the Windows sound plays at the new level when he
+   *  lets go of the slider, so he hears how loud it is. For the main output volume only. */
+  feedback?: boolean;
 }) {
-  const { value, onChange, onStep, label, testId, disabled } = props;
+  const { value, onChange, onStep, label, testId, disabled, feedback } = props;
+  // After the last change has reached Windows (a write in flight takes a moment); one sound per settle.
+  const ping = useRef(0);
+  const settle = useCallback(
+    (ms: number) => {
+      if (!feedback) return;
+      window.clearTimeout(ping.current);
+      ping.current = window.setTimeout(() => void ipc.audioFeedback().catch(() => undefined), ms);
+    },
+    [feedback],
+  );
+  const settleRef = useRef(settle);
+  settleRef.current = settle;
+  useEffect(() => () => window.clearTimeout(ping.current), []);
   const ref = useRef<HTMLInputElement | null>(null);
   const stepRef = useRef(onStep);
   stepRef.current = onStep;
@@ -133,7 +149,10 @@ export function VolumeSlider(props: {
       const now = performance.now();
       const step = wheelStep(e.deltaY, now - last);
       last = now;
-      if (step) stepRef.current(step);
+      if (step) {
+        stepRef.current(step);
+        settleRef.current(450); // once the wheel has stopped
+      }
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => {
@@ -153,6 +172,8 @@ export function VolumeSlider(props: {
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(Number(e.target.value))}
+      onPointerUp={() => settle(180)}
+      onKeyUp={(e) => ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key) && settle(180)}
       className="lb-range min-w-0 flex-1"
       style={{ accentColor: "var(--lb-accent)" }}
       aria-label={label}
@@ -399,6 +420,7 @@ export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
             </button>
             <VolumeSlider
               testId="volume-slider"
+              feedback
               // A drag while muted moves the knob at once (the backend un-mutes on a level above 0, #31).
               value={state.muted && pending === null ? 0 : shown}
               onChange={setVolume}

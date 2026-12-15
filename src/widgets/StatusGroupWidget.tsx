@@ -251,6 +251,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                 </button>
                 <VolumeSlider
                   testId="cc-volume"
+                  feedback
                   value={audio.muted ? 0 : audio.volume}
                   onChange={(v) => void ipc.audioSetVolume(v).then(setAudio).catch(() => undefined)}
                   onStep={(d) => void ipc.audioStep(d).then(setAudio).catch(() => undefined)}

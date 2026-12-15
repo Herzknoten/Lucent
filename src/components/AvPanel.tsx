@@ -172,7 +172,7 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
               {audio.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
             </button>
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <VolumeSlider testId="av-master" value={audio.muted ? 0 : audio.volume} label={t("volume.title")} onChange={(v) => act(ipc.audioSetVolume(v).then(setAudio))} onStep={(d) => act(ipc.audioStep(d).then(setAudio))} />
+              <VolumeSlider testId="av-master" feedback value={audio.muted ? 0 : audio.volume} label={t("volume.title")} onChange={(v) => act(ipc.audioSetVolume(v).then(setAudio))} onStep={(d) => act(ipc.audioStep(d).then(setAudio))} />
               <Meter reading={readings.output ?? SILENT} testId="av-meter-output" />
             </div>
             <span className="w-8 shrink-0 text-end text-[11px] font-semibold tabular-nums">{audio.muted ? "0%" : `${audio.volume}%`}</span>
