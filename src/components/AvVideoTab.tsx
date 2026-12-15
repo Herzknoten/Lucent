@@ -64,7 +64,7 @@ function useCameras(open: boolean): MediaDeviceInfo[] {
   return cams;
 }
 
-function CameraCard({ open, cameraApp, openPage }: { open: boolean; cameraApp: string | null; openPage: (uri: string) => void }) {
+export function CameraCard({ open, cameraApp, openPage }: { open: boolean; cameraApp: string | null; openPage: (uri: string) => void }) {
   const { t } = useI18n();
   const video = useRef<HTMLVideoElement | null>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -382,7 +382,7 @@ function MonitorCard({ m, state, busy, act, setBrightness }: { m: DisplayMonitor
   );
 }
 
-function Displays({ open, openPage }: { open: boolean; openPage: (uri: string) => void }) {
+export function Displays({ open, openPage }: { open: boolean; openPage: (uri: string) => void }) {
   const { t } = useI18n();
   const [state, setState] = useState<DisplaysState | null>(null);
   const [error, setError] = useState<string | null>(null);

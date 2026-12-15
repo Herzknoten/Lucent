@@ -4,15 +4,17 @@
  * mute, Listen), every app with its live meter, volume, mute and output routing, and Windows' call ducking.
  * Meters run only while the tab is open (`av:levels`, about 20 per second).
  */
-import { AppWindow, ArrowLeft, Ear, Mic, MicOff, Phone, Settings, Volume2, VolumeX } from "lucide-react";
+import { AppWindow, ArrowLeft, Ear, Headset, Mic, MicOff, Phone, Settings, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import type { AvMixerState } from "../lib/ipc";
 import { setAudio, useAudio, VolumeSlider } from "../widgets/VolumeWidget";
 import { AppIcon } from "./AppIcon";
-import { AvVideoTab } from "./AvVideoTab";
-import { EmptyNote, GhostButton, PanelCard, Segmented, Select, SettingRow, Switch } from "./panelKit";
+import { CameraCard, Displays } from "./AvVideoTab";
+import { patchSettings, useSettings } from "../lib/hooks";
+import { useBarContext } from "../lib/barContext";
+import { EmptyNote, GhostButton, PanelCard, Select, SettingRow, Switch } from "./panelKit";
 import { MeterProcessor, type MeterReading } from "../lib/meter";
 
 const SILENT: MeterReading = { fill: 0, hold: 0, db: -60, floor: -60, open: false };
@@ -64,28 +66,63 @@ function DeviceSelect({ value, options, onPick, label, testId }: { value: string
 }
 
 
-export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (uri: string) => void }) {
+/** Build 156 (Richard, 2026-12-15: « video hidden inside the audio expand bar does not make sense »): three pages
+ *  instead of one with tabs. Sound (the volume row's arrow), Screens (the brightness row's arrow), Camera (its own
+ *  row). The one component keeps the shared plumbing; `page` picks what is shown. */
+export type AvPage = "sound" | "screens" | "camera";
+const PAGE: Record<AvPage, { title: string; settings: string; settingsLabel: string }> = {
+  sound: { title: "Sound", settings: "ms-settings:sound", settingsLabel: "Windows sound settings" },
+  screens: { title: "Screens", settings: "ms-settings:display", settingsLabel: "Windows display settings" },
+  camera: { title: "Camera", settings: "ms-settings:privacy-webcam", settingsLabel: "Windows camera privacy settings" },
+};
+
+/** Screens page: the brightness and contrast of every screen, remembered per desk / away (build 152). */
+function ScreenProfiles() {
+  const context = useBarContext(useSettings()?.barContext);
+  const [note, setNote] = useState<string | null>(null);
+  const where = context === "desk" ? "desk" : "away";
+  const run = (p: Promise<string>) => void p.then(setNote).catch((e) => setNote(errorMessage(e)));
+  return (
+    <PanelCard testId="av-profiles" title={`Remembered for ${where === "desk" ? "the desk" : "away"}`}>
+      <div className="flex flex-wrap gap-1">
+        <GhostButton testId="av-profile-save" onClick={() => run(ipc.monitorProfileSave(context).then((n) => `Remembered ${n} screen${n === 1 ? "" : "s"}`))}>
+          Remember brightness and contrast
+        </GhostButton>
+        <GhostButton testId="av-profile-apply" onClick={() => run(ipc.monitorProfileApply(context).then(([set, saved]) => `${set} of ${saved} screens set`))}>
+          Put them back
+        </GhostButton>
+      </div>
+      <EmptyNote>{note ?? "Put back by itself when you dock or undock."}</EmptyNote>
+    </PanelCard>
+  );
+}
+
+/** Sound page: the microphone and speakers a call switches to (build 133; also in Settings). */
+function CallDevicePicks({ mix }: { mix: AvMixerState }) {
+  const s = useSettings();
+  if (!s) return null;
+  const pick = (label: string, list: AvMixerState["inputs"], value: string, set: (id: string) => void, testId: string) => {
+    const options = [{ value: "", label: "Leave as it is" }, ...list.map((d) => ({ value: d.id, label: d.name || "Unknown device" }))];
+    if (value && !list.some((d) => d.id === value)) options.push({ value, label: "Not connected now" });
+    return <Select wide testId={testId} label={label} value={value} options={options} onChange={set} />;
+  };
+  return (
+    <PanelCard title="During calls" icon={<Headset size={14} />}>
+      <EmptyNote>When a call starts Herzbar switches to these, and back when it ends.</EmptyNote>
+      {pick("Microphone", mix.inputs, s.callInput ?? "", (id) => void patchSettings((x) => ({ ...x, callInput: id })), "av-call-input")}
+      {pick("Speakers or headset", mix.outputs, s.callOutput ?? "", (id) => void patchSettings((x) => ({ ...x, callOutput: id })), "av-call-output")}
+    </PanelCard>
+  );
+}
+
+export function AvPanel({ onBack, openPage, page = "sound" }: { onBack?: () => void; openPage: (uri: string) => void; page?: AvPage }) {
   const { t } = useI18n();
   const audio = useAudio();
   const [mix, setMix] = useState<AvMixerState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [readings, setReadings] = useState<Record<string, MeterReading>>({});
   const meter = useMeters();
-  const [tab, setTab] = useState<"audio" | "video">(() => {
-    try {
-      return localStorage.getItem("winglass.av.tab") === "video" ? "video" : "audio";
-    } catch {
-      return "audio";
-    }
-  });
-  const pickTab = (next: "audio" | "video") => {
-    setTab(next);
-    try {
-      localStorage.setItem("winglass.av.tab", next);
-    } catch {
-      /* private storage: the tab is just not remembered */
-    }
-  };
+  const tab: "audio" | "video" = page === "sound" ? "audio" : "video";
   const [cameraApp, setCameraApp] = useState<string | null>(null);
   useEffect(() => {
     void ipc
@@ -149,19 +186,21 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
       <div className="flex items-center gap-1">
         <button data-testid="sub-back" className="lb-row lb-focus flex min-w-0 flex-1 items-center gap-2 rounded-lg border-none bg-transparent px-2 py-1.5 text-start" onClick={onBack} autoFocus>
           <ArrowLeft size={15} className="rtl-flip shrink-0 lb-muted" />
-          <span className="truncate text-[12px] font-semibold">{t("av.title")}</span>
+          <span className="truncate text-[12px] font-semibold">{PAGE[page].title}</span>
         </button>
-        <button className="lb-icon-btn lb-focus h-7 w-7 shrink-0" title={t("volume.soundSettings")} aria-label={t("volume.soundSettings")} onClick={() => openPage("ms-settings:sound")}>
+        <button className="lb-icon-btn lb-focus h-7 w-7 shrink-0" title={PAGE[page].settingsLabel} aria-label={PAGE[page].settingsLabel} onClick={() => openPage(PAGE[page].settings)}>
           <Settings size={14} />
         </button>
       </div>
-      <div className="mx-1.5 mb-1.5 mt-0.5">
-        <Segmented label={t("av.title")} testIdPrefix="av-tab-" value={tab} options={(["audio", "video"] as const).map((k) => ({ value: k, label: t(k === "audio" ? "av.audio" : "av.video") }))} onChange={pickTab} />
-      </div>
       {error && <div className="px-2.5 py-1 text-[11px]" style={{ color: "#f85149" }}>{error}</div>}
-      {tab === "video" ? (
-        <div className="flex max-h-[460px] flex-col overflow-y-auto pb-1">
-          <AvVideoTab open openPage={openPage} cameraApp={cameraApp} />
+      {page === "camera" ? (
+        <div data-testid="av-page-camera" className="flex max-h-[460px] flex-col gap-2 overflow-y-auto px-1.5 py-1">
+          <CameraCard open cameraApp={cameraApp} openPage={openPage} />
+        </div>
+      ) : page === "screens" ? (
+        <div data-testid="av-page-screens" className="flex max-h-[460px] flex-col gap-2 overflow-y-auto px-1.5 py-1">
+          <Displays open openPage={openPage} />
+          <ScreenProfiles />
         </div>
       ) : (
       <div className="flex max-h-[420px] flex-col gap-2 overflow-y-auto px-1.5 pb-1">
@@ -274,6 +313,7 @@ export function AvPanel({ onBack, openPage }: { onBack?: () => void; openPage: (
             </GhostButton>
           </Section>
         )}
+        {mix && <CallDevicePicks mix={mix} />}
       </div>
       )}
     </div>

@@ -8,7 +8,7 @@
 // External changes (media keys, Liner, the Windows flyout) arrive as `audio:state` pushes from the
 // endpoint-volume callback, so the card never polls.
 
-import { Check, Speaker, Volume, Volume1, Volume2, VolumeX } from "lucide-react";
+import { Check, ChevronRight, Mic, MicOff, Speaker, Volume, Volume1, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppIcon } from "../components/AppIcon";
 import { Popover, StableValue, WidgetCard } from "../components/ui";
@@ -178,6 +178,40 @@ export function VolumeSlider(props: {
       style={{ accentColor: "var(--lb-accent)" }}
       aria-label={label}
     />
+  );
+}
+
+/** Build 156: the microphone in the volume tile's panel (level and mute), so sound is in one place. */
+function MicRow({ open }: { open: boolean }) {
+  const [mic, setMic] = useState<{ volume: number; muted: boolean } | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void ipc.avMixerState().then((m) => live && setMic({ volume: m.inputVolume, muted: m.inputMuted })).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [open]);
+  if (!mic) return null;
+  const set = (v: number) => {
+    const volume = Math.min(100, Math.max(0, v));
+    setMic({ ...mic, volume });
+    void ipc.avSetInputVolume(volume).catch(() => undefined);
+  };
+  const Icon = mic.muted ? MicOff : Mic;
+  return (
+    <div className="flex items-center gap-2" data-testid="volume-mic">
+      <button
+        className="lb-icon-btn h-8 w-8 shrink-0"
+        title={mic.muted ? "Unmute the microphone" : "Mute the microphone"}
+        aria-label={mic.muted ? "Unmute the microphone" : "Mute the microphone"}
+        onClick={() => void ipc.micSetMute(!mic.muted).then((m) => setMic({ volume: m.volume, muted: m.muted })).catch(() => undefined)}
+      >
+        <Icon size={16} style={{ color: mic.muted ? "var(--lb-red)" : undefined }} />
+      </button>
+      <VolumeSlider testId="volume-mic-slider" value={mic.volume} onChange={set} onStep={(d) => set(mic.volume + d)} label="Microphone level" />
+      <span className="w-10 shrink-0 text-end font-semibold tabular-nums">{mic.volume}%</span>
+    </div>
   );
 }
 
@@ -429,6 +463,7 @@ export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
             />
             <span className="w-10 shrink-0 text-end font-semibold tabular-nums">{state.muted && pending === null ? "0%" : `${shown}%`}</span>
           </div>
+          <MicRow open={open && !preview} />
           <div className="flex flex-col gap-1">
             <div className="lb-faint uppercase tracking-wide" style={{ fontSize: "calc(var(--lb-small) - 1px)" }}>
               {t("volume.output")}
@@ -463,6 +498,18 @@ export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
               <AppVolumeRow key={app.pid} app={app} onChanged={setApps} onError={onAppError} />
             ))}
           </div>
+          <button
+            data-testid="volume-more"
+            className="lb-row lb-focus flex w-full items-center gap-2 rounded-lg border-none bg-transparent px-2 py-1.5 text-start"
+            style={{ color: "var(--lb-text)" }}
+            onClick={() => {
+              setOpen(false);
+              window.dispatchEvent(new CustomEvent("lb-status-page", { detail: "sound" }));
+            }}
+          >
+            <span className="min-w-0 flex-1">More: meters, routing, call devices</span>
+            <ChevronRight size={14} className="shrink-0 lb-muted" />
+          </button>
           {(error ?? appsError) && (
             <div className="truncate" style={{ fontSize: "var(--lb-small)", color: "var(--lb-red)" }} title={error ?? appsError ?? ""}>
               {error ?? appsError}

@@ -4,10 +4,10 @@
 // network or device list, captive-portal sign-in included), volume and brightness sliders, the battery
 // level, and a way into Windows' own Quick Settings and Settings.
 
-import { RefreshCw, BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
+import { RefreshCw, BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Camera, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BluetoothView, WifiView } from "../components/SystemMenu";
-import { AvPanel } from "../components/AvPanel";
+import { AvPanel, type AvPage } from "../components/AvPanel";
 import { Popover, Sparkline, useBarCompact, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
@@ -78,7 +78,18 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const audio = useAudio();
   const ref = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery" | "network" | "power" | "audio">("main");
+  const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery" | "network" | "power" | AvPage>("main");
+  // Build 156: the volume and brightness tiles' « More » opens this panel on its Sound or Screens page.
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      const want = (e as CustomEvent<AvPage>).detail;
+      if (want !== "sound" && want !== "screens" && want !== "camera") return;
+      setPage(want);
+      setOpen(true);
+    };
+    window.addEventListener("lb-status-page", onAsk);
+    return () => window.removeEventListener("lb-status-page", onAsk);
+  }, []);
   // The sixth tile: Windows' power mode (Dell's thermal mode follows it when synced); its page has Dell's settings.
   const power = usePowerMode(open && !preview);
   const history = useTelemetry();
@@ -216,8 +227,8 @@ export function StatusGroupWidget({ span }: WidgetProps) {
           />
         ) : page === "power" ? (
           <PowerView open={open && page === "power"} onBack={() => setPage("main")} />
-        ) : page === "audio" ? (
-          <AvPanel openPage={openPage} onBack={() => setPage("main")} />
+        ) : page === "sound" || page === "screens" || page === "camera" ? (
+          <AvPanel page={page} openPage={openPage} onBack={() => setPage("main")} />
         ) : page === "bluetooth" ? (
           <BluetoothView radioOn={state("bluetooth")} openPage={openPage} radio={radio("bluetooth")} onBack={() => setPage("main")} />
         ) : (
@@ -258,7 +269,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                   label={t("volume.title")}
                 />
                 <span className="w-9 shrink-0 text-end text-[11.5px] font-semibold tabular-nums">{audio.muted ? "0%" : `${audio.volume}%`}</span>
-                <button data-testid="cc-audio-output" className="lb-icon-btn lb-focus h-8 w-6 shrink-0" title={t("av.title")} aria-label={t("av.title")} onClick={() => setPage("audio")}>
+                <button data-testid="cc-audio-output" className="lb-icon-btn lb-focus h-8 w-6 shrink-0" title="Sound: devices, microphone, apps" aria-label="Sound" onClick={() => setPage("sound")}>
                   <ChevronRight size={14} className="rtl-flip" />
                 </button>
               </div>
@@ -283,9 +294,26 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                   label={brightness.name}
                 />
                 <span className="w-9 shrink-0 text-end text-[11.5px] font-semibold tabular-nums">{brightness.percent}%</span>
-                {audio.available && <span className="w-6 shrink-0" aria-hidden />}
+                <button data-testid="cc-screens" className="lb-icon-btn lb-focus h-8 w-6 shrink-0" title="Screens: brightness, resolution, arrangement" aria-label="Screens" onClick={() => setPage("screens")}>
+                  <ChevronRight size={14} className="rtl-flip" />
+                </button>
               </div>
             )}
+            {/* No brightness to show (a desktop monitor without DDC): the Screens page is still one click away. */}
+            <div className="flex gap-1.5">
+              {!brightness && (
+                <button data-testid="cc-screens-row" className="lb-icon-btn lb-focus flex h-8 flex-1 items-center gap-2 px-2 text-[11.5px]" onClick={() => setPage("screens")}>
+                  <SunMedium size={14} />
+                  <span className="min-w-0 flex-1 truncate text-start">Screens</span>
+                  <ChevronRight size={12} className="shrink-0 opacity-70" />
+                </button>
+              )}
+              <button data-testid="cc-camera" className="lb-icon-btn lb-focus flex h-8 flex-1 items-center gap-2 px-2 text-[11.5px]" title="Camera: picture, which camera, adjustments" onClick={() => setPage("camera")}>
+                <Camera size={14} />
+                <span className="min-w-0 flex-1 truncate text-start">Camera</span>
+                <ChevronRight size={12} className="shrink-0 opacity-70" />
+              </button>
+            </div>
             <button
               data-testid="cc-network"
               className="lb-icon-btn lb-focus flex h-8 w-full items-center gap-2 px-2 text-[11.5px]"

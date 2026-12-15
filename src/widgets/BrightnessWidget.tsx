@@ -2,14 +2,15 @@
 // see win32/brightness.rs. Wheel over the tile: ±5 % on every display; click: one slider per
 // display. DDC/CI is slow, so writes are coalesced per display (one in flight, latest value next).
 
-import { Sun, SunDim } from "lucide-react";
+import { ChevronRight, Sun, SunDim } from "lucide-react";
+import { useBarContext } from "../lib/barContext";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { getHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { formatPercent } from "../lib/format";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
-import { usePreview } from "../lib/hooks";
+import { usePreview, useSettings } from "../lib/hooks";
 import type { BrightnessDisplay, WidgetProps } from "../types/lucent";
 
 const SAMPLE: BrightnessDisplay[] = [{ id: "internal", name: "", internal: true, percent: 70 }];
@@ -54,6 +55,9 @@ export function BrightnessWidget({ span, preview: previewProp }: WidgetProps) {
   const [displays, setDisplays] = useState<BrightnessDisplay[] | null>(preview ? SAMPLE : null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  // Build 156: the remembered desk / away settings (152) and the way to the Screens page, from the tile's panel.
+  const context = useBarContext(useSettings()?.barContext);
+  const [note, setNote] = useState<string | null>(null);
   const card = useRef<HTMLDivElement | null>(null);
   const latest = useRef(displays);
   latest.current = displays;
@@ -184,6 +188,42 @@ export function BrightnessWidget({ span, preview: previewProp }: WidgetProps) {
               />
             </div>
           ))}
+          <div className="flex gap-1.5" data-testid="brightness-profiles">
+            <button
+              className="lb-icon-btn lb-focus h-7 flex-1 px-2 text-[11px]"
+              title={`Remember the brightness and contrast of every screen for ${context === "desk" ? "the desk" : "away"}`}
+              onClick={() => void ipc.monitorProfileSave(context).then((n) => setNote(`Remembered ${n} screen${n === 1 ? "" : "s"} (${context})`)).catch((e) => setNote(errorMessage(e)))}
+            >
+              Remember ({context})
+            </button>
+            <button
+              className="lb-icon-btn lb-focus h-7 flex-1 px-2 text-[11px]"
+              onClick={() =>
+                void ipc
+                  .monitorProfileApply(context)
+                  .then(([set, saved]) => {
+                    setNote(`${set} of ${saved} screens set`);
+                    load();
+                  })
+                  .catch((e) => setNote(errorMessage(e)))
+              }
+            >
+              Put back
+            </button>
+          </div>
+          {note && <div className="lb-muted" style={{ fontSize: "var(--lb-small)" }}>{note}</div>}
+          <button
+            data-testid="brightness-more"
+            className="lb-row lb-focus flex w-full items-center gap-2 rounded-lg border-none bg-transparent px-2 py-1.5 text-start"
+            style={{ color: "var(--lb-text)" }}
+            onClick={() => {
+              setOpen(false);
+              window.dispatchEvent(new CustomEvent("lb-status-page", { detail: "screens" }));
+            }}
+          >
+            <span className="min-w-0 flex-1">More: contrast, input, resolution, schedule</span>
+            <ChevronRight size={14} className="shrink-0 lb-muted" />
+          </button>
           <div className="lb-faint" style={{ fontSize: "calc(var(--lb-small) - 1px)" }}>
             {t("brightness.hint")}
           </div>
