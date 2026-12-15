@@ -531,7 +531,7 @@ static SHOWN: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None)
 
 /// What the dots show (idle seconds tick and do not count).
 pub fn signature(sessions: &[Value], remote_error: Option<&str>) -> String {
-    let parts: Vec<String> = sessions.iter().map(|s| format!("{}|{}|{}", s["id"], s["state"], s["title"])).collect();
+    let parts: Vec<String> = sessions.iter().map(|s| format!("{}|{}|{}|{}", s["id"], s["state"], s["title"], s["approval"]["id"])).collect();
     format!("{}#{}", parts.join(";"), remote_error.unwrap_or(""))
 }
 
@@ -625,9 +625,43 @@ fn watch_local(app: tauri::AppHandle) {
     }
 }
 
+// Approvals (build 158): the bar answers a session's permission prompt. Its key is made here, handed to claude-status
+// once while that host's pairing window is open, and kept in this PC's database; it is never shown or logged.
+const KEY_KV: &str = "claude_approve_key";
+const PAIR_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
+static APPROVE_KEY: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+
+pub fn approve_key() -> Option<String> {
+    APPROVE_KEY.lock().clone()
+}
+
+fn new_key() -> Option<String> {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        #[link_name = "SystemFunction036"]
+        fn rtl_gen_random(buffer: *mut u8, len: u32) -> u8;
+    }
+    let mut bytes = [0u8; 32];
+    let ok = unsafe { rtl_gen_random(bytes.as_mut_ptr(), bytes.len() as u32) } != 0;
+    ok.then(|| bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// claude-status did not take the key (none yet, or it was replaced there): offer a fresh one.
+async fn try_pair(app: &tauri::AppHandle, url: &str) {
+    use tauri::Manager;
+    let Some(key) = new_key() else { return };
+    if super::stack::claude_pair(url, &key).await.is_ok() {
+        let _ = app.state::<crate::AppState>().db.kv_set(KEY_KV, &key);
+        *APPROVE_KEY.lock() = Some(key);
+        crate::win32::exit_log("claude approvals: paired");
+    }
+}
+
 async fn poll_remote(app: tauri::AppHandle) {
     use tauri::Manager;
     let mut sig: Option<String> = None;
+    *APPROVE_KEY.lock() = app.state::<crate::AppState>().db.kv_get(KEY_KV).filter(|k| k.len() >= 32);
+    let mut paired_try: Option<std::time::Instant> = None;
     loop {
         let url = app.state::<crate::AppState>().settings.read().providers.claude_sessions_url.clone();
         if url.trim().is_empty() {
@@ -637,8 +671,12 @@ async fn poll_remote(app: tauri::AppHandle) {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
             continue;
         }
-        match super::stack::claude_sessions_since(&url, sig.as_deref()).await {
+        match super::stack::claude_sessions_since(&url, sig.as_deref(), approve_key().as_deref()).await {
             Ok(v) => {
+                if v.get("approvals").and_then(Value::as_bool) != Some(true) && paired_try.is_none_or(|t| t.elapsed() >= PAIR_EVERY) {
+                    paired_try = Some(std::time::Instant::now());
+                    try_pair(&app, &url).await;
+                }
                 let next = v.get("sig").and_then(Value::as_str).map(String::from);
                 *REMOTE.lock() = Some(v);
                 *REMOTE_ERROR.lock() = None;

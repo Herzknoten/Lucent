@@ -333,6 +333,7 @@ pub fn run() {
             commands::meeting_state,
             commands::meeting_set,
             commands::claude_sessions,
+            commands::claude_approval_decide,
             commands::set_presenting,
             commands::toggle_web_panel,
             commands::geocode_city,

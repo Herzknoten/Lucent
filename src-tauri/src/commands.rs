@@ -1063,6 +1063,16 @@ pub async fn claude_sessions(app: AppHandle) -> Result<serde_json::Value, String
     Ok(serde_json::json!({ "sessions": sessions, "generatedAt": chrono::Utc::now().to_rfc3339(), "remoteError": remote_error }))
 }
 
+/// Answers a Claude session's permission prompt from the bar (build 158).
+#[tauri::command]
+pub async fn claude_approval_decide(app: AppHandle, id: String, allow: bool) -> Result<(), String> {
+    let url = app.state::<AppState>().settings.read().providers.claude_sessions_url.clone();
+    let key = crate::providers::claude_local::approve_key().ok_or("this bar is not paired with claude-status")?;
+    let out = crate::providers::stack::claude_decide(&url, &key, &id, allow).await;
+    crate::win32::exit_log(&format!("claude approvals: {} -> {}", if allow { "allow" } else { "deny" }, if out.is_ok() { "sent" } else { "failed" }));
+    out
+}
+
 /// Drop verbs: copy the dropped paths as text.
 #[tauri::command]
 pub async fn drop_copy_paths(paths: Vec<String>) -> Result<(), String> {

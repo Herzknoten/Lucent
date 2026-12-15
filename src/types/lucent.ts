@@ -999,6 +999,8 @@ export interface ClaudeSession {
   parentTitle?: string | null;
   /** What it last asked of him (a question, a tool waiting for permission, or its reply's first line); this PC only. */
   ask?: string | null;
+  /** A permission prompt the bar can answer (build 158): its id, the tool and what it wants to do. */
+  approval?: { id: string; tool: string; summary: string } | null;
 }
 
 export interface ClaudeSessionsData {

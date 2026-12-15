@@ -268,6 +268,7 @@ export const ipc = {
   clearDoneTodos: (list: string) => invoke<Todo[]>("clear_done_todos", { list }),
   usbDrives: () => invoke<UsbDrive[]>("usb_drives"),
   claudeSessions: () => invoke<ClaudeSessionsData>("claude_sessions"),
+  claudeApprovalDecide: (id: string, allow: boolean) => invoke<void>("claude_approval_decide", { id, allow }),
   getPresenting: () => invoke<boolean>("get_presenting"),
   presentingAuto: () => invoke<boolean>("presenting_auto"),
   presentingOff: () => invoke<void>("presenting_off"),

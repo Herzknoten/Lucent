@@ -30,7 +30,7 @@ const SAMPLE: ClaudeSessionsData = {
   generatedAt: "",
   sessions: [
     { id: "a", title: "Herzbar fork with widgets", project: "general", state: "working", since: null, idleS: 120, url: null, bridge: "session_A" },
-    { id: "a1", title: "Installation message", project: "lucent", state: "waiting", since: null, idleS: 30, url: null, parent: "session_A", ask: "Bash: Install build 96 on the Dell" },
+    { id: "a1", title: "Installation message", project: "lucent", state: "waiting", since: null, idleS: 30, url: null, parent: "session_A", ask: "Bash: Install build 96 on the Dell", approval: { id: "p1", tool: "Bash", summary: "git push -u origin claude/approvals" } },
     { id: "a2", title: "Codex review of the calendar change", project: "general", state: "done", since: null, idleS: 200, url: null, parentTitle: "Herzbar fork with widgets" },
     { id: "b", title: "Recruiting digest fix", project: "src", state: "working", since: null, idleS: 4, url: null },
     { id: "c", title: "FNCE 1000 review", project: "general", state: "done", since: null, idleS: 600, url: null },
@@ -180,9 +180,53 @@ function GroupDot({ node }: { node: SessionNode }) {
 }
 
 /** An inbox entry: the session, what it asks, how long it has waited. Click: open it. */
+const VERB: Record<string, string> = { Bash: "Wants to run", PowerShell: "Wants to run", Edit: "Wants to edit", Write: "Wants to write", NotebookEdit: "Wants to edit", WebFetch: "Wants to open", WebSearch: "Wants to search", Read: "Wants to read" };
+
+const UNSEEN = new Set(["Edit", "Write", "NotebookEdit"]);
+
+/** Build 158: answer the session's permission prompt here. Claude's own prompt stays open; the first answer wins. */
+function ApprovalBar({ s }: { s: ClaudeSession }) {
+  const preview = usePreview();
+  const [sent, setSent] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const a = s.approval;
+  if (!a || sent === a.id) return null;
+  const decide = (allow: boolean) => {
+    setError(null);
+    setSent(a.id);
+    if (preview) return;
+    void ipc.claudeApprovalDecide(a.id, allow).catch((e) => {
+      setSent(null);
+      setError(String(e));
+    });
+  };
+  return (
+    <div className="mb-1 ms-[26px] me-2 flex flex-col gap-1" data-testid="session-approval">
+      <div className="text-[11.5px] lb-muted">
+        {VERB[a.tool] ?? `Wants to use ${a.tool}`}
+        {UNSEEN.has(a.tool) && " (the change itself is not shown here)"}
+      </div>
+      {/* All of it, as written: what is approved is what is shown. */}
+      <pre className="m-0 max-h-[120px] overflow-auto whitespace-pre-wrap break-all rounded-md px-2 py-1 font-mono text-[11px]" style={{ background: "color-mix(in srgb, var(--lb-text) 8%, transparent)" }} data-testid="approval-what">
+        {a.summary}
+      </pre>
+      <div className="flex gap-1.5">
+        <button className="lb-icon-btn lb-focus h-7 flex-1 px-2 text-[11.5px] font-semibold" style={{ background: "var(--lb-accent)", color: "#fff" }} data-testid="approval-allow" onClick={() => decide(true)}>
+          Approve
+        </button>
+        <button className="lb-icon-btn lb-focus h-7 flex-1 px-2 text-[11.5px]" data-testid="approval-deny" onClick={() => decide(false)}>
+          Deny
+        </button>
+      </div>
+      {error && <div className="text-[11px]" style={{ color: "var(--lb-red)" }}>{error}</div>}
+    </div>
+  );
+}
+
 function InboxRow({ s }: { s: ClaudeSession }) {
   const look = dotState(s, useUnread());
   return (
+    <>
     <button
       className="lb-row lb-focus flex w-full items-start gap-2.5 rounded-lg border-none bg-transparent px-2 py-1.5 text-start"
       onClick={() => void openSession(s)}
@@ -200,6 +244,8 @@ function InboxRow({ s }: { s: ClaudeSession }) {
         </span>
       </span>
     </button>
+    <ApprovalBar s={s} />
+    </>
   );
 }
 

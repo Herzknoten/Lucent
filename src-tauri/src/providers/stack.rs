@@ -384,11 +384,38 @@ pub async fn todoist_quick_add(token: &str, text: &str) -> R<()> {
 
 /// Claude sessions widget: the status endpoint's JSON as is (claude-status: `{"sessions": [...], "sig"}`). https only.
 pub async fn claude_sessions(url: &str) -> R<Value> {
-    claude_sessions_since(url, None).await
+    claude_sessions_since(url, None, super::claude_local::approve_key().as_deref()).await
+}
+
+/// claude-status's approvals endpoints sit beside `/sessions` (build 158): `…/sessions` -> `…/approvals/<leaf>`.
+pub fn approvals_url(sessions_url: &str, leaf: &str) -> Option<String> {
+    let url = sessions_url.trim().split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+    let base = url.strip_suffix("/sessions")?;
+    base.starts_with("https://").then(|| format!("{base}/approvals/{leaf}"))
+}
+
+async fn approvals_post(url: &str, leaf: &str, key: Option<&str>, body: Value) -> R<()> {
+    let target = approvals_url(url, leaf).ok_or("the Claude sessions URL has no approvals endpoint")?;
+    let mut req = CLIENT.post(target).timeout(std::time::Duration::from_secs(8)).json(&body);
+    if let Some(k) = key {
+        req = req.header("X-Approve-Key", k);
+    }
+    let res = req.send().await.map_err(|e| e.to_string())?;
+    if res.status().is_success() { Ok(()) } else { Err(format!("claude-status answered {}", res.status().as_u16())) }
+}
+
+/// Hands this bar's key to claude-status; taken only while its pairing window is open.
+pub async fn claude_pair(url: &str, key: &str) -> R<()> {
+    approvals_post(url, "pair", None, serde_json::json!({ "key": key })).await
+}
+
+/// Answers a session's permission request.
+pub async fn claude_decide(url: &str, key: &str, id: &str, allow: bool) -> R<()> {
+    approvals_post(url, "decide", Some(key), serde_json::json!({ "id": id, "decision": if allow { "allow" } else { "deny" } })).await
 }
 
 /// With `since` (the last answer's `sig`), claude-status holds the request until a session changes (up to 25 s).
-pub async fn claude_sessions_since(url: &str, since: Option<&str>) -> R<Value> {
+pub async fn claude_sessions_since(url: &str, since: Option<&str>, key: Option<&str>) -> R<Value> {
     let url = url.trim();
     if !url.starts_with("https://") {
         return Err("set an https:// status URL in Settings".into());
@@ -396,6 +423,9 @@ pub async fn claude_sessions_since(url: &str, since: Option<&str>) -> R<Value> {
     let mut req = CLIENT.get(url).timeout(std::time::Duration::from_secs(if since.is_some() { 40 } else { 6 }));
     if let Some(sig) = since {
         req = req.query(&[("since", sig)]);
+    }
+    if let Some(k) = key {
+        req = req.header("X-Approve-Key", k);
     }
     let v = send_json(req).await?;
     if !v.get("sessions").is_some_and(Value::is_array) {
@@ -648,6 +678,14 @@ pub fn simulate(id: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_approvals_address_sits_beside_sessions_and_is_https_only() {
+        assert_eq!(approvals_url("https://h.example:8444/sessions", "decide").as_deref(), Some("https://h.example:8444/approvals/decide"));
+        assert_eq!(approvals_url(" https://h.example/x/sessions/?since=1 ", "pair").as_deref(), Some("https://h.example/x/approvals/pair"));
+        assert_eq!(approvals_url("http://h.example/sessions", "pair"), None);
+        assert_eq!(approvals_url("https://h.example/other", "pair"), None);
+    }
 
     #[test]
     fn todoist_sorts_priority_then_due() {
