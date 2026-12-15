@@ -12,6 +12,7 @@ mod url_actions;
 mod self_update;
 mod stickies;
 mod meeting;
+mod focus;
 mod net_probe;
 mod web_panel;
 mod win32;
@@ -293,6 +294,7 @@ pub fn run() {
             commands::media_pause,
             commands::media_open_source,
             commands::get_screen_time,
+            commands::get_focus_day,
             commands::set_radio,
             commands::set_hotspot,
             commands::power_action,

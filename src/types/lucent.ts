@@ -864,6 +864,17 @@ export interface ScreenTimeApp {
   seconds: number;
 }
 
+/** Build 150: today's focus numbers (focus.rs). The score is the share of screen time spent in stays of 2+ minutes. */
+export interface FocusView {
+  score: number | null;
+  switchesPerHour: number | null;
+  longestS: number;
+  deepS: number;
+  activeS: number;
+  interrupter: string | null;
+  interrupterGlances: number;
+}
+
 export interface ScreenTimeDay {
   day: string;
   totalSeconds: number;

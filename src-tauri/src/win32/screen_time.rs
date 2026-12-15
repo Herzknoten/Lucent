@@ -70,6 +70,39 @@ fn app_label(exe: &str) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+/// Build 150: today's focus numbers, fed by the sampler below (`crate::focus`).
+static FOCUS: parking_lot::Mutex<Option<crate::focus::Tracker>> = parking_lot::Mutex::new(None);
+
+fn focus_days(app: &AppHandle) -> std::collections::BTreeMap<String, crate::focus::FocusDay> {
+    app.state::<AppState>().db.kv_get(crate::focus::KV_KEY).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+}
+
+/// The focus numbers of `day` (today: live, up to the second).
+pub fn focus_day(app: &AppHandle, day: &str) -> crate::focus::FocusDay {
+    if let Some(t) = FOCUS.lock().as_ref().filter(|t| t.day == day) {
+        return t.stats.clone();
+    }
+    focus_days(app).remove(day).unwrap_or_default()
+}
+
+fn focus_tick(app: &AppHandle, front: Option<&str>, secs: i64) {
+    let day = Local::now().format("%Y-%m-%d").to_string();
+    let mut guard = FOCUS.lock();
+    let tracker = guard.get_or_insert_with(|| crate::focus::Tracker::resume(&day, focus_days(app).remove(&day).unwrap_or_default()));
+    tracker.tick(&day, front, secs);
+}
+
+fn focus_save(app: &AppHandle) {
+    let Some((day, stats)) = FOCUS.lock().as_ref().map(|t| (t.day.clone(), t.stats.clone())) else { return };
+    let days = focus_days(app);
+    if days.get(&day) == Some(&stats) {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(&crate::focus::with_day(days, &day, &stats)) {
+        let _ = app.state::<AppState>().db.kv_set(crate::focus::KV_KEY, &json);
+    }
+}
+
 pub fn start(app: AppHandle) {
     std::thread::Builder::new()
         .name("lucent-screentime".into())
@@ -104,6 +137,12 @@ pub fn start(app: AppHandle) {
                     if let Some(label) = label {
                         let lower = label.to_ascii_lowercase();
                         // Our own windows never count, whatever the executable is called (lucent.exe / Herzbar.exe).
+                        // Herzbar's own windows neither end a stay nor count as a change of app.
+                        if lower == "lockapp" {
+                            focus_tick(&app, None, 1);
+                        } else if pid != std::process::id() {
+                            focus_tick(&app, Some(&label), 1);
+                        }
                         if lower != "lockapp" && pid != std::process::id() {
                             let mut domain = String::new();
                             if BROWSERS.contains(&lower.as_str()) {
@@ -128,6 +167,12 @@ pub fn start(app: AppHandle) {
                     }
                 }
 
+                if away {
+                    focus_tick(&app, None, 0);
+                }
+                if last_flush.elapsed() >= FLUSH_EVERY {
+                    focus_save(&app);
+                }
                 if last_flush.elapsed() >= FLUSH_EVERY && !pending.is_empty() {
                     let entries: Vec<(String, u32, String, String, i64)> =
                         pending.drain().map(|((d, h, a, dm), s)| (d, h, a, dm, s)).collect();

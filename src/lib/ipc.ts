@@ -12,6 +12,7 @@ import type {
   BrightnessDisplay,
   ClipItem,
   KeyboardLayoutEntry,
+  FocusView,
   MicState,
   CallState,
   SyncfitSend,
@@ -222,6 +223,7 @@ export const ipc = {
   /** One metric over a range, [ms, average] oldest first (history.rs). */
   metricHistory: (metric: string, range: string) => invoke<[number, number][]>("metric_history", { metric, range }),
 
+  getFocusDay: (day?: string) => invoke<FocusView>("get_focus_day", { day: day ?? null }),
   getScreenTime: (day?: string) => invoke<ScreenTimeDay>("get_screen_time", { day: day ?? null }),
   setRadio: (kind: "wifi" | "bluetooth", on: boolean) => invoke<void>("set_radio", { kind, on }),
   setHotspot: (on: boolean) => invoke<void>("set_hotspot", { on }),

@@ -837,6 +837,35 @@ pub async fn media_open_source() -> Result<String, String> {
 // Screen time & telemetry controls
 // ---------------------------------------------------------------------------------------------
 
+/// Build 150: today's focus score and what is behind it (`focus.rs`).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusView {
+    score: Option<u32>,
+    switches_per_hour: Option<u32>,
+    longest_s: i64,
+    deep_s: i64,
+    active_s: i64,
+    interrupter: Option<String>,
+    interrupter_glances: i64,
+}
+
+#[tauri::command]
+pub fn get_focus_day(app: AppHandle, day: Option<String>) -> FocusView {
+    let day = day.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+    let d = crate::win32::screen_time::focus_day(&app, &day);
+    let top = d.top_interrupter();
+    FocusView {
+        score: d.score(),
+        switches_per_hour: d.switches_per_hour(),
+        longest_s: d.longest_s,
+        deep_s: d.deep_s,
+        active_s: d.active_s,
+        interrupter: top.as_ref().map(|(a, _)| a.clone()),
+        interrupter_glances: top.map_or(0, |(_, n)| n),
+    }
+}
+
 #[tauri::command]
 pub fn get_screen_time(state: State<'_, AppState>, day: Option<String>) -> Result<ScreenTimeDay, String> {
     let day = day.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
@@ -1473,6 +1502,8 @@ const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
     // Build 132, picked by Richard 2026-12-13: the health tile, in the right zone.
     ("layout_migration_health", "health", "1x1", &["hidden-tray", "status", "clock"]),
     // Richard, 2026-12-13: he removed Weather, then « changed my mind … weather stays on ». Back once.
+    // Build 150 (Richard picked the focus score, 2026-12-14): the screen-time tile carries it. On his bar once.
+    ("layout_migration_focus_score", "screen-time", "1x1", &["hidden-tray", "status", "clock"]),
     ("layout_migration_weather_back", "weather", "1x1", &["now", "todoist", "claude-sessions", "syncfit", "hidden-tray", "status", "clock"]),
 ];
 
