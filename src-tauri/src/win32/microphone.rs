@@ -35,6 +35,8 @@ pub struct MicState {
     pub level: f32,
     /// Apps capturing right now ("Discord", "WindowsSoundRecorder").
     pub in_use: Vec<String>,
+    /// Apps holding the camera right now (build 149).
+    pub camera: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -111,6 +113,10 @@ fn scan(path: &str, packaged: bool, out: &mut Vec<String>) {
     }
 }
 
+fn apps_on_camera() -> Vec<String> {
+    super::calls::cam_holders().into_iter().map(|h| h.app).collect()
+}
+
 fn apps_in_use() -> Vec<String> {
     let mut out = Vec::new();
     scan(CONSENT_KEY, true, &mut out);
@@ -147,6 +153,7 @@ fn read(device: &IMMDevice) -> MicState {
             volume: endpoint.as_ref().and_then(|e| e.GetMasterVolumeLevelScalar().ok()).map_or(0, |v| (v.clamp(0.0, 1.0) * 100.0).round() as u32),
             level: meter.and_then(|m| m.GetPeakValue().ok()).unwrap_or(0.0).clamp(0.0, 1.0),
             in_use: apps_in_use(),
+            camera: apps_on_camera(),
         }
     }
 }
@@ -155,7 +162,7 @@ fn read(device: &IMMDevice) -> MicState {
 pub fn state() -> MicState {
     match default_mic() {
         Some(device) => read(&device),
-        None => MicState { in_use: apps_in_use(), ..Default::default() },
+        None => MicState { in_use: apps_in_use(), camera: apps_on_camera(), ..Default::default() },
     }
 }
 

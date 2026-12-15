@@ -220,6 +220,66 @@ pub fn mic_holders() -> Vec<Holder> {
     merge(capture_holders(), holders("microphone"))
 }
 
+/// Who has the camera now (the consent store only: there is no live source for cameras).
+pub fn cam_holders() -> Vec<Holder> {
+    holders("webcam")
+}
+
+/// Pure. Build 149 (Richard, 2026-12-14: « who is using my mic or camera »): the apps holding a device that Herzbar
+/// has never seen hold one, with what they hold. `known` is every app seen before, any case.
+pub fn newcomers(known: &[String], mic: &[Holder], cam: &[Holder]) -> Vec<(String, &'static str)> {
+    let mut out: Vec<(String, &'static str)> = Vec::new();
+    let fresh = |app: &str| !known.iter().any(|k| k.eq_ignore_ascii_case(app));
+    for h in mic.iter().filter(|h| fresh(&h.app)) {
+        out.push((h.app.clone(), "microphone"));
+    }
+    for h in cam.iter().filter(|h| fresh(&h.app)) {
+        match out.iter_mut().find(|(a, _)| a.eq_ignore_ascii_case(&h.app)) {
+            Some(entry) => entry.1 = "microphone and camera",
+            None => out.push((h.app.clone(), "camera")),
+        }
+    }
+    out
+}
+
+const KNOWN_KEY: &str = "capture_known_apps";
+
+/// One notice, once per app, the first time it takes the microphone or the camera; always a log line. The very
+/// first run only learns what is open, so the apps he already uses then stay silent.
+fn watch_newcomers(app: &AppHandle) {
+    use tauri::Manager;
+    let (mic, cam) = (mic_holders(), cam_holders());
+    if mic.is_empty() && cam.is_empty() {
+        return;
+    }
+    let db = &app.state::<crate::AppState>().db;
+    let stored: Option<Vec<String>> = db.kv_get(KNOWN_KEY).and_then(|j| serde_json::from_str(&j).ok());
+    let first_run = stored.is_none();
+    let mut known = stored.unwrap_or_default();
+    let new = newcomers(&known, &mic, &cam);
+    if new.is_empty() {
+        return;
+    }
+    for (name, what) in &new {
+        known.push(name.clone());
+        super::exit_log(&format!("capture: {name} uses the {what} for the first time{}", if first_run { " (first run, no notice)" } else { "" }));
+        if !first_run {
+            super::window_manager::push_toast(
+                app,
+                serde_json::json!({
+                    "id": format!("capture-{}", name.to_ascii_lowercase()),
+                    "kind": "system",
+                    "title": format!("{name} is using your {what}"),
+                    "subtitle": "First time Herzbar has seen this app use it. It will not ask again for this app.",
+                }),
+            );
+        }
+    }
+    if let Ok(json) = serde_json::to_string(&known) {
+        let _ = db.kv_set(KNOWN_KEY, &json);
+    }
+}
+
 pub fn state() -> CallState {
     let muted = super::microphone::state().muted;
     let mut s = call_from(&mic_holders(), &holders("webcam"), muted);
@@ -285,6 +345,7 @@ pub fn start(app: AppHandle) {
                     let _ = app.emit("call:state", &now);
                 }
                 crate::meeting::observe(&app, &now);
+                watch_newcomers(&app);
                 // Build 119: the shared monitor's bars go private (Zoom only; one EnumWindows, no UI Automation).
                 let shared = if now.active && now.app.as_deref() == Some("Zoom") { super::zoom_ctl::shared_monitor() } else { None };
                 crate::commands::on_share(&app, shared);
@@ -325,6 +386,15 @@ mod tests {
         let s = call_from(&[h("Granola", 1_000), h("WindowsSoundRecorder", 5)], &[], true);
         assert!(!s.active && s.recording && s.muted);
         assert_eq!(s.app, None);
+    }
+
+    #[test]
+    fn only_an_app_never_seen_before_is_a_newcomer() {
+        let known = vec!["zoom".to_string(), "Granola".to_string()];
+        assert!(newcomers(&known, &[h("Zoom", 1), h("granola", 2)], &[h("Zoom", 1)]).is_empty());
+        assert_eq!(newcomers(&known, &[h("Zoom", 1), h("obs64", 2)], &[]), vec![("obs64".to_string(), "microphone")]);
+        assert_eq!(newcomers(&known, &[], &[h("Camera", 2)]), vec![("Camera".to_string(), "camera")]);
+        assert_eq!(newcomers(&[], &[h("Discord", 1)], &[h("discord", 2)]), vec![("Discord".to_string(), "microphone and camera")]);
     }
 
     #[test]

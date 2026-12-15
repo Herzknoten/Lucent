@@ -762,6 +762,8 @@ export interface MicState {
   level: number;
   /** Apps capturing right now. */
   inUse: string[];
+  /** Apps holding the camera right now (build 149). */
+  camera?: string[];
 }
 
 /** Top CPU / Top RAM tiles (`top_processes`). */

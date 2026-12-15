@@ -14,6 +14,7 @@ import {
   Folder,
   Mic,
   MicOff,
+  Video,
   type LucideIcon,
 } from "lucide-react";
 import { useRef, useState, useMemo } from "react";
@@ -69,7 +70,10 @@ export function MicrophoneWidget({ span, preview }: WidgetProps) {
   const status = !mic ? t("common.loading") : !mic.available ? t("mic.none") : mic.muted ? t("mic.muted") : capturing ? t("mic.inUse", { apps: mic.inUse.join(", ") }) : t("mic.idle");
   const Icon = mic?.muted ? MicOff : Mic;
   const color = !mic?.available ? "var(--lb-faint)" : mic.muted ? "var(--lb-red)" : capturing ? "var(--lb-green)" : "var(--lb-text)";
-  const title = error ?? (mic?.available ? `${mic.name} · ${status}\n${t("mic.toggle")}` : status);
+  // Build 149: who has the camera, next to who has the microphone.
+  const onCamera = mic?.camera ?? [];
+  const cameraLine = onCamera.length > 0 ? `\nCamera in use: ${onCamera.join(", ")}` : "";
+  const title = error ?? (mic?.available ? `${mic.name} · ${status}${cameraLine}\n${t("mic.toggle")}` : `${status}${cameraLine}`);
 
   return (
     <WidgetCard span={span} title={title} onClick={toggle} className="cursor-pointer">
@@ -78,11 +82,12 @@ export function MicrophoneWidget({ span, preview }: WidgetProps) {
           <Icon size={17} strokeWidth={2.4} style={{ color }} />
           {/* Recording dot: some app is listening and the mic is live. */}
           {capturing && !mic?.muted && <span className="lb-mic-dot absolute -end-0.5 -top-0.5 h-[6px] w-[6px] rounded-full" style={{ background: "var(--lb-red)" }} />}
+          {onCamera.length > 0 && <Video size={9} strokeWidth={3} className="absolute -bottom-1 -end-1.5" style={{ color: "var(--lb-green)" }} data-testid="mic-camera" />}
         </span>
         {span !== "1x1" && (
           <div className="min-w-0 flex-1 leading-tight">
             <div className="truncate font-semibold">{t("widget.mic.name")}</div>
-            <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>{status}</div>
+            <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>{onCamera.length > 0 && !capturing ? `Camera: ${onCamera.join(", ")}` : status}</div>
           </div>
         )}
         {capturing && !mic?.muted && <LevelBars level={mic?.level ?? 0} />}
