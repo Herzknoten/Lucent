@@ -686,6 +686,25 @@ pub fn open_path(path: &str) -> Result<(), String> {
     }
 }
 
+/// Pure: the package family (`Name_PublisherId`) of an executable inside an installed package,
+/// `C:\Program Files\WindowsApps\Name_Version_Arch_Resource_PublisherId\…`. None for any other path.
+pub fn package_family(path: &str) -> Option<String> {
+    let lower = path.to_ascii_lowercase();
+    let at = lower.find("\\program files\\windowsapps\\")? + "\\program files\\windowsapps\\".len();
+    let folder = path.get(at..)?.split('\\').next()?;
+    let parts: Vec<&str> = folder.split('_').collect();
+    (parts.len() == 5 && !parts[0].is_empty() && !parts[4].is_empty()).then(|| format!("{}_{}", parts[0], parts[4]))
+}
+
+/// Build 147 (Richard, 2026-12-14: the Outlook pin did nothing). A pin made from a running Store app kept the exe
+/// path, and that path holds the version: after a Store update the folder is gone. Such a pin opens by its app id
+/// instead, which does not change: `shell:AppsFolder\<family>!<app>` from the index. None when `path` is not inside
+/// a package or the index has no app of that family.
+pub fn packaged_target(path: &str) -> Option<String> {
+    let wanted = format!("{APPS_FOLDER_PREFIX}{}!", package_family(path)?).to_ascii_lowercase();
+    index().iter().map(|e| &e.hit.path).find(|p| p.to_ascii_lowercase().starts_with(&wanted)).cloned()
+}
+
 /// True when `path` is something the index produced (the launcher only launches those).
 pub fn is_indexed(path: &str) -> bool {
     let wanted = path.to_ascii_lowercase();
@@ -695,6 +714,17 @@ pub fn is_indexed(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_exe_gives_its_family_whatever_the_version() {
+        let family = Some("Microsoft.OutlookForWindows_8wekyb3d8bbwe".to_string());
+        assert_eq!(package_family(r"C:\Program Files\WindowsApps\Microsoft.OutlookForWindows_1.2026.1103.200_x64__8wekyb3d8bbwe\olk.exe"), family);
+        assert_eq!(package_family(r"c:\program files\windowsapps\Microsoft.OutlookForWindows_1.2026.1201.200_x64__8wekyb3d8bbwe\olk.exe"), family);
+        assert_eq!(package_family(r"C:\Program Files\WindowsApps\Claude_5.11492.5.0_x64__pzs8sxrjxfjjc\app\Claude.exe").as_deref(), Some("Claude_pzs8sxrjxfjjc"));
+        assert_eq!(package_family(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\wt.exe"), None);
+        assert_eq!(package_family(r"C:\Program Files\WindowsApps\Calc\CalculatorApp.exe"), None);
+        assert_eq!(package_family(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), None);
+    }
 
     #[test]
     fn typed_paths_expand_and_stay_local() {

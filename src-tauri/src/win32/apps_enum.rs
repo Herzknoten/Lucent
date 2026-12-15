@@ -849,7 +849,12 @@ fn pin_claims(pin_exe: Option<&str>, pin_aumid: Option<&str>, w: &RawWindow) -> 
     let aumid_is = |id: Option<&str>| matches!((pin_aumid, id), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b));
     match w.app_id.as_deref() {
         Some(id) => aumid_is(Some(id)),
-        None => pin_exe.is_some_and(|e| e.eq_ignore_ascii_case(&w.exe)) || aumid_is(w.aumid.as_deref()),
+        None => {
+            // Build 147: a Store app's exe path holds its version, so a pin from before an update still owns the
+            // windows of the updated app (same package family).
+            let same_package = || matches!((pin_exe.and_then(super::app_search::package_family), super::app_search::package_family(&w.exe)), (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b));
+            pin_exe.is_some_and(|e| e.eq_ignore_ascii_case(&w.exe)) || aumid_is(w.aumid.as_deref()) || same_package()
+        }
     }
 }
 

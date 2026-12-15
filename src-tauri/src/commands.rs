@@ -425,7 +425,15 @@ pub fn preview_window_animation(window: tauri::WebviewWindow, app: AppHandle) ->
 
 #[tauri::command]
 pub async fn launch_app(path: String) -> Result<(), String> {
-    blocking(move || launch_checked(&path)).await
+    blocking(move || {
+        let out = launch_checked(&path);
+        // Build 147: a pin that does nothing left no trace (the Outlook pin, 2026-12-14).
+        if let Err(err) = &out {
+            crate::win32::exit_log(&format!("launch failed: {path}: {err}"));
+        }
+        out
+    })
+    .await
 }
 
 /// Files dragged from Explorer onto a dock app icon: open them with that app.
@@ -452,6 +460,7 @@ pub async fn open_files_with(path: String, files: Vec<String>) -> Result<(), Str
 #[tauri::command]
 pub async fn launch_new_window(path: String) -> Result<(), String> {
     blocking(move || {
+        let path = app_search::packaged_target(&path).unwrap_or(path);
         check_target(&path)?;
         if path.to_ascii_lowercase().ends_with(".url") {
             return apps_enum::launch(&path);
@@ -462,6 +471,9 @@ pub async fn launch_new_window(path: String) -> Result<(), String> {
 }
 
 fn launch_checked(path: &str) -> Result<(), String> {
+    // An exe inside a Store package opens by its app id: the path changes with every update of the app.
+    let by_id = app_search::packaged_target(path);
+    let path = by_id.as_deref().unwrap_or(path);
     check_target(path)?;
     apps_enum::launch(path)
 }
