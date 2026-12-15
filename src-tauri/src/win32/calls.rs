@@ -85,7 +85,7 @@ pub fn call_from(mic: &[Holder], cam: &[Holder], muted: bool) -> CallState {
 }
 
 /// Consent-store label: the packaged family's app name, or the executable of a `NonPackaged` path.
-fn label(key: &str, packaged: bool) -> String {
+pub(crate) fn label(key: &str, packaged: bool) -> String {
     if packaged {
         let family = key.split('_').next().unwrap_or(key);
         return family.rsplit('.').next().unwrap_or(family).to_string();
@@ -220,9 +220,11 @@ pub fn mic_holders() -> Vec<Holder> {
     merge(capture_holders(), holders("microphone"))
 }
 
-/// Who has the camera now (the consent store only: there is no live source for cameras).
+/// Who has the camera now: Media Foundation's live report (`camera_watch`, build 151) plus whatever the consent store
+/// still says (stale on the Dell since 2026-10-21, as for the microphone).
 pub fn cam_holders() -> Vec<Holder> {
-    holders("webcam")
+    let live = super::camera_watch::holders().into_iter().map(|(app, since_ms)| Holder { app, since_ms }).collect();
+    merge(live, holders("webcam"))
 }
 
 /// Pure. Build 149 (Richard, 2026-12-14: « who is using my mic or camera »): the apps holding a device that Herzbar
@@ -282,7 +284,7 @@ fn watch_newcomers(app: &AppHandle) {
 
 pub fn state() -> CallState {
     let muted = super::microphone::state().muted;
-    let mut s = call_from(&mic_holders(), &holders("webcam"), muted);
+    let mut s = call_from(&mic_holders(), &cam_holders(), muted);
     // Also while only meeting mode says Zoom (Zoom muted can let go of the microphone session).
     if (s.active && s.app.as_deref() == Some("Zoom")) || (!s.active && crate::meeting::state().app.as_deref() == Some("Zoom")) {
         let z = super::zoom_ctl::state();

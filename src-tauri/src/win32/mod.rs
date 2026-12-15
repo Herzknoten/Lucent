@@ -7,6 +7,7 @@ pub mod mic_watch;
 pub mod win_layouts;
 pub mod zoom_ctl;
 pub mod camera_access;
+pub mod camera_watch;
 pub mod brightness;
 pub mod desktop_icons;
 pub mod desktops;
