@@ -941,6 +941,8 @@ export interface BtDevice {
   connected: boolean;
   /** false = seen nearby, not paired yet. */
   paired: boolean;
+  /** Battery in percent, when the device reports one to Windows (build 155). */
+  battery?: number | null;
 }
 
 export interface Desktops {

@@ -297,6 +297,43 @@ const POWER_MODE_LABEL: Record<PowerModeName | "unknown", string> = { efficiency
 
 /** The Battery tile's panel: charge, state, time left, power, capacity and wear, a charge graph, the
  *  apps using the most CPU (Windows has no per-app energy API), and Windows' own power settings. */
+/** Build 155 (Richard, 2026-12-15: accessories « emit their battery life … somewhere would be good »): the Bluetooth
+ *  devices that report a battery to Windows, in the battery panel rather than on the bar. */
+function AccessoryBatteries({ open }: { open: boolean }) {
+  const [list, setList] = useState<{ name: string; battery: number; connected: boolean }[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    const load = () =>
+      void ipc
+        .bluetoothDevices()
+        .then((d) => live && setList(d.filter((x) => x.battery != null).map((x) => ({ name: x.name, battery: x.battery as number, connected: x.connected }))))
+        .catch(() => undefined);
+    load();
+    const timer = window.setInterval(load, 60_000);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [open]);
+  if (list.length === 0) return null;
+  return (
+    <PanelSection title="Accessories">
+      <div data-testid="battery-accessories" className="flex flex-col gap-1.5">
+        {list.map((a) => (
+          <div key={a.name} className="flex items-center gap-2 text-[11.5px]" style={{ opacity: a.connected ? 1 : 0.6 }}>
+            <span className="min-w-0 flex-1 truncate">{a.name}{a.connected ? "" : " (not connected, last known)"}</span>
+            <span className="h-[4px] w-[64px] shrink-0 rounded-full" style={{ background: "var(--lb-track)" }}>
+              <span className="block h-full rounded-full" style={{ width: `${a.battery}%`, background: a.battery <= 20 ? "var(--lb-red)" : "var(--lb-green)" }} />
+            </span>
+            <span className="w-9 shrink-0 text-end font-semibold tabular-nums" style={{ color: a.battery <= 20 ? "var(--lb-red)" : undefined }}>{a.battery}%</span>
+          </div>
+        ))}
+      </div>
+    </PanelSection>
+  );
+}
+
 export function BatteryPanel({
   history,
   open,
@@ -348,6 +385,7 @@ export function BatteryPanel({
         </div>
         <PanelGraph values={values} max={100} color={batteryColor(last) === "var(--lb-text)" ? "var(--lb-accent)" : batteryColor(last)} caption={`Charge, ${rangeCaption}`} />
       </PanelSection>
+      <AccessoryBatteries open={open} />
       {mode && (
         <PanelSection title="Power mode">
           <div className="mb-1 text-[11px] lb-muted">{mode.onAc ? "Plugged in" : "On battery"}: applies to the source the laptop is on now</div>

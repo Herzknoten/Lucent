@@ -598,7 +598,13 @@ export function BluetoothView({ radioOn, onBack, openPage, radio }: { radioOn: b
       <SubHeader title={t("sysmenu.bluetooth")} onBack={onBack} radio={radio} action={{ label: t("net.rescan"), icon: RefreshCw, onClick: load }} />
       <Separator />
       {radioOn === false && <div className="px-2.5 pb-1 pt-1 text-[11px] lb-muted">{t("bt.off")}</div>}
-      {error ? (
+      {/* Build 155: a failed connect no longer replaces the whole list with its message. */}
+      {error && devices && (
+        <div data-testid="bt-error" className="mx-2 my-1 px-2 py-1.5 text-[11px]" style={{ borderRadius: INNER - 2, background: "color-mix(in srgb, #f85149 16%, transparent)", color: "var(--lb-text)" }}>
+          {error}
+        </div>
+      )}
+      {error && !devices ? (
         empty(error)
       ) : !devices ? (
         empty(t("common.loading"))
@@ -615,7 +621,7 @@ export function BluetoothView({ radioOn, onBack, openPage, radio }: { radioOn: b
                   <Icon size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: d.connected ? "var(--lb-accent)" : "var(--lb-muted)" }} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12px] font-medium">{d.name}</span>
-                    <span className="block text-[10.5px] lb-muted">{d.connected ? t("sysmenu.connected") : t("bt.paired")}</span>
+                    <span className="block text-[10.5px] lb-muted">{d.connected ? t("sysmenu.connected") : t("bt.paired")}{d.battery != null ? ` · battery ${d.battery}%` : ""}</span>
                   </span>
                   <button
                     data-testid="bt-link"
@@ -641,7 +647,7 @@ export function BluetoothView({ radioOn, onBack, openPage, radio }: { radioOn: b
                 <Icon size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: d.connected ? "var(--lb-accent)" : "var(--lb-muted)" }} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12px] font-medium">{d.name}</span>
-                  <span className="block text-[10.5px] lb-muted">{d.connected ? t("sysmenu.connected") : t("bt.paired")}</span>
+                  <span className="block text-[10.5px] lb-muted">{d.connected ? t("sysmenu.connected") : t("bt.paired")}{d.battery != null ? ` · battery ${d.battery}%` : ""}</span>
                 </span>
                 <ChevronRight size={14} strokeWidth={STROKE} className="rtl-flip shrink-0 lb-faint" />
               </button>

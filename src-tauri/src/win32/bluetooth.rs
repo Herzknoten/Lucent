@@ -20,6 +20,19 @@ const PAIRED_AQS: &str = r#"System.Devices.DeviceInstanceId:~<"BTHENUM\DEV_" OR 
 /// DEVPKEY_Bluetooth device-node properties: connected now, and the Classic class of device.
 const NODE_CONNECTED: &str = "{83DA6326-97A6-4088-9453-A1923F573B29} 15";
 const NODE_COD: &str = "{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 10";
+/// DEVPKEY_Bluetooth_Battery: the figure Windows' own Bluetooth page shows. It sits on the device's node or on one of
+/// its service nodes (hands-free), so every Bluetooth node is read and matched to the device by container.
+const NODE_BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+const NODE_CONTAINER: &str = "System.Devices.ContainerId";
+const ALL_BT_NODES_AQS: &str = r#"System.Devices.DeviceInstanceId:~<"BTHENUM\" OR System.Devices.DeviceInstanceId:~<"BTHLE\""#;
+
+/// Pure: the battery of the device in `container`, from every node's (container, battery). Several nodes of one
+/// device may report: the lowest plausible figure wins (a service node can lag behind at 100).
+pub fn battery_of(container: Option<u128>, nodes: &[(Option<u128>, Option<u8>)]) -> Option<u8> {
+    let container = container?;
+    nodes.iter().filter(|(c, _)| *c == Some(container)).filter_map(|(_, b)| *b).filter(|b| *b <= 100).min()
+}
+
 const COD_MAJOR: &str = "System.Devices.Aep.Bluetooth.Cod.Major";
 const LE_CATEGORY: &str = "System.Devices.Aep.Bluetooth.Le.Appearance.Category";
 
@@ -33,6 +46,8 @@ pub struct BtDevice {
     pub connected: bool,
     /// false = seen nearby, not paired yet.
     pub paired: bool,
+    /// Battery in percent, when the device reports one to Windows (build 155). Earbuds give one figure, not each bud.
+    pub battery: Option<u8>,
 }
 
 /// Bluetooth Classic major device class (Cod bits 8..12) + LE appearance category -> icon kind; the
@@ -91,7 +106,18 @@ fn with_com<T>(f: impl FnOnce() -> windows::core::Result<T>) -> Result<T, String
 /// Paired devices, from their device nodes (milliseconds, radio on or off).
 pub fn devices() -> Result<Vec<BtDevice>, String> {
     with_com(|| {
-        let found = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&HSTRING::from(PAIRED_AQS), &keys(&[NODE_CONNECTED, NODE_COD]), DeviceInformationKind::Device)?.join()?;
+        let found = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&HSTRING::from(PAIRED_AQS), &keys(&[NODE_CONNECTED, NODE_COD, NODE_CONTAINER]), DeviceInformationKind::Device)?.join()?;
+        // Batteries: best effort, the list never fails over them.
+        let mut levels: Vec<(Option<u128>, Option<u8>)> = Vec::new();
+        if let Ok(all) = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&HSTRING::from(ALL_BT_NODES_AQS), &keys(&[NODE_BATTERY, NODE_CONTAINER]), DeviceInformationKind::Device).and_then(|op| op.join()) {
+            for info in all {
+                let Ok(map) = info.Properties() else { continue };
+                let battery = prop::<u8>(&map, NODE_BATTERY);
+                if battery.is_some() {
+                    levels.push((prop::<windows::core::GUID>(&map, NODE_CONTAINER).map(|g| g.to_u128()), battery));
+                }
+            }
+        }
         let mut out = Vec::new();
         for info in found {
             let name = info.Name()?.to_string();
@@ -102,7 +128,8 @@ pub fn devices() -> Result<Vec<BtDevice>, String> {
             let connected = prop::<bool>(&map, NODE_CONNECTED).unwrap_or(false);
             // Class of device: major class in bits 8..12 (LE nodes carry none: the name decides).
             let major = prop::<u32>(&map, NODE_COD).map(|cod| ((cod >> 8) & 0x1f) as u16);
-            out.push(BtDevice { id: info.Id()?.to_string(), kind: kind_of(major, None, &name), name, connected, paired: true });
+            let battery = battery_of(prop::<windows::core::GUID>(&map, NODE_CONTAINER).map(|g| g.to_u128()), &levels);
+            out.push(BtDevice { id: info.Id()?.to_string(), kind: kind_of(major, None, &name), name, connected, paired: true, battery });
         }
         Ok(tidy(out))
     })
@@ -127,7 +154,7 @@ pub fn nearby() -> Result<Vec<BtDevice>, String> {
             if !name.is_empty() {
                 let map = info.Properties()?;
                 let kind = kind_of(prop::<u16>(&map, COD_MAJOR), prop::<u16>(&map, LE_CATEGORY), &name);
-                sink.lock().unwrap().push(BtDevice { id: info.Id()?.to_string(), name, kind, connected: false, paired: false });
+                sink.lock().unwrap().push(BtDevice { id: info.Id()?.to_string(), name, kind, connected: false, paired: false, battery: None });
             }
             Ok(())
         }))?;
@@ -146,19 +173,83 @@ pub fn nearby() -> Result<Vec<BtDevice>, String> {
 
 /// Pairs a nearby device (no-PIN pairing). `Err("pin")` when it needs a PIN or a confirmation Herzbar cannot show:
 /// the UI then opens Windows' Bluetooth page.
+///
+/// Build 155 (Richard, 2026-12-15: AirPods in pairing mode, « the system cannot find the file specified »): the id
+/// comes from an association-endpoint scan and must be opened as that kind; opened as the default kind (a device
+/// interface) Windows does not find it. Pairing also goes through the custom ceremony and accepts « confirm only »
+/// (what earbuds and headphones use): the plain call needs a window of ours for Windows' prompt, and Herzbar has none.
 pub fn pair(id: &str) -> Result<(), String> {
-    use windows::Devices::Enumeration::DevicePairingResultStatus as S;
-    let status = with_com(|| DeviceInformation::CreateFromIdAsync(&HSTRING::from(id))?.join()?.Pairing()?.PairAsync()?.join()?.Status())?;
-    match status {
+    use windows::Devices::Enumeration::{DeviceInformationCustomPairing, DevicePairingKinds, DevicePairingRequestedEventArgs, DevicePairingResultStatus as S};
+    use windows::Foundation::TypedEventHandler;
+    let status = with_com(|| {
+        let id = HSTRING::from(id);
+        let info = match DeviceInformation::CreateFromIdAsyncWithKindAndAdditionalProperties(&id, &keys(&[]), DeviceInformationKind::AssociationEndpoint).and_then(|op| op.join()) {
+            Ok(info) => info,
+            Err(_) => DeviceInformation::CreateFromIdAsync(&id)?.join()?,
+        };
+        let pairing = info.Pairing()?;
+        if pairing.IsPaired()? {
+            return Ok(S::AlreadyPaired);
+        }
+        let custom = pairing.Custom()?;
+        custom.PairingRequested(&TypedEventHandler::<DeviceInformationCustomPairing, DevicePairingRequestedEventArgs>::new(|_, args| {
+            if let Some(args) = args.as_ref() {
+                if args.PairingKind()? == DevicePairingKinds::ConfirmOnly {
+                    args.Accept()?;
+                }
+            }
+            Ok(())
+        }))?;
+        custom.PairAsync(DevicePairingKinds::ConfirmOnly)?.join()?.Status()
+    });
+    super::exit_log(&format!("bluetooth: pair -> {}", match &status {
+        Ok(s) => format!("status {}", s.0),
+        Err(e) => format!("error {e}"),
+    }));
+    match status? {
         S::Paired | S::AlreadyPaired => Ok(()),
-        S::AuthenticationFailure | S::AuthenticationNotAllowed | S::RejectedByHandler | S::PairingCanceled | S::NoSupportedProfiles => Err("pin".into()),
+        S::AuthenticationFailure | S::AuthenticationNotAllowed | S::RejectedByHandler | S::PairingCanceled | S::NoSupportedProfiles | S::RequiredHandlerNotRegistered => Err("pin".into()),
+        S::NotReadyToPair | S::ConnectionRejected | S::AuthenticationTimeout => Err("The device did not answer. Put it back in pairing mode and try again.".into()),
         other => Err(format!("pairing failed ({})", other.0)),
     }
+}
+
+/// Pure: the container ids to look for audio endpoints under, for the clicked paired device: its own first, then
+/// those of the other nodes with its name (earbuds are one Classic and one LE node, and the list shows one of them).
+pub fn containers_for(id: &str, nodes: &[(String, String, Option<u128>)]) -> Vec<u128> {
+    let Some((_, name, own)) = nodes.iter().find(|(i, _, _)| i.eq_ignore_ascii_case(id)) else { return Vec::new() };
+    let mut out: Vec<u128> = own.iter().copied().collect();
+    for (_, n, c) in nodes {
+        if let Some(c) = c.filter(|c| n.eq_ignore_ascii_case(name) && !out.contains(c)) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::kind_of;
+
+    #[test]
+    fn a_battery_is_matched_by_container_and_the_lowest_figure_wins() {
+        let nodes = [(Some(1), Some(100)), (Some(1), Some(64)), (Some(2), Some(30)), (None, Some(5)), (Some(3), Some(250))];
+        assert_eq!(super::battery_of(Some(1), &nodes), Some(64));
+        assert_eq!(super::battery_of(Some(2), &nodes), Some(30));
+        assert_eq!(super::battery_of(Some(3), &nodes), None);
+        assert_eq!(super::battery_of(Some(9), &nodes), None);
+        assert_eq!(super::battery_of(None, &nodes), None);
+    }
+
+    #[test]
+    fn a_paired_device_brings_the_containers_of_its_twin_nodes() {
+        let n = |id: &str, name: &str, c: Option<u128>| (id.to_string(), name.to_string(), c);
+        let nodes = [n("BTHLE\\DEV_A", "AirPods Pro", Some(2)), n("BTHENUM\\DEV_A", "airpods pro", Some(1)), n("BTHENUM\\DEV_B", "MX Keys", Some(9)), n("BTHLE\\DEV_C", "Pebble", None)];
+        assert_eq!(super::containers_for("bthle\\dev_a", &nodes), vec![2, 1]);
+        assert_eq!(super::containers_for("BTHENUM\\DEV_B", &nodes), vec![9]);
+        assert!(super::containers_for("BTHLE\\DEV_C", &nodes).is_empty());
+        assert!(super::containers_for("gone", &nodes).is_empty());
+    }
 
     #[test]
     fn device_classes_map_to_icons() {
@@ -208,11 +299,20 @@ pub fn set_audio_connected(id: &str, connect: bool) -> Result<u32, String> {
     use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
     let id = id.to_string();
-    with_com(move || unsafe {
-        let info = DeviceInformation::CreateFromIdAsyncAdditionalProperties(&HSTRING::from(id.as_str()), &keys(&["System.Devices.ContainerId"]))?.join()?;
-        let Some(container) = prop::<windows::core::GUID>(&info.Properties()?, "System.Devices.ContainerId") else {
+    let out = with_com(move || unsafe {
+        // Build 155 (Richard, 2026-12-15: « the system cannot find the file specified » on his paired AirPods): the id
+        // is a device node's, and opening it again by id as the default kind (a device interface) is what Windows
+        // could not find. The paired nodes are listed again the way the panel lists them, with their container.
+        let found = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&HSTRING::from(PAIRED_AQS), &keys(&["System.Devices.ContainerId"]), DeviceInformationKind::Device)?.join()?;
+        let mut nodes: Vec<(String, String, Option<u128>)> = Vec::new();
+        for info in found {
+            let container = info.Properties().ok().and_then(|map| prop::<windows::core::GUID>(&map, "System.Devices.ContainerId")).map(|g| g.to_u128());
+            nodes.push((info.Id()?.to_string(), info.Name()?.to_string(), container));
+        }
+        let containers = containers_for(&id, &nodes);
+        if containers.is_empty() {
             return Err(windows::core::Error::new(windows::core::HRESULT(0x80070490u32 as i32), "not-audio"));
-        };
+        }
         let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let endpoints = enumerator.EnumAudioEndpoints(eAll, windows::Win32::Media::Audio::DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0))?;
         let mut filters: Vec<String> = Vec::new();
@@ -222,7 +322,7 @@ pub fn set_audio_connected(id: &str, connect: bool) -> Result<u32, String> {
                 .OpenPropertyStore(STGM_READ)
                 .and_then(|store| store.GetValue(&PKEY_DEVICE_CONTAINER_ID))
                 .and_then(|value| PropVariantToGUID(&value))
-                .is_ok_and(|g| g == container);
+                .is_ok_and(|g| containers.contains(&g.to_u128()));
             if !same {
                 continue;
             }
@@ -256,6 +356,14 @@ pub fn set_audio_connected(id: &str, connect: bool) -> Result<u32, String> {
                 done += 1;
             }
         }
-        Ok(done)
-    })
+        Ok((done, filters.len()))
+    });
+    super::exit_log(&format!("bluetooth: {} -> {}", if connect { "connect" } else { "disconnect" }, match &out {
+        Ok((done, filters)) => format!("{done} of {filters} audio filters took it"),
+        Err(e) => format!("error {e}"),
+    }));
+    match out? {
+        (0, _) => Err("The headphones did not answer. Check they are on and in range, then try again.".into()),
+        (done, _) => Ok(done),
+    }
 }
