@@ -672,6 +672,30 @@ pub(crate) fn display_name(exe: &str, fallback_title: &str) -> String {
         .unwrap_or_else(|| fallback_title.to_string())
 }
 
+/// Pure. Build 148 (Richard, 2026-12-14: « make sure it is Outlook instead of Olk, and other apps the same way »):
+/// the name an app icon shows. `auto` is the name made from the file name ("Olk", "WINWORD"); a `stored` name that
+/// differs from it was chosen (a shortcut's name, a Start name) and stays. Otherwise the Start name of a Store app,
+/// else the program's own product name unless that is a sentence (Notepad++ ships one), else the file name.
+pub(crate) fn shown_name(stored: &str, auto: &str, start: Option<&str>, product: Option<&str>) -> String {
+    if !stored.is_empty() && !stored.eq_ignore_ascii_case(auto) {
+        return stored.to_string();
+    }
+    let usable = |n: &&str| !n.trim().is_empty() && n.chars().count() <= 32;
+    start.filter(usable).or(product.filter(usable)).unwrap_or(if stored.is_empty() { auto } else { stored }).trim().to_string()
+}
+
+/// `shown_name` for the executable `exe` (a pin's or a running app's).
+fn app_name(stored: &str, exe: &str) -> String {
+    let auto = display_name(exe, "");
+    if exe.is_empty() || (!stored.is_empty() && !stored.eq_ignore_ascii_case(&auto)) {
+        return stored.to_string();
+    }
+    let start = super::app_search::packaged_app(exe).map(|(_, name)| name);
+    // A Store app's file may be gone after an update (its path holds the version): no file to read a name from.
+    let product = if start.is_none() && Path::new(exe).exists() { Some(friendly_name(exe)) } else { None };
+    shown_name(stored, &auto, start.as_deref(), product.as_deref())
+}
+
 static FRIENDLY_CACHE: Lazy<Mutex<LruCache<String>>> = Lazy::new(|| Mutex::new(LruCache::new(ICON_CACHE_CAPACITY)));
 
 /// The executable's own product name (version-info `FileDescription`, e.g. "Google Chrome"), falling
@@ -788,7 +812,7 @@ pub fn list_apps() -> Vec<AppEntry> {
         let is_active = windows.iter().any(|w| w.is_active);
         out.push(AppEntry {
             id: pin.target.clone(),
-            name: pin.name,
+            name: app_name(&pin.name, pin.exe.as_deref().unwrap_or_default()),
             exe_path: pin.exe,
             icon_key: pin.icon_key,
             launch_path: Some(pin.target.clone()),
@@ -829,7 +853,10 @@ pub fn list_apps() -> Vec<AppEntry> {
                 }
             }
             None => (
-                display_name(&first.exe, &first.title),
+                match app_name("", &first.exe) {
+                    name if name.is_empty() => first.title.clone(),
+                    name => name,
+                },
                 match (&first.aumid, first.exe.is_empty()) {
                     (Some(aumid), _) => format!("{}{aumid}", super::app_search::APPS_FOLDER_PREFIX),
                     (None, true) => format!("hwnd:{}", first.hwnd.0 as i64),
@@ -1738,6 +1765,20 @@ fn shell_exec(verb: &str, target: &str, args: Option<&str>, show: SHOW_WINDOW_CM
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_icon_shows_the_apps_real_name_and_keeps_a_chosen_one() {
+        assert_eq!(shown_name("Olk", "Olk", Some("Outlook"), None), "Outlook");
+        assert_eq!(shown_name("", "Olk", Some("Outlook"), None), "Outlook");
+        assert_eq!(shown_name("WINWORD", "WINWORD", None, Some("Microsoft Word")), "Microsoft Word");
+        assert_eq!(shown_name("", "Chrome", None, Some("Google Chrome")), "Google Chrome");
+        // A name he or a shortcut chose stays.
+        assert_eq!(shown_name("Mail", "Olk", Some("Outlook"), None), "Mail");
+        // A sentence or nothing: the file name.
+        assert_eq!(shown_name("", "Notepad++", None, Some("Notepad++ : a free (GNU) source code editor")), "Notepad++");
+        assert_eq!(shown_name("Foo", "Foo", None, Some("  ")), "Foo");
+        assert_eq!(shown_name("", "Foo", None, None), "Foo");
+    }
+
     #[test]
     fn claude_windows_are_recognised() {
         assert!(claude_window("claude.exe", "Claude"));

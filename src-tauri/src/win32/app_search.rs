@@ -701,8 +701,13 @@ pub fn package_family(path: &str) -> Option<String> {
 /// instead, which does not change: `shell:AppsFolder\<family>!<app>` from the index. None when `path` is not inside
 /// a package or the index has no app of that family.
 pub fn packaged_target(path: &str) -> Option<String> {
+    packaged_app(path).map(|(target, _)| target)
+}
+
+/// (launch target, name as Start shows it) of the app whose package holds `path`: "Outlook", not "Olk" (build 148).
+pub fn packaged_app(path: &str) -> Option<(String, String)> {
     let wanted = format!("{APPS_FOLDER_PREFIX}{}!", package_family(path)?).to_ascii_lowercase();
-    index().iter().map(|e| &e.hit.path).find(|p| p.to_ascii_lowercase().starts_with(&wanted)).cloned()
+    index().iter().map(|e| &e.hit).find(|h| h.path.to_ascii_lowercase().starts_with(&wanted)).map(|h| (h.path.clone(), h.name.clone()))
 }
 
 /// True when `path` is something the index produced (the launcher only launches those).
