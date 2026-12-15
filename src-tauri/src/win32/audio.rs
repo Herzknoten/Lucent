@@ -364,6 +364,19 @@ pub(crate) fn device_name(device: &IMMDevice) -> String {
     }
 }
 
+/// PKEY_Device_EnumeratorName ("BTHENUM", "BTHHFENUM", "USB", "HDAUDIO", ...).
+const PKEY_DEVICE_ENUMERATOR: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 24 };
+
+/// A Bluetooth endpoint. Recording from one, even silently, drops the headset into its hands-free mode and the sound
+/// it plays turns to telephone quality, so Herzbar never opens one on its own (build 157).
+pub(crate) fn is_bluetooth(device: &IMMDevice) -> bool {
+    unsafe {
+        let Ok(store) = device.OpenPropertyStore(STGM_READ) else { return false };
+        let Ok(value) = store.GetValue(&PKEY_DEVICE_ENUMERATOR) else { return false };
+        PropVariantToStringAlloc(&value).map(take_pwstr).unwrap_or_default().to_ascii_uppercase().starts_with("BTH")
+    }
+}
+
 /// Active render devices, default first flagged.
 fn list_devices(enumerator: &IMMDeviceEnumerator, default_id: &str) -> Vec<AudioDevice> {
     let mut out = Vec::new();

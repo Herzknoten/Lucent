@@ -386,7 +386,8 @@ fn open_meters(e: &IMMDeviceEnumerator) -> Meters {
         let in_dev = e.GetDefaultAudioEndpoint(eCapture, eConsole).ok();
         let output = out_dev.as_ref().and_then(|d| d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok());
         let input = in_dev.as_ref().and_then(|d| d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok());
-        let mic_stream = in_dev.as_ref().and_then(|d| {
+        // Not on a Bluetooth microphone: an open stream forces the headset into hands-free mode (garbled playback).
+        let mic_stream = in_dev.as_ref().filter(|d| !audio::is_bluetooth(d)).and_then(|d| {
             let client: IAudioClient = d.Activate(CLSCTX_ALL, None).ok()?;
             let fmt = client.GetMixFormat().ok()?;
             let ok = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2_000_000, 0, fmt, None).is_ok();
