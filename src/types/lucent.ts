@@ -182,6 +182,8 @@ export interface Settings {
   winKeyDigits?: boolean;
   /** Alt+Space opens Herzbar search (off by default: Windows' window menu and PowerToys Run use it). */
   searchHotkey: boolean;
+  /** The microphone mute shortcut (build 162), e.g. "Ctrl+Alt+F9"; empty: Win+Alt+M. */
+  micHotkey?: string;
   /** "float": windows go under the dock; "reserve": maximized windows stop above it (never with auto-hide). */
   windowOverlap: "float" | "reserve";
   /** Distance between the dock and its screen edge, logical px (0..48). */

@@ -66,6 +66,9 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
     if previous.search_hotkey != settings.search_hotkey {
         crate::win32::sentinel::set_search_hotkey(settings.search_hotkey);
     }
+    if previous.mic_hotkey != settings.mic_hotkey {
+        crate::win32::sentinel::set_mic_hotkey(&settings.mic_hotkey);
+    }
     if previous.launch_at_login != settings.launch_at_login {
         crate::win32::set_launch_at_login(settings.launch_at_login)?;
     }
@@ -126,6 +129,12 @@ pub fn set_bar_backdrop(app: AppHandle, window: WebviewWindow, rect: Option<[f64
 }
 
 /// "off" | "on" | "taken": whether Alt+Space is Herzbar's (`searchHotkey`), or another program holds it.
+/// The microphone mute shortcut registered now, None when the wanted one is taken (build 162).
+#[tauri::command]
+pub fn mic_hotkey_status() -> Option<String> {
+    crate::win32::sentinel::mic_hotkey()
+}
+
 #[tauri::command]
 pub fn search_hotkey_status() -> &'static str {
     crate::win32::sentinel::search_hotkey_status()

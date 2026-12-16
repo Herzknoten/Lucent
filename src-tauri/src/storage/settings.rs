@@ -289,6 +289,8 @@ pub struct Settings {
     pub win_key_digits: bool,
     /// Alt+Space opens Herzbar search (off by default: it is Windows' window menu and PowerToys Run's shortcut).
     pub search_hotkey: bool,
+    /// Build 162: the microphone mute shortcut, e.g. « Ctrl+Alt+F9 ». Empty: Win+Alt+M.
+    pub mic_hotkey: String,
     /// "float": windows go under the dock (full-height work area); "reserve": the dock's band is taken off the
     /// work area so maximized windows stop above it (only while the dock does not auto-hide).
     pub window_overlap: String,
@@ -400,6 +402,7 @@ impl Default for Settings {
             win_key_menu: true, // on by default (also for WinGlass users, whose settings never had the key)
             win_key_digits: true,
             search_hotkey: false,
+            mic_hotkey: String::new(),
             window_overlap: "float".into(),
             dock_offset: DEFAULT_DOCK_OFFSET,
             full_width: false,

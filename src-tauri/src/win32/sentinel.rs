@@ -47,11 +47,81 @@ pub const HOTKEY_SESSION_ID: i32 = 0x4C4A; // "LJ"
 pub const HOTKEY_MIC_ID: i32 = 0x4C4D; // "LM"
 pub const HOTKEY_TASK_ID: i32 = 0x4C54; // "LT"
 pub const HOTKEY_NOTE_ID: i32 = 0x4C4E; // "LN"
-static MIC_HOTKEY: parking_lot::Mutex<Option<&'static str>> = parking_lot::Mutex::new(None);
+static MIC_HOTKEY: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+/// The shortcut chosen in Settings (build 162); empty: Win+Alt+M, as before.
+static MIC_WANTED: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+const WM_APP_MIC_HOTKEY: u32 = WM_APP + 0x36;
+const MIC_DEFAULT: &str = "Win+Alt+M";
 
-/// The microphone mute hotkey that could be registered (another app may own the first choice).
-pub fn mic_hotkey() -> Option<&'static str> {
-    *MIC_HOTKEY.lock()
+/// The microphone mute hotkey that is registered now (another app may own the wanted one).
+pub fn mic_hotkey() -> Option<String> {
+    MIC_HOTKEY.lock().clone()
+}
+
+/// Pure: « Ctrl+Alt+F9 » -> (modifier bits as RegisterHotKey takes them, virtual key, the tidy spelling). One key
+/// (a letter, a digit, F1 to F24) and at least one of Ctrl / Alt / Win, so typing never triggers it; F13 to F24 may
+/// stand alone.
+pub fn parse_hotkey(spec: &str) -> Option<(u32, u32, String)> {
+    let (mut mods, mut key): (u32, Option<(u32, String)>) = (0, None);
+    for part in spec.split('+').map(str::trim) {
+        match part.to_ascii_lowercase().as_str() {
+            "alt" => mods |= 1,
+            "ctrl" | "control" => mods |= 2,
+            "shift" => mods |= 4,
+            "win" | "meta" | "super" => mods |= 8,
+            k => {
+                if key.is_some() {
+                    return None;
+                }
+                let b = k.as_bytes();
+                key = Some(if b.len() == 1 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) {
+                    (u32::from(b[0].to_ascii_uppercase()), k.to_ascii_uppercase())
+                } else if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n)) {
+                    (0x70 + n - 1, format!("F{n}"))
+                } else {
+                    return None;
+                });
+            }
+        }
+    }
+    let (vk, name) = key?;
+    if mods & (1 | 2 | 8) == 0 && !(0x7C..=0x87).contains(&vk) {
+        return None;
+    }
+    let mut out: Vec<&str> = Vec::new();
+    for (bit, label) in [(2, "Ctrl"), (8, "Win"), (1, "Alt"), (4, "Shift")] {
+        if mods & bit != 0 {
+            out.push(label);
+        }
+    }
+    Some((mods, vk, format!("{}{}{name}", out.join("+"), if out.is_empty() { "" } else { "+" })))
+}
+
+/// Registers the wanted mute shortcut on the sentinel's thread, releasing the previous one.
+fn apply_mic_hotkey(hwnd: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS;
+    let wanted = MIC_WANTED.lock().clone();
+    let spec = if wanted.trim().is_empty() { MIC_DEFAULT.to_string() } else { wanted };
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_MIC_ID);
+    }
+    let registered = parse_hotkey(&spec).and_then(|(mods, vk, name)| unsafe { RegisterHotKey(Some(hwnd), HOTKEY_MIC_ID, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).ok().map(|()| name) });
+    match &registered {
+        Some(name) => super::exit_log(&format!("microphone mute hotkey: {name}")),
+        None => super::exit_log(&format!("microphone mute hotkey: none ({spec} is taken by another app or not a shortcut)")),
+    }
+    *MIC_HOTKEY.lock() = registered;
+}
+
+/// Sets the mute shortcut from Settings and registers it now (waits up to a second for the sentinel thread).
+pub fn set_mic_hotkey(spec: &str) {
+    *MIC_WANTED.lock() = spec.to_string();
+    let hwnd = HWND_SENTINEL.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        unsafe {
+            let _ = SendMessageTimeoutW(HWND(hwnd as *mut core::ffi::c_void), WM_APP_MIC_HOTKEY, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None);
+        }
+    }
 }
 /// Apply the wanted appbars (`appbar::sync`) on this thread.
 const WM_APP_APPBARS: u32 = WM_APP + 0x30;
@@ -509,6 +579,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(0)
         }
+        WM_APP_MIC_HOTKEY => {
+            apply_mic_hotkey(hwnd);
+            LRESULT(0)
+        }
         WM_APP_SEARCH_HOTKEY => {
             apply_search_hotkey(hwnd, wparam.0 != 0);
             LRESULT(0)
@@ -668,23 +742,7 @@ pub fn start(callback: Callback) {
                 eprintln!("[lucent] could not register Win+Alt+C: {err}");
                 super::exit_log(&format!("Win+Alt+C (next Claude session) not registered: {err}"));
             }
-            // Build 96: a mute key for interviews and calls (Teams' Win+Alt+K only works inside Teams). Build 101: on the
-            // laptop another app owns Win+Alt+M, so the first free one of these is taken and named in the mic toast.
-            let choices = [
-                // Build 139 (Richard, 2026-12-13: « remove ctrl alt m or ctrl alt shift m »): no fallbacks any more.
-                (MOD_WIN | MOD_ALT, b'M', "Win+Alt+M"),
-            ];
-            let mut taken = Vec::new();
-            for (mods, key, name) in choices {
-                match RegisterHotKey(Some(hwnd), HOTKEY_MIC_ID, mods | MOD_NOREPEAT, u32::from(key)) {
-                    Ok(()) => {
-                        *MIC_HOTKEY.lock() = Some(name);
-                        super::exit_log(&format!("microphone mute hotkey: {name}{}", if taken.is_empty() { String::new() } else { format!(" ({} taken by another app)", taken.join(", ")) }));
-                        break;
-                    }
-                    Err(_) => taken.push(name),
-                }
-            }
+            apply_mic_hotkey(hwnd);
             // Quick add a task from anywhere: the first free of these (logged, like the mic key).
             for (mods, name) in [(MOD_WIN | MOD_ALT, "Win+Alt+T"), (MOD_CONTROL | MOD_ALT | MOD_SHIFT, "Ctrl+Alt+Shift+T")] {
                 if RegisterHotKey(Some(hwnd), HOTKEY_TASK_ID, mods | MOD_NOREPEAT, u32::from(b'T')).is_ok() {
@@ -697,9 +755,6 @@ pub fn start(callback: Callback) {
                     super::exit_log(&format!("new note hotkey: {name}"));
                     break;
                 }
-            }
-            if MIC_HOTKEY.lock().is_none() {
-                super::exit_log("microphone mute hotkey: none (Win+Alt+M is taken by another app)");
             }
 
             // Out of context: Windows posts the event to this thread's queue, nothing is loaded
@@ -749,6 +804,19 @@ pub fn start(callback: Callback) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mute_shortcut_is_one_key_with_a_modifier() {
+        use super::parse_hotkey;
+        assert_eq!(parse_hotkey("ctrl + alt + f9"), Some((3, 0x78, "Ctrl+Alt+F9".to_string())));
+        assert_eq!(parse_hotkey("Win+Alt+M"), Some((9, u32::from(b'M'), "Win+Alt+M".to_string())));
+        assert_eq!(parse_hotkey("Shift+Ctrl+1"), Some((6, u32::from(b'1'), "Ctrl+Shift+1".to_string())));
+        assert_eq!(parse_hotkey("F13"), Some((0, 0x7C, "F13".to_string())));
+        // Nothing that fires while typing, and nothing that is not one key.
+        for bad in ["", "M", "Shift+M", "F9", "Ctrl", "Ctrl+A+B", "Ctrl+Space", "Ctrl+F25"] {
+            assert_eq!(parse_hotkey(bad), None, "{bad}");
+        }
+    }
+
     #[test]
     fn a_lone_shift_tap_or_ctrl_space_flips_the_mode() {
         use super::ModeTap;

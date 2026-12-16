@@ -470,6 +470,7 @@ pub fn run() {
             commands::shelf_copy,
             commands::export_recipe,
             commands::search_hotkey_status,
+            commands::mic_hotkey_status,
             commands::launch_new_window,
         ]);
             // Counted only while `lucent://diag/threads` samples: which commands keep the async pool busy.
@@ -511,6 +512,7 @@ pub fn run() {
             // A Herzbar killed before its guardian ran may have left its reserved bands behind.
             win32::appbar::repair_from_persisted();
             win32::sentinel::set_search_hotkey(settings.search_hotkey);
+            win32::sentinel::set_mic_hotkey(&settings.mic_hotkey);
 
             window_manager::layout_windows(&handle);
             // The toast window is created by the first toast (`window_manager::push_toast`).
