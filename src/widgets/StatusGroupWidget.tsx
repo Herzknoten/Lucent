@@ -16,6 +16,7 @@ import type { BrightnessDisplay, KeepAwakeState, WidgetProps } from "../types/lu
 import { BatteryPanel, NetworkPanel, batteryColor, batteryState, useRadios } from "./SystemWidgets";
 import { formatBytesPerSecond } from "../lib/format";
 import { POWER_MODE_SHORT, PowerIcon, PowerView, currentMode, usePowerMode } from "./PowerView";
+import { QuickHeadphones } from "./QuickHeadphones";
 import { setAudio, useAudio, volumeLevel, VolumeGlyph, VolumeSlider } from "./VolumeWidget";
 
 // Two separate bar options. 2.1.5-15 had one toggle for both: whoever turned it on keeps both on.
@@ -265,6 +266,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                 onMore={() => setPage("power")}
               />
             </div>
+            <QuickHeadphones open={open} audio={audio} onAudio={setAudio} preview={preview} />
             {audio.available && (
               <div className="flex items-center gap-2">
                 <button className="lb-icon-btn h-8 w-8 shrink-0" aria-label={audio.muted ? t("volume.unmute") : t("volume.mute")} onClick={() => void ipc.audioSetMute(!audio.muted).then(setAudio).catch(() => undefined)}>
