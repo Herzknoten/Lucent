@@ -227,9 +227,84 @@ pub fn containers_for(id: &str, nodes: &[(String, String, Option<u128>)]) -> Vec
     out
 }
 
+// ---------------------------------------------------------------------------------------- low accessory batteries
+// Build 160 (Richard, 2026-12-16): a keyboard or mouse about to run out says so once at 20% and once at 10%.
+
+const LOW_KV: &str = "accessory_levels";
+const LOW_AT: [u8; 2] = [20, 10];
+static LOW: parking_lot::Mutex<Vec<(String, u8)>> = parking_lot::Mutex::new(Vec::new());
+
+/// Pure. The accessories that just fell to or under a warning level they were above before (or were never seen).
+pub fn low_alerts(before: &std::collections::HashMap<String, u8>, now: &[(String, u8)]) -> Vec<(String, u8)> {
+    now.iter()
+        .filter(|(name, level)| LOW_AT.iter().any(|at| level <= at && before.get(name).is_none_or(|was| was > at)))
+        .cloned()
+        .collect()
+}
+
+/// Connected accessories at or under 20%, for the mark on the battery icon.
+pub fn low_now() -> Vec<(String, u8)> {
+    LOW.lock().clone()
+}
+
+fn check_low(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let Ok(list) = devices() else { return };
+    let now: Vec<(String, u8)> = list.iter().filter(|d| d.connected).filter_map(|d| d.battery.map(|b| (d.name.clone(), b))).collect();
+    *LOW.lock() = now.iter().filter(|(_, b)| *b <= LOW_AT[0]).cloned().collect();
+    let db = &app.state::<crate::AppState>().db;
+    let mut before: std::collections::HashMap<String, u8> = db.kv_get(LOW_KV).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+    for (name, level) in low_alerts(&before, &now) {
+        super::exit_log(&format!("accessory battery: {name} {level}%"));
+        super::window_manager::push_toast(
+            app,
+            serde_json::json!({
+                "id": format!("accessory-{}", name.to_ascii_lowercase()),
+                "kind": "system",
+                "title": format!("{name}: battery {level}%"),
+                "subtitle": if level <= LOW_AT[1] { "Charge it soon." } else { "Getting low." },
+            }),
+        );
+    }
+    for (name, level) in &now {
+        before.insert(name.clone(), *level);
+    }
+    if let Ok(json) = serde_json::to_string(&before) {
+        let _ = db.kv_set(LOW_KV, &json);
+    }
+}
+
+pub fn start_low_watch(app: tauri::AppHandle) {
+    let _ = std::thread::Builder::new().name("lucent-accessories".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        loop {
+            check_low(&app);
+            std::thread::sleep(std::time::Duration::from_secs(600));
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::kind_of;
+
+    #[test]
+    fn an_accessory_warns_once_at_twenty_and_once_at_ten() {
+        use std::collections::HashMap;
+        let at = |n: u8| vec![("MX Keys".to_string(), n)];
+        let was = |n: u8| HashMap::from([("MX Keys".to_string(), n)]);
+        assert_eq!(super::low_alerts(&was(25), &at(20)), at(20));
+        assert!(super::low_alerts(&was(20), &at(18)).is_empty());
+        assert_eq!(super::low_alerts(&was(11), &at(10)), at(10));
+        assert!(super::low_alerts(&was(10), &at(9)).is_empty());
+        // Straight from 30 to 8: one notice, not two.
+        assert_eq!(super::low_alerts(&was(30), &at(8)).len(), 1);
+        // Never seen before and already low: said once; a healthy one says nothing.
+        assert_eq!(super::low_alerts(&HashMap::new(), &at(15)), at(15));
+        assert!(super::low_alerts(&HashMap::new(), &at(80)).is_empty());
+        // Charged and falling again warns again.
+        assert_eq!(super::low_alerts(&was(90), &at(19)), at(19));
+    }
 
     #[test]
     fn a_battery_is_matched_by_container_and_the_lowest_figure_wins() {

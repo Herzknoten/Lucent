@@ -62,6 +62,9 @@ pub enum Action {
     UpdatesCheck,
     /// Per-thread CPU report (build 99).
     DiagThreads,
+    /// Restore the taskbar and quit (build 160): the installer's way to close the bar, which does not depend on a
+    /// window message reaching it.
+    Quit,
 }
 
 fn decode(s: &str) -> String {
@@ -130,6 +133,7 @@ pub fn parse(url: &str) -> Result<Action, String> {
         "updates/mode" => Action::UpdatesQuiet(matches!(q("quiet").as_deref(), Some("1" | "true" | "on"))),
         "updates/check" => Action::UpdatesCheck,
         "diag/threads" => Action::DiagThreads,
+        "app/quit" => Action::Quit,
         other => return Err(format!("unknown link « {other} »")),
     })
 }
@@ -296,6 +300,7 @@ fn perform(app: &AppHandle, action: Action) -> Result<(), String> {
             crate::self_update::set_quiet(app, quiet)?;
             toast(app, "updates-mode", if quiet { "Quiet updates on" } else { "Quiet updates off" }, None);
         }
+        Action::Quit => crate::restore_and_quit(app, "herzbar://app/quit (installer)"),
         Action::DiagThreads => {
             toast(app, "diag-threads", "Measuring Herzbar's threads for 10 s", None);
             let path = crate::win32::thread_cpu::report()?;
@@ -433,6 +438,7 @@ mod tests {
         assert_eq!(parse("lucent://updates/mode?quiet=1"), Ok(Action::UpdatesQuiet(true)));
         assert_eq!(parse("lucent://updates/mode?quiet=0"), Ok(Action::UpdatesQuiet(false)));
         assert_eq!(parse("lucent://diag/threads"), Ok(Action::DiagThreads));
+        assert_eq!(parse("herzbar://app/quit"), Ok(Action::Quit));
         assert!(parse("lucent://nope").is_err());
         // Build 143: the new name's scheme, and the old one still.
         assert_eq!(parse("herzbar://mic/toggle"), Ok(Action::Mic(Mic::Toggle)));

@@ -1989,6 +1989,12 @@ pub async fn wifi_disconnect() -> Result<(), String> {
     blocking(crate::win32::wifi::disconnect).await
 }
 
+/// Connected accessories at or under 20% (build 160), as [name, percent].
+#[tauri::command]
+pub fn accessories_low() -> Vec<(String, u8)> {
+    crate::win32::bluetooth::low_now()
+}
+
 #[tauri::command]
 pub async fn bluetooth_devices() -> Result<Vec<crate::win32::bluetooth::BtDevice>, String> {
     blocking(crate::win32::bluetooth::devices).await

@@ -87,8 +87,10 @@ pub fn exit_log(reason: &str) {
     use std::io::Write;
     let Some(dir) = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join(crate::storage::db::APP_DIR)) else { return };
     let path = dir.join("exit.log");
-    if std::fs::metadata(&path).map(|m| m.len() > 64 * 1024).unwrap_or(false) {
-        let _ = std::fs::remove_file(&path);
+    // Build 160: the full log is kept as exit.log.1 instead of deleted (a chatty call once erased the evidence of a
+    // failed install an hour earlier).
+    if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::rename(&path, dir.join("exit.log.1"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(f, "{} pid={} {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), std::process::id(), reason.replace(|c: char| c.is_control(), " "));

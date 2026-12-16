@@ -393,6 +393,7 @@ pub fn run() {
             commands::wifi_connect,
             commands::wifi_disconnect,
             commands::bluetooth_devices,
+            commands::accessories_low,
             commands::bluetooth_pair,
             commands::bluetooth_audio_connect,
             commands::av_mixer_state,
@@ -631,6 +632,7 @@ pub fn run() {
             win32::audio::start(handle.clone());
             win32::mic_watch::start();
             win32::camera_watch::start();
+            win32::bluetooth::start_low_watch(handle.clone());
             if let Some(pins) = handle.state::<AppState>().db.kv_get("pinned_apps").and_then(|j| serde_json::from_str(&j).ok()) {
                 win32::apps_enum::set_pins(pins);
             }

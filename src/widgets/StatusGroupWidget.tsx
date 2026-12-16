@@ -142,6 +142,15 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const percent = last?.batteryPercent ?? null;
   const charging = last?.charging ?? false;
   const BatIcon = batteryGlyph(percent, charging);
+  // Build 160: a keyboard or mouse at 20% or less puts a red dot on the battery icon.
+  const [lowAccessories, setLowAccessories] = useState<[string, number][]>([]);
+  useEffect(() => {
+    if (preview) return;
+    const load = () => void ipc.accessoriesLow().then(setLowAccessories).catch(() => undefined);
+    load();
+    const timer = window.setInterval(load, 120_000);
+    return () => window.clearInterval(timer);
+  }, [preview]);
   const level = volumeLevel(audio.volume, audio.muted);
 
   const openPage = (uri: string) => {
@@ -203,7 +212,8 @@ export function StatusGroupWidget({ span }: WidgetProps) {
             </span>
           )}
           {percent !== null && (
-            <span className="flex items-center gap-0.5">
+            <span className="relative flex items-center gap-0.5" title={lowAccessories.length ? lowAccessories.map(([n, b]) => `${n}: ${b}%`).join("\n") : undefined}>
+              {lowAccessories.length > 0 && <span data-testid="accessory-low-dot" className="absolute -end-0.5 -top-0.5 h-[6px] w-[6px] rounded-full" style={{ background: "var(--lb-red)" }} />}
               <BatIcon size={16} strokeWidth={2} className="lb-glyph-battery" style={{ color: charging || (percent ?? 100) <= 15 ? batteryColor(last ?? undefined) : undefined }} />
               <span className={`${showPercent ? "" : "lb-caption "}text-[11px] font-semibold tabular-nums`}>{percent}%</span>
             </span>
