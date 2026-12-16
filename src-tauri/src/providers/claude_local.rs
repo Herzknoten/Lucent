@@ -722,7 +722,7 @@ fn announce(app: &tauri::AppHandle, answer: &Value) {
     }
     for (id, title, tool, summary) in fresh {
         let verb = tool_verb(&tool).to_lowercase();
-        let mut spec = json!({ "id": format!("claude-approval-{id}"), "kind": "ai", "title": format!("{title} {verb}"), "durationMs": NOTICE_MS });
+        let mut spec = json!({ "id": format!("claude-approval-{id}"), "kind": "ai", "title": format!("{title} {verb}"), "durationMs": NOTICE_MS, "corner": true });
         if quick_approval(&tool, &summary) {
             spec["subtitle"] = json!(summary);
             spec["actionLabel"] = json!(match crate::win32::sentinel::approve_hotkey() {
@@ -754,7 +754,7 @@ pub fn approve_shown(app: &tauri::AppHandle) {
         let out = super::stack::claude_decide(&url, &key, &id, true).await;
         crate::win32::exit_log(&format!("claude approvals: allow (shortcut) -> {}", if out.is_ok() { "sent" } else { "failed" }));
         let (title, sub) = if out.is_ok() { ("Approved", None) } else { ("Could not approve", out.err()) };
-        crate::win32::window_manager::push_toast(&app, json!({ "id": format!("claude-approval-{id}"), "kind": "ai", "title": title, "subtitle": sub, "durationMs": 2500 }));
+        crate::win32::window_manager::push_toast(&app, json!({ "id": format!("claude-approval-{id}"), "kind": "ai", "title": title, "subtitle": sub, "durationMs": 2500, "corner": true }));
     });
 }
 

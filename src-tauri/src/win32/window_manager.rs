@@ -144,7 +144,9 @@ pub fn full_span(g: MonitorRect, monitor: MonitorRect, full: bool) -> MonitorRec
 
 /// Toast window placement:`TOAST_GAP` above a bottom dock (toasts stack upward) or below a top
 /// dock (toasts stack downward). `margin` is the dock's distance from its edge.
-pub fn toast_geometry(monitor: MonitorRect, scale: f64, dock_height: f64, margin: f64, edge: DockEdge) -> MonitorRect {
+/// `corner` puts the window in the right-hand corner by the bar instead of the middle (side docks are in a corner
+/// already).
+pub fn toast_geometry(monitor: MonitorRect, scale: f64, dock_height: f64, margin: f64, edge: DockEdge, corner: bool) -> MonitorRect {
     let width = (TOAST_WIDTH * scale).round();
     let height = (TOAST_HEIGHT * scale).round();
     let pill_extent = (margin + dock_height + TOAST_GAP) * scale;
@@ -158,7 +160,11 @@ pub fn toast_geometry(monitor: MonitorRect, scale: f64, dock_height: f64, margin
         let y = monitor.y as f64 + monitor.height as f64 - EDGE_MARGIN * scale - height;
         return MonitorRect { x: x.round() as i32, y: y.round() as i32, width: width as u32, height: height as u32 };
     }
-    let x = monitor.x as f64 + (monitor.width as f64 - width) / 2.0;
+    let x = if corner {
+        monitor.x as f64 + monitor.width as f64 - EDGE_MARGIN * scale - width
+    } else {
+        monitor.x as f64 + (monitor.width as f64 - width) / 2.0
+    };
     let y = match edge {
         DockEdge::Top => monitor.y as f64 + pill_extent,
         _ => monitor.y as f64 + monitor.height as f64 - pill_extent - height,
@@ -517,6 +523,18 @@ pub fn dock_in_use() -> bool {
 
 /// The monitor (its top-left corner) toasts show on: the one with the window he is working in when a toast comes
 /// (Richard, 2026-12-12: popups « only show up in the main monitor when the window isnt even there »).
+/// Until when (ms since the epoch) the toast window stays in the corner: a notice that asks for an answer goes
+/// there, and whatever arrives while it shows stays with it.
+static CORNER_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn corner_now() -> bool {
+    now_ms() < CORNER_UNTIL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static TOAST_MONITOR: Lazy<Mutex<Option<(i32, i32)>>> = Lazy::new(|| Mutex::new(None));
 
 /// Top-left of the monitor holding the foreground window (or the cursor, with none).
@@ -545,7 +563,7 @@ fn place_toast(app: &AppHandle, dock_monitor: &Monitor, dock_h: f64, margin: f64
         .unwrap_or_else(|| dock_monitor.clone());
     let (pos, size) = (monitor.position(), monitor.size());
     let rect = MonitorRect { x: pos.x, y: pos.y, width: size.width, height: size.height };
-    place(&toast, toast_geometry(rect, monitor.scale_factor(), dock_h, margin, edge));
+    place(&toast, toast_geometry(rect, monitor.scale_factor(), dock_h, margin, edge, corner_now()));
 }
 
 /// The toast window alone, moved to the chosen monitor (no dock or appbar work).
@@ -558,9 +576,14 @@ fn relocate_toast(app: &AppHandle) {
 
 pub fn push_toast(app: &AppHandle, spec: serde_json::Value) {
     let target = working_monitor();
+    let was_corner = corner_now();
+    if spec.get("corner").and_then(|v| v.as_bool()) == Some(true) {
+        let shown = spec.get("durationMs").and_then(|v| v.as_u64()).unwrap_or(6000);
+        CORNER_UNTIL.fetch_max(now_ms() + shown, std::sync::atomic::Ordering::Relaxed);
+    }
     let moved = {
         let mut m = TOAST_MONITOR.lock();
-        let moved = *m != target;
+        let moved = *m != target || was_corner != corner_now();
         *m = target;
         moved
     };
@@ -2283,7 +2306,7 @@ mod tests {
         let side = dock_geometry(FHD, 1920, 1.0, 48.0, 30.0, DockEdge::Left);
         assert_eq!(side.width, 580);
         // Toasts keep their gap above the raised bar.
-        let t = toast_geometry(FHD, 1.0, 48.0, 48.0, DockEdge::Bottom);
+        let t = toast_geometry(FHD, 1.0, 48.0, 48.0, DockEdge::Bottom, false);
         assert_eq!(t.y + t.height as i32, 1080 - 48 - 48 - TOAST_GAP as i32);
     }
 
@@ -2403,18 +2426,32 @@ mod tests {
     #[test]
     fn toasts_stack_upward_from_a_bottom_dock_and_downward_from_a_top_dock() {
         let pill_extent = (EDGE_MARGIN + 58.0 + TOAST_GAP) as i32; // 80
-        let above = toast_geometry(FHD, 1.0, 58.0, EDGE_MARGIN, DockEdge::Bottom);
+        let above = toast_geometry(FHD, 1.0, 58.0, EDGE_MARGIN, DockEdge::Bottom, false);
         // Window ends exactly TOAST_GAP above the pill.
         assert_eq!(above.y + above.height as i32, 1080 - pill_extent);
-        let below = toast_geometry(FHD, 1.0, 58.0, EDGE_MARGIN, DockEdge::Top);
+        let below = toast_geometry(FHD, 1.0, 58.0, EDGE_MARGIN, DockEdge::Top, false);
         // Window starts exactly TOAST_GAP below the pill.
         assert_eq!(below.y, pill_extent);
         assert_eq!((above.width, above.height), (440, 380));
         // The toast window never overlaps the pill for any size preset.
         for dock_h in [46.0, 58.0, 70.0] {
-            let t = toast_geometry(FHD, 1.0, dock_h, EDGE_MARGIN, DockEdge::Bottom);
+            let t = toast_geometry(FHD, 1.0, dock_h, EDGE_MARGIN, DockEdge::Bottom, false);
             assert!(t.y + t.height as i32 <= 1080 - (EDGE_MARGIN + dock_h) as i32);
         }
+    }
+
+    #[test]
+    fn a_corner_toast_sits_at_the_right_end_above_the_bar() {
+        let mid = toast_geometry(FHD, 1.0, 58.0, EDGE_MARGIN, DockEdge::Bottom, false);
+        let corner = toast_geometry(FHD, 1.0, 58.0, EDGE_MARGIN, DockEdge::Bottom, true);
+        assert_eq!(mid.x, (1920 - 440) / 2);
+        assert_eq!(corner.x + corner.width as i32, 1920 - EDGE_MARGIN as i32);
+        // Same height above the bar either way.
+        assert_eq!(corner.y, mid.y);
+        // On a second monitor to the left, and at 150 %.
+        let left = MonitorRect { x: -1920, y: 0, width: 1920, height: 1080 };
+        let c = toast_geometry(left, 1.5, 58.0, EDGE_MARGIN, DockEdge::Bottom, true);
+        assert_eq!(c.x + c.width as i32, -15);
     }
 
     #[test]
@@ -2439,7 +2476,7 @@ mod tests {
         let right = dock_geometry(FHD, 1920, 1.0, 58.0, EDGE_MARGIN, DockEdge::Right);
         assert_eq!(right.x + right.width as i32, 1920);
         // Toasts sit beside the column, at the bottom of the screen, never over it.
-        let t = toast_geometry(FHD, 1.0, 58.0, EDGE_MARGIN, DockEdge::Right);
+        let t = toast_geometry(FHD, 1.0, 58.0, EDGE_MARGIN, DockEdge::Right, false);
         assert!(t.x + t.width as i32 <= 1920 - VERTICAL_THICKNESS as i32);
         assert_eq!(t.y + t.height as i32, 1080 - EDGE_MARGIN as i32);
         for e in ["left", "right", "top", "bottom"] {
