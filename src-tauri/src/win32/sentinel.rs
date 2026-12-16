@@ -114,6 +114,42 @@ fn apply_mic_hotkey(hwnd: HWND) {
     *MIC_HOTKEY.lock() = registered;
 }
 
+// Build 165: the approve shortcut can be chosen too (Win+Alt+Y is taken on Richard's laptop, like Win+Alt+M).
+static APPROVE_HOTKEY: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+static APPROVE_WANTED: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+const WM_APP_APPROVE_HOTKEY: u32 = WM_APP + 0x37;
+const APPROVE_DEFAULT: &str = "Win+Alt+Y";
+
+/// The shortcut that approves the shown Claude request, when one is registered.
+pub fn approve_hotkey() -> Option<String> {
+    APPROVE_HOTKEY.lock().clone()
+}
+
+fn apply_approve_hotkey(hwnd: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS;
+    let wanted = APPROVE_WANTED.lock().clone();
+    let spec = if wanted.trim().is_empty() { APPROVE_DEFAULT.to_string() } else { wanted };
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_APPROVE_ID);
+    }
+    let registered = parse_hotkey(&spec).and_then(|(mods, vk, name)| unsafe { RegisterHotKey(Some(hwnd), HOTKEY_APPROVE_ID, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).ok().map(|()| name) });
+    match &registered {
+        Some(name) => super::exit_log(&format!("approve hotkey: {name}")),
+        None => super::exit_log(&format!("approve hotkey: none ({spec} is taken by another app or not a shortcut)")),
+    }
+    *APPROVE_HOTKEY.lock() = registered;
+}
+
+pub fn set_approve_hotkey(spec: &str) {
+    *APPROVE_WANTED.lock() = spec.to_string();
+    let hwnd = HWND_SENTINEL.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        unsafe {
+            let _ = SendMessageTimeoutW(HWND(hwnd as *mut core::ffi::c_void), WM_APP_APPROVE_HOTKEY, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None);
+        }
+    }
+}
+
 /// Sets the mute shortcut from Settings and registers it now (waits up to a second for the sentinel thread).
 pub fn set_mic_hotkey(spec: &str) {
     *MIC_WANTED.lock() = spec.to_string();
@@ -586,6 +622,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(0)
         }
+        WM_APP_APPROVE_HOTKEY => {
+            apply_approve_hotkey(hwnd);
+            LRESULT(0)
+        }
         WM_APP_MIC_HOTKEY => {
             apply_mic_hotkey(hwnd);
             LRESULT(0)
@@ -750,9 +790,7 @@ pub fn start(callback: Callback) {
                 super::exit_log(&format!("Win+Alt+C (next Claude session) not registered: {err}"));
             }
             apply_mic_hotkey(hwnd);
-            if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_APPROVE_ID, MOD_WIN | MOD_ALT | MOD_NOREPEAT, u32::from(b'Y')) {
-                super::exit_log(&format!("Win+Alt+Y (approve the shown Claude request) not registered: {err}"));
-            }
+            apply_approve_hotkey(hwnd);
             // Quick add a task from anywhere: the first free of these (logged, like the mic key).
             for (mods, name) in [(MOD_WIN | MOD_ALT, "Win+Alt+T"), (MOD_CONTROL | MOD_ALT | MOD_SHIFT, "Ctrl+Alt+Shift+T")] {
                 if RegisterHotKey(Some(hwnd), HOTKEY_TASK_ID, mods | MOD_NOREPEAT, u32::from(b'T')).is_ok() {

@@ -66,6 +66,9 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
     if previous.search_hotkey != settings.search_hotkey {
         crate::win32::sentinel::set_search_hotkey(settings.search_hotkey);
     }
+    if previous.approve_hotkey != settings.approve_hotkey {
+        crate::win32::sentinel::set_approve_hotkey(&settings.approve_hotkey);
+    }
     if previous.mic_hotkey != settings.mic_hotkey {
         crate::win32::sentinel::set_mic_hotkey(&settings.mic_hotkey);
     }
@@ -133,6 +136,11 @@ pub fn set_bar_backdrop(app: AppHandle, window: WebviewWindow, rect: Option<[f64
 #[tauri::command]
 pub fn mic_hotkey_status() -> Option<String> {
     crate::win32::sentinel::mic_hotkey()
+}
+
+#[tauri::command]
+pub fn approve_hotkey_status() -> Option<String> {
+    crate::win32::sentinel::approve_hotkey()
 }
 
 #[tauri::command]

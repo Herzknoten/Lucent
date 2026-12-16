@@ -725,7 +725,10 @@ fn announce(app: &tauri::AppHandle, answer: &Value) {
         let mut spec = json!({ "id": format!("claude-approval-{id}"), "kind": "ai", "title": format!("{title} {verb}"), "durationMs": NOTICE_MS });
         if quick_approval(&tool, &summary) {
             spec["subtitle"] = json!(summary);
-            spec["actionLabel"] = json!("Approve · Win+Alt+Y");
+            spec["actionLabel"] = json!(match crate::win32::sentinel::approve_hotkey() {
+                Some(key) => format!("Approve · {key}"),
+                None => "Approve".to_string(),
+            });
             spec["action"] = json!({ "kind": "approve", "id": id, "allow": true });
             spec["secondaryLabel"] = json!("Deny");
             spec["secondaryAction"] = json!({ "kind": "approve", "id": id, "allow": false });
@@ -742,14 +745,14 @@ pub fn approve_shown(app: &tauri::AppHandle) {
     use tauri::Manager;
     let shown = NOTICE.lock().take().filter(|(_, at)| at.elapsed() < std::time::Duration::from_millis(NOTICE_MS));
     let Some((id, _)) = shown else {
-        crate::win32::window_manager::push_toast(app, json!({ "id": "claude-approval-none", "kind": "system", "title": "Nothing to approve", "subtitle": "Win+Alt+Y answers a Claude request only while its notice is showing" }));
+        crate::win32::window_manager::push_toast(app, json!({ "id": "claude-approval-none", "kind": "system", "title": "Nothing to approve", "subtitle": "The approve shortcut answers a Claude request only while its notice is showing" }));
         return;
     };
     let (app, url) = (app.clone(), app.state::<crate::AppState>().settings.read().providers.claude_sessions_url.clone());
     tauri::async_runtime::spawn(async move {
         let Some(key) = approve_key() else { return };
         let out = super::stack::claude_decide(&url, &key, &id, true).await;
-        crate::win32::exit_log(&format!("claude approvals: allow (Win+Alt+Y) -> {}", if out.is_ok() { "sent" } else { "failed" }));
+        crate::win32::exit_log(&format!("claude approvals: allow (shortcut) -> {}", if out.is_ok() { "sent" } else { "failed" }));
         let (title, sub) = if out.is_ok() { ("Approved", None) } else { ("Could not approve", out.err()) };
         crate::win32::window_manager::push_toast(&app, json!({ "id": format!("claude-approval-{id}"), "kind": "ai", "title": title, "subtitle": sub, "durationMs": 2500 }));
     });

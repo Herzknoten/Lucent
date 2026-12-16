@@ -116,6 +116,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: Tr
   { tab: "bar", label: "Taildrop devices" },
   // Build 162: the rows the search could not find.
   { tab: "general", label: "Microphone mute shortcut", hint: "Mute key, mic hotkey, shortcut" },
+  { tab: "general", label: "Approve shortcut", hint: "Claude permission, hotkey" },
   { tab: "general", label: "settings.screen" },
   { tab: "general", label: "settings.glassAllMonitors" },
   { tab: "general", label: "settings.desktopOnly" },
@@ -457,15 +458,15 @@ function ScreenPicker({ s }: { s: Settings }) {
   );
 }
 
-/** Build 162: the microphone mute shortcut. Click, press the keys; Backspace goes back to Win+Alt+M. */
-function MicHotkeyRow({ value }: { value: string }) {
+/** Build 162: the microphone mute shortcut. Click, press the keys; Backspace goes back to the default. Build 165: the same row for the approve shortcut. */
+function HotkeyRow({ value, field, fallback, label, what, status }: { value: string; field: "micHotkey" | "approveHotkey"; fallback: string; label: string; what: string; status: () => Promise<string | null> }) {
   const [recording, setRecording] = useState(false);
   const [live, setLive] = useState<string | null | undefined>(undefined);
   useEffect(() => {
-    const timer = window.setTimeout(() => void ipc.micHotkeyStatus().then(setLive).catch(() => setLive(undefined)), 300);
+    const timer = window.setTimeout(() => void status().then(setLive).catch(() => setLive(undefined)), 300);
     return () => window.clearTimeout(timer);
   }, [value]);
-  const wanted = value || "Win+Alt+M";
+  const wanted = value || fallback;
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (!recording) return;
     e.preventDefault();
@@ -473,23 +474,23 @@ function MicHotkeyRow({ value }: { value: string }) {
     if (e.key === "Escape") return setRecording(false);
     if (e.key === "Backspace" || e.key === "Delete") {
       setRecording(false);
-      return update((x) => ({ ...x, micHotkey: "" }));
+      return update((x) => ({ ...x, [field]: "" }));
     }
     const key = /^[a-z0-9]$/i.test(e.key) ? e.key.toUpperCase() : /^F([1-9]|1[0-9]|2[0-4])$/.test(e.key) ? e.key : null;
     if (!key) return; // a modifier alone, or a key that cannot be used
     const mods = [e.ctrlKey && "Ctrl", e.metaKey && "Win", e.altKey && "Alt", e.shiftKey && "Shift"].filter(Boolean) as string[];
     if (!mods.some((m) => m !== "Shift") && !/^F(1[3-9]|2[0-4])$/.test(key)) return;
     setRecording(false);
-    update((x) => ({ ...x, micHotkey: [...mods, key].join("+") }));
+    update((x) => ({ ...x, [field]: [...mods, key].join("+") }));
   };
   const hint = recording
-    ? "Press the keys: Ctrl, Alt or Win plus a letter, digit or F key. Backspace: back to Win+Alt+M. Esc: cancel"
+    ? "Press the keys: Ctrl, Alt or Win plus a letter, digit or F key. Backspace: back to the default. Esc: cancel"
     : live === null
       ? `${wanted} is taken by another app: pick another`
-      : "Mutes and unmutes the microphone from anywhere";
+      : what;
   return (
-    <Row label="Microphone mute shortcut" hint={hint}>
-      <button type="button" data-testid="mic-hotkey" className="lb-ghost lb-focus" data-tone={recording ? "accent" : undefined} onClick={() => setRecording((r) => !r)} onKeyDown={onKeyDown} onBlur={() => setRecording(false)}>
+    <Row label={label} hint={hint}>
+      <button type="button" data-testid={`hotkey-${field}`} className="lb-ghost lb-focus" data-tone={recording ? "accent" : undefined} onClick={() => setRecording((r) => !r)} onKeyDown={onKeyDown} onBlur={() => setRecording(false)}>
         {recording ? "Press keys…" : wanted}
       </button>
     </Row>
@@ -724,7 +725,8 @@ function GeneralTab({ s }: { s: Settings }) {
           <Toggle label="Win+number opens the bar's apps" checked={s.winKeyDigits !== false} onChange={(v) => update((x) => ({ ...x, winKeyDigits: v }))} />
         </Row>
         <SearchHotkeyRow on={s.searchHotkey === true} />
-        <MicHotkeyRow value={s.micHotkey ?? ""} />
+        <HotkeyRow value={s.micHotkey ?? ""} field="micHotkey" fallback="Win+Alt+M" label="Microphone mute shortcut" what="Mutes and unmutes the microphone from anywhere" status={ipc.micHotkeyStatus} />
+        <HotkeyRow value={s.approveHotkey ?? ""} field="approveHotkey" fallback="Win+Alt+Y" label="Approve shortcut" what="Approves the Claude request whose notice is showing" status={ipc.approveHotkeyStatus} />
       </Section>
       <Section span={1} title={t("settings.taskbar")} description={t("settings.taskbarDesc")}>
         <div className="pt-1">
