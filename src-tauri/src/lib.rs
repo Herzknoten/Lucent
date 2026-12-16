@@ -555,6 +555,10 @@ pub fn run() {
                     let h = sentinel_handle.clone();
                     std::thread::spawn(move || diagnostics::open_report(&h, "hotkey"));
                 }
+                SentinelEvent::ApproveHotkey => {
+                    diagnostics::action("hotkey", "approve the shown Claude request");
+                    providers::claude_local::approve_shown(&sentinel_handle);
+                }
                 SentinelEvent::SessionHotkey => {
                     diagnostics::action("hotkey", "next Claude session");
                     // One dock decides (each dock's page would otherwise jump once): the main dock.

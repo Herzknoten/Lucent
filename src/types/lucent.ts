@@ -898,6 +898,8 @@ export interface Todo {
 export type ToastAction =
   | { kind: "open"; target: string }
   | { kind: "window"; label: "settings" | "picker" }
+  /** Answer a Claude session's permission request (build 164). */
+  | { kind: "approve"; id: string; allow: boolean }
   | { kind: "dismiss" };
 
 export interface ToastSpec {
@@ -1002,7 +1004,7 @@ export interface ClaudeSession {
   /** What it last asked of him (a question, a tool waiting for permission, or its reply's first line); this PC only. */
   ask?: string | null;
   /** A permission prompt the bar can answer (build 158): its id, the tool and what it wants to do. */
-  approval?: { id: string; tool: string; summary: string } | null;
+  approval?: { id: string; tool: string; summary: string; change?: string | null } | null;
 }
 
 export interface ClaudeSessionsData {

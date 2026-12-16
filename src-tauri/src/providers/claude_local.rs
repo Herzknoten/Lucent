@@ -428,6 +428,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_notice_answers_only_what_fits_on_it() {
+        assert!(quick_approval("Bash", "git push origin main"));
+        assert!(!quick_approval("Bash", &"x".repeat(161)));
+        assert!(!quick_approval("Bash", "ls\nrm -rf x"));
+        assert!(!quick_approval("Edit", "/a/b.rs"));
+        assert!(!quick_approval("Bash", ""));
+    }
+
+    #[test]
+    fn a_request_is_announced_once() {
+        let sessions = json!([
+            { "id": "s1", "title": "One", "approval": { "id": "a1", "tool": "Bash", "summary": "ls" } },
+            { "id": "s2", "title": "Two" },
+            { "id": "s3", "title": "Three", "approval": null },
+        ]);
+        assert_eq!(new_requests(&sessions, &[]), vec![("a1".to_string(), "One".to_string(), "Bash".to_string(), "ls".to_string())]);
+        assert!(new_requests(&sessions, &["a1".to_string()]).is_empty());
+        assert!(new_requests(&json!(null), &[]).is_empty());
+    }
+
+    #[test]
     fn a_live_busy_laptop_session_is_a_working_dot_and_a_dead_one_is_dropped() {
         let now = 1_800_000_000_000;
         let meta = json!({"pid": 42, "sessionId": "abc", "cwd": "C:\\Users\\rich\\lucent", "name": "Installation message",
@@ -657,6 +678,83 @@ async fn try_pair(app: &tauri::AppHandle, url: &str) {
     }
 }
 
+// Build 164: a new permission request is announced above the bar. A short command can be answered right there (or
+// with Win+Alt+Y while the notice shows); anything longer, and every file edit, is reviewed in the sessions panel,
+// where all of it is shown. Nothing pops up in meeting mode.
+const QUICK_MAX: usize = 160;
+const NOTICE_MS: u64 = 45_000;
+static ANNOUNCED: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+static NOTICE: parking_lot::Mutex<Option<(String, std::time::Instant)>> = parking_lot::Mutex::new(None);
+
+/// Pure: whether a request fits on a notice in full: a one-line command, address or file to read, at most 160 long.
+pub fn quick_approval(tool: &str, summary: &str) -> bool {
+    matches!(tool, "Bash" | "PowerShell" | "WebFetch" | "Read") && !summary.is_empty() && summary.chars().count() <= QUICK_MAX && !summary.contains(['\n', '\r'])
+}
+
+/// Pure: the requests in `sessions` not announced yet, as (id, session title, tool, summary).
+pub fn new_requests(sessions: &Value, announced: &[String]) -> Vec<(String, String, String, String)> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    sessions
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|s| {
+                    let a = s.get("approval").filter(|a| a.is_object())?;
+                    let id = text(&a["id"]);
+                    (!id.is_empty() && !announced.contains(&id)).then(|| (id, text(&s["title"]), text(&a["tool"]), text(&a["summary"])))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn announce(app: &tauri::AppHandle, answer: &Value) {
+    let fresh = {
+        let mut seen = ANNOUNCED.lock();
+        let fresh = new_requests(&answer["sessions"], &seen);
+        seen.extend(fresh.iter().map(|f| f.0.clone()));
+        let extra = seen.len().saturating_sub(100);
+        seen.drain(..extra);
+        fresh
+    };
+    if crate::meeting::quiet() {
+        return;
+    }
+    for (id, title, tool, summary) in fresh {
+        let verb = tool_verb(&tool).to_lowercase();
+        let mut spec = json!({ "id": format!("claude-approval-{id}"), "kind": "ai", "title": format!("{title} {verb}"), "durationMs": NOTICE_MS });
+        if quick_approval(&tool, &summary) {
+            spec["subtitle"] = json!(summary);
+            spec["actionLabel"] = json!("Approve · Win+Alt+Y");
+            spec["action"] = json!({ "kind": "approve", "id": id, "allow": true });
+            spec["secondaryLabel"] = json!("Deny");
+            spec["secondaryAction"] = json!({ "kind": "approve", "id": id, "allow": false });
+            *NOTICE.lock() = Some((id, std::time::Instant::now()));
+        } else {
+            spec["subtitle"] = json!("Open the Claude sessions panel to see all of it and answer");
+        }
+        crate::win32::window_manager::push_toast(app, spec);
+    }
+}
+
+/// Win+Alt+Y: approve the request whose notice is showing. Nothing else: never a request he has not been shown.
+pub fn approve_shown(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let shown = NOTICE.lock().take().filter(|(_, at)| at.elapsed() < std::time::Duration::from_millis(NOTICE_MS));
+    let Some((id, _)) = shown else {
+        crate::win32::window_manager::push_toast(app, json!({ "id": "claude-approval-none", "kind": "system", "title": "Nothing to approve", "subtitle": "Win+Alt+Y answers a Claude request only while its notice is showing" }));
+        return;
+    };
+    let (app, url) = (app.clone(), app.state::<crate::AppState>().settings.read().providers.claude_sessions_url.clone());
+    tauri::async_runtime::spawn(async move {
+        let Some(key) = approve_key() else { return };
+        let out = super::stack::claude_decide(&url, &key, &id, true).await;
+        crate::win32::exit_log(&format!("claude approvals: allow (Win+Alt+Y) -> {}", if out.is_ok() { "sent" } else { "failed" }));
+        let (title, sub) = if out.is_ok() { ("Approved", None) } else { ("Could not approve", out.err()) };
+        crate::win32::window_manager::push_toast(&app, json!({ "id": format!("claude-approval-{id}"), "kind": "ai", "title": title, "subtitle": sub, "durationMs": 2500 }));
+    });
+}
+
 async fn poll_remote(app: tauri::AppHandle) {
     use tauri::Manager;
     let mut sig: Option<String> = None;
@@ -677,6 +775,7 @@ async fn poll_remote(app: tauri::AppHandle) {
                     paired_try = Some(std::time::Instant::now());
                     try_pair(&app, &url).await;
                 }
+                announce(&app, &v);
                 let next = v.get("sig").and_then(Value::as_str).map(String::from);
                 *REMOTE.lock() = Some(v);
                 *REMOTE_ERROR.lock() = None;

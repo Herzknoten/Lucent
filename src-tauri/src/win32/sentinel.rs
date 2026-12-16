@@ -46,6 +46,7 @@ pub const HOTKEY_PRESENT_ID: i32 = 0x4C50; // "LP"
 pub const HOTKEY_SESSION_ID: i32 = 0x4C4A; // "LJ"
 pub const HOTKEY_MIC_ID: i32 = 0x4C4D; // "LM"
 pub const HOTKEY_TASK_ID: i32 = 0x4C54; // "LT"
+pub const HOTKEY_APPROVE_ID: i32 = 0x4C59; // "LY"
 pub const HOTKEY_NOTE_ID: i32 = 0x4C4E; // "LN"
 static MIC_HOTKEY: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
 /// The shortcut chosen in Settings (build 162); empty: Win+Alt+M, as before.
@@ -148,6 +149,8 @@ pub enum SentinelEvent {
     PresentingHotkey,
     /// Win+Alt+C: go to the Claude session that has waited longest for Richard (again: the next one).
     SessionHotkey,
+    /// Win+Alt+Y: approve the Claude request whose notice is showing (build 164).
+    ApproveHotkey,
     /// Win+Alt+M: microphone mute on / off (calls and the default recording device).
     MicHotkey,
     /// Win+Alt+T: the Now capsule's Todoist quick add (Now slot plan, 2026-12-09; built 2026-12-13).
@@ -498,6 +501,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             dispatch(SentinelEvent::PresentingHotkey);
             LRESULT(0)
         }
+        WM_HOTKEY if wparam.0 as i32 == HOTKEY_APPROVE_ID => {
+            dispatch(SentinelEvent::ApproveHotkey);
+            LRESULT(0)
+        }
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_SESSION_ID => {
             dispatch(SentinelEvent::SessionHotkey);
             LRESULT(0)
@@ -743,6 +750,9 @@ pub fn start(callback: Callback) {
                 super::exit_log(&format!("Win+Alt+C (next Claude session) not registered: {err}"));
             }
             apply_mic_hotkey(hwnd);
+            if let Err(err) = RegisterHotKey(Some(hwnd), HOTKEY_APPROVE_ID, MOD_WIN | MOD_ALT | MOD_NOREPEAT, u32::from(b'Y')) {
+                super::exit_log(&format!("Win+Alt+Y (approve the shown Claude request) not registered: {err}"));
+            }
             // Quick add a task from anywhere: the first free of these (logged, like the mic key).
             for (mods, name) in [(MOD_WIN | MOD_ALT, "Win+Alt+T"), (MOD_CONTROL | MOD_ALT | MOD_SHIFT, "Ctrl+Alt+Shift+T")] {
                 if RegisterHotKey(Some(hwnd), HOTKEY_TASK_ID, mods | MOD_NOREPEAT, u32::from(b'T')).is_ok() {
@@ -794,6 +804,7 @@ pub fn start(callback: Callback) {
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_REPORT_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_PRESENT_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_SESSION_ID);
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_APPROVE_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_MIC_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_TASK_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_NOTE_ID);

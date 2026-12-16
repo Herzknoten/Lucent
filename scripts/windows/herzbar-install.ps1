@@ -10,9 +10,25 @@ $old = [IO.Path]::GetFullPath("$env:LOCALAPPDATA\Lucent\lucent.exe")
 function Running { @(Get-Process herzbar, lucent -ErrorAction SilentlyContinue | Where-Object { $_.Path -and (([IO.Path]::GetFullPath($_.Path) -ieq $exe) -or ([IO.Path]::GetFullPath($_.Path) -ieq $old)) }) }
 $p = Running
 "found $($p.Count)"
-foreach ($x in $p) { taskkill /PID $x.Id 2>&1 | Out-Null }
-$t = 0; while (($p | Where-Object { -not $_.HasExited }) -and $t -lt 25) { Start-Sleep 1; $t++; $p | ForEach-Object { $_.Refresh() } }
-if ($p | Where-Object { -not $_.HasExited }) { "STILL RUNNING - not forcing"; exit 2 }
+# Build 160 and later quit on their own link, which does not depend on a window message arriving (157 twice ignored
+# taskkill's close). Older builds ignore the link and are closed by taskkill as before.
+$t = 0
+if ($p.Count) {
+  try { Start-Process "herzbar://app/quit" -ErrorAction Stop } catch { "quit link not available: $($_.Exception.Message)" }
+  while (($p | Where-Object { -not $_.HasExited }) -and $t -lt 10) { Start-Sleep 1; $t++; $p | ForEach-Object { $_.Refresh() } }
+}
+$alive = @($p | Where-Object { -not $_.HasExited })
+if ($alive.Count) {
+  "quit link left $($alive.Count) running: taskkill"
+  foreach ($x in $alive) { "taskkill $($x.Id): " + ((taskkill /PID $x.Id 2>&1 | Out-String).Trim()) }
+  $w = 0; while (($p | Where-Object { -not $_.HasExited }) -and $w -lt 25) { Start-Sleep 1; $w++; $t++; $p | ForEach-Object { $_.Refresh() } }
+}
+if ($p | Where-Object { -not $_.HasExited }) {
+  "STILL RUNNING - not forcing"
+  $log = "$env:APPDATA\herzbar\exit.log"
+  if (Test-Path $log) { "exit.log, last 20 lines:"; Get-Content $log -Tail 20 }
+  exit 2
+}
 "quit after ${t}s"
 $want = [regex]::Match([IO.Path]::GetFileName($Setup), '_([0-9][^_]*)_(x64|arm64)').Groups[1].Value
 Start-Sleep 2

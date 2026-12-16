@@ -205,13 +205,23 @@ function ApprovalBar({ s }: { s: ClaudeSession }) {
     <div className="mb-1 ms-[26px] me-2 flex flex-col gap-1" data-testid="session-approval">
       <div className="text-[11.5px] lb-muted">
         {VERB[a.tool] ?? `Wants to use ${a.tool}`}
-        {UNSEEN.has(a.tool) && " (the change itself is not shown here)"}
+        {UNSEEN.has(a.tool) && !a.change && " (the change is too long to show here: answer it in Claude)"}
       </div>
       {/* All of it, as written: what is approved is what is shown. */}
       <pre className="m-0 max-h-[120px] overflow-auto whitespace-pre-wrap break-all rounded-md px-2 py-1 font-mono text-[11px]" style={{ background: "color-mix(in srgb, var(--lb-text) 8%, transparent)" }} data-testid="approval-what">
         {a.summary}
       </pre>
-      <div className="flex gap-1.5">
+      {a.change && (
+        <pre className="m-0 max-h-[160px] overflow-auto whitespace-pre-wrap break-all rounded-md px-2 py-1 font-mono text-[11px]" style={{ background: "color-mix(in srgb, var(--lb-text) 8%, transparent)" }} data-testid="approval-change">
+          {a.change.split("\n").map((line, i) => (
+            <span key={i} className="block" style={{ color: line.startsWith("+ ") ? "var(--lb-green)" : line.startsWith("- ") ? "var(--lb-red)" : undefined }}>
+              {line || " "}
+            </span>
+          ))}
+        </pre>
+      )}
+{(!UNSEEN.has(a.tool) || a.change) && (
+            <div className="flex gap-1.5">
         <GhostButton tone="accent" testId="approval-allow" onClick={() => decide(true)}>
           Approve
         </GhostButton>
@@ -219,6 +229,7 @@ function ApprovalBar({ s }: { s: ClaudeSession }) {
           Deny
         </GhostButton>
       </div>
+      )}
       {error && <div className="text-[11px]" style={{ color: "var(--lb-red)" }}>{error}</div>}
     </div>
   );
