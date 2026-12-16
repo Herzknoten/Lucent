@@ -195,7 +195,7 @@ export function AvPanel({ onBack, openPage, page = "sound" }: { onBack?: () => v
       {error && <div className="px-2.5 py-1 text-[11px]" style={{ color: "#f85149" }}>{error}</div>}
       {page === "camera" ? (
         <div data-testid="av-page-camera" className="flex max-h-[460px] flex-col gap-2 overflow-y-auto px-1.5 py-1">
-          <CameraCard open cameraApp={cameraApp} openPage={openPage} />
+          <CameraCard open cameraApp={cameraApp} openPage={openPage} title="Live picture" />
         </div>
       ) : page === "screens" ? (
         <div data-testid="av-page-screens" className="flex max-h-[460px] flex-col gap-2 overflow-y-auto px-1.5 py-1">

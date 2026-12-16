@@ -64,7 +64,7 @@ function useCameras(open: boolean): MediaDeviceInfo[] {
   return cams;
 }
 
-export function CameraCard({ open, cameraApp, openPage }: { open: boolean; cameraApp: string | null; openPage: (uri: string) => void }) {
+export function CameraCard({ open, cameraApp, openPage, title }: { open: boolean; cameraApp: string | null; openPage: (uri: string) => void; title?: string }) {
   const { t } = useI18n();
   const video = useRef<HTMLVideoElement | null>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -125,7 +125,7 @@ export function CameraCard({ open, cameraApp, openPage }: { open: boolean; camer
     <PanelCard
       testId="av-camera"
       icon={<Camera size={14} />}
-      title={t("av.camera")}
+      title={title ?? t("av.camera")}
       actions={
         <button className={iconBtn} title={t("av.camSettings")} aria-label={t("av.camSettings")} onClick={() => openPage("ms-settings:camera")}>
           <Settings size={13} />

@@ -4,6 +4,7 @@
 
 import { ChevronRight, Sun, SunDim } from "lucide-react";
 import { useBarContext } from "../lib/barContext";
+import { GhostButton } from "../components/panelKit";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { getHub } from "../engine/DataHub";
@@ -189,15 +190,13 @@ export function BrightnessWidget({ span, preview: previewProp }: WidgetProps) {
             </div>
           ))}
           <div className="flex gap-1.5" data-testid="brightness-profiles">
-            <button
-              className="lb-icon-btn lb-focus h-7 flex-1 px-2 text-[11px]"
+            <GhostButton
               title={`Remember the brightness and contrast of every screen for ${context === "desk" ? "the desk" : "away"}`}
               onClick={() => void ipc.monitorProfileSave(context).then((n) => setNote(`Remembered ${n} screen${n === 1 ? "" : "s"} (${context})`)).catch((e) => setNote(errorMessage(e)))}
             >
               Remember ({context})
-            </button>
-            <button
-              className="lb-icon-btn lb-focus h-7 flex-1 px-2 text-[11px]"
+            </GhostButton>
+            <GhostButton
               onClick={() =>
                 void ipc
                   .monitorProfileApply(context)
@@ -209,7 +208,7 @@ export function BrightnessWidget({ span, preview: previewProp }: WidgetProps) {
               }
             >
               Put back
-            </button>
+            </GhostButton>
           </div>
           {note && <div className="lb-muted" style={{ fontSize: "var(--lb-small)" }}>{note}</div>}
           <button

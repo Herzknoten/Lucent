@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
+import { GhostButton } from "../components/panelKit";
 import { ipc, subscribe } from "../lib/ipc";
 import { usePolled, usePreview, useSettings } from "../lib/hooks";
 import { clearFinished, dotState, needsYou, noteSessions, openSession, useUnread } from "../lib/sessionsSignal";
@@ -211,12 +212,12 @@ function ApprovalBar({ s }: { s: ClaudeSession }) {
         {a.summary}
       </pre>
       <div className="flex gap-1.5">
-        <button className="lb-icon-btn lb-focus h-7 flex-1 px-2 text-[11.5px] font-semibold" style={{ background: "var(--lb-accent)", color: "#fff" }} data-testid="approval-allow" onClick={() => decide(true)}>
+        <GhostButton tone="accent" testId="approval-allow" onClick={() => decide(true)}>
           Approve
-        </button>
-        <button className="lb-icon-btn lb-focus h-7 flex-1 px-2 text-[11.5px]" data-testid="approval-deny" onClick={() => decide(false)}>
+        </GhostButton>
+        <GhostButton testId="approval-deny" onClick={() => decide(false)}>
           Deny
-        </button>
+        </GhostButton>
       </div>
       {error && <div className="text-[11px]" style={{ color: "var(--lb-red)" }}>{error}</div>}
     </div>

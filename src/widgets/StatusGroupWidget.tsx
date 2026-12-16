@@ -248,7 +248,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
               <Tile
                 testId="cc-power"
                 icon={PowerIcon}
-                label="Power mode"
+                label="Power"
                 sub={power.mode ? POWER_MODE_SHORT[currentMode(power.mode)] : undefined}
                 on={power.mode ? currentMode(power.mode) === "performance" : null}
                 onToggle={() => !preview && power.cycle()}
@@ -300,20 +300,13 @@ export function StatusGroupWidget({ span }: WidgetProps) {
               </div>
             )}
             {/* No brightness to show (a desktop monitor without DDC): the Screens page is still one click away. */}
-            <div className="flex gap-1.5">
-              {!brightness && (
-                <button data-testid="cc-screens-row" className="lb-icon-btn lb-focus flex h-8 flex-1 items-center gap-2 px-2 text-[11.5px]" onClick={() => setPage("screens")}>
-                  <SunMedium size={14} />
-                  <span className="min-w-0 flex-1 truncate text-start">Screens</span>
-                  <ChevronRight size={12} className="shrink-0 opacity-70" />
-                </button>
-              )}
-              <button data-testid="cc-camera" className="lb-icon-btn lb-focus flex h-8 flex-1 items-center gap-2 px-2 text-[11.5px]" title="Camera: picture, which camera, adjustments" onClick={() => setPage("camera")}>
-                <Camera size={14} />
-                <span className="min-w-0 flex-1 truncate text-start">Camera</span>
+            {!brightness && (
+              <button data-testid="cc-screens-row" className="lb-icon-btn lb-focus flex h-8 w-full items-center gap-2 px-2 text-[11.5px]" onClick={() => setPage("screens")}>
+                <SunMedium size={14} />
+                <span className="min-w-0 flex-1 truncate text-start">Screens</span>
                 <ChevronRight size={12} className="shrink-0 opacity-70" />
               </button>
-            </div>
+            )}
             <button
               data-testid="cc-network"
               className="lb-icon-btn lb-focus flex h-8 w-full items-center gap-2 px-2 text-[11.5px]"
@@ -340,7 +333,11 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                   <ChevronRight size={12} className="opacity-70" />
                 </button>
               )}
-              <button className="lb-icon-btn lb-focus ms-auto flex h-7 items-center gap-1 px-2 text-[11px]" title="Windows Quick Settings" onClick={() => openPage("native-wifi")}>
+              {/* Build 159: the camera is one of the bottom row's shortcuts, not a line of its own. */}
+              <button data-testid="cc-camera" className="lb-icon-btn lb-focus ms-auto h-7 w-7 shrink-0" title="Camera: picture, which camera, adjustments" aria-label="Camera" onClick={() => setPage("camera")}>
+                <Camera size={14} />
+              </button>
+              <button className="lb-icon-btn lb-focus flex h-7 items-center gap-1 px-2 text-[11px]" title="Windows Quick Settings" onClick={() => openPage("native-wifi")}>
                 <SlidersHorizontal size={13} />
                 Windows
               </button>
