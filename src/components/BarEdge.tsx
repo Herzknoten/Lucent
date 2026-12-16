@@ -4,7 +4,7 @@
 //    a meeting within the hour, a live meeting filling as it goes. Hovering grows it, shows the hours and a card for
 //    the moment under the cursor (the event, or how long is free); a click opens the event (Richard, 2026-12-10).
 //  * Edge glow: one soft colour for the most urgent signal: a meeting about to start (amber, breathing), a failed
-//    check on an open pull request (red), a focus session (accent), a Claude session that just finished (green, until a Claude window is in front or the session resumes, 2 min at most). Calm by default: nothing, most of the time.
+//    check on an open pull request (red), a focus session (accent), a Claude session waiting on him (amber like its dot, until he answers or has its window in front). Calm by default: nothing, most of the time.
 // The glow sits on the bar's screen-side edge, the timeline on the inner one. Both switch off from the bar's menu
 // (« Bar extras ») or Settings › Bar features, and blank their text while presenting.
 
@@ -14,7 +14,7 @@ import { useNow, useProvider, useSettings } from "../lib/hooks";
 import { ipc } from "../lib/ipc";
 import { readTimers } from "../lib/nowSlot";
 import { usePresenting } from "../lib/presenting";
-import { FINISH_GLOW_MS, useSessionFinished } from "../lib/sessionsSignal";
+import { useSessionsWaiting } from "../lib/sessionsSignal";
 import type { CalendarData, CalendarEvent, DockPosition, GithubPrsData, TodoistData } from "../types/lucent";
 
 const MIN = 60_000;
@@ -29,7 +29,7 @@ export function pickGlow(
   prs: GithubPrsData | null,
   focusing: boolean,
   nowMs: number,
-  finished: { title: string; at: number } | null = null,
+  waiting: readonly string[] = [],
 ): GlowSignal {
   const soon = events.find((e) => {
     if (e.allDay) return false;
@@ -37,7 +37,8 @@ export function pickGlow(
     return start > nowMs - MIN && start - nowMs <= 5 * MIN;
   });
   if (soon) return { kind: "meeting", label: soon.title };
-  if (finished && nowMs - finished.at < FINISH_GLOW_MS) return { kind: "claude", label: `${finished.title} finished` };
+  // Only what waits on him (build 161): a finished session is not a reason to glow.
+  if (waiting.length > 0) return { kind: "claude", label: waiting.length === 1 ? `${waiting[0]} is waiting on you` : `${waiting.length} Claude sessions are waiting on you` };
   const failing = prs?.prs.find((p) => p.ci === "fail");
   if (failing) return { kind: "ci", label: failing.title };
   if (focusing) return { kind: "focus", label: "Focus" };
@@ -60,10 +61,8 @@ export function BarEdge({ position }: { position: DockPosition }) {
 
 function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom" | "top"; timelineOn: boolean; glowWanted: boolean }) {
   const presenting = usePresenting();
-  const finished = useSessionFinished();
-  // The clock ticks every 30 s; a fresh finish re-renders through the store, and the next tick after two minutes
-  // ends the glow.
-  const nowMs = Math.max(useNow(30_000), finished?.at ?? 0);
+  const waiting = useSessionsWaiting();
+  const nowMs = useNow(30_000);
   const calendar = useProvider<CalendarData>("calendar");
   const prs = useProvider<GithubPrsData>("github_prs");
   // Build 131, deadlines on the timeline: Todoist tasks due at a set time today (date-only ones have no place on it).
@@ -78,7 +77,7 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
   } catch {
     /* storage unavailable */
   }
-  const glow = glowOn ? pickGlow(events, prs.isSample ? null : prs.data ?? null, focusing, nowMs, finished) : null;
+  const glow = glowOn ? pickGlow(events, prs.isSample ? null : prs.data ?? null, focusing, nowMs, waiting) : null;
 
   const now = new Date(nowMs);
   const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();

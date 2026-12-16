@@ -2326,7 +2326,8 @@ html[data-blink="1"] .lb-now-rec { opacity: 0.35; }
 /* Steady (no endless breathing): a whole-screen-edge animation composited all call long. */
 .lb-edge-glow[data-glow="meeting"] { --glow: var(--lb-amber); opacity: 0.8; }
 .lb-edge-glow[data-glow="ci"] { --glow: var(--lb-red); opacity: 0.85; }
-.lb-edge-glow[data-glow="claude"] { --glow: var(--lb-green, #3fb950); animation: lb-glow-breathe 1.4s ease-in-out 4 alternate; }
+/* Build 161: amber, the colour of the « needs you » dot it stands for (it was green, for « finished »). */
+.lb-edge-glow[data-glow="claude"] { --glow: var(--lb-amber, #ffb340); opacity: 0.8; animation: lb-glow-breathe 1.4s ease-in-out 4 alternate; }
 .lb-edge-glow[data-glow="focus"] { --glow: var(--lb-accent); opacity: 0.55; }
 @keyframes lb-glow-breathe { from { opacity: 0.4; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .lb-edge-glow[data-glow="meeting"], .lb-edge-glow[data-glow="claude"] { animation: none; } }

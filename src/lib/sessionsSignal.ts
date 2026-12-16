@@ -54,6 +54,7 @@ function emit() {
 /** Feed every poll; the first poll only learns the states (no glow for sessions that were already done). */
 export function noteSessions(sessions: ClaudeSession[], nowMs = Date.now()) {
   latest = sessions;
+  refreshWaiting();
   const first = lastState.size === 0;
   knownTitles = sessions.map((s) => s.title);
   let newest: ClaudeSession | null = null;
@@ -183,6 +184,35 @@ export function dotState(s: ClaudeSession, unreadIds: ReadonlyMap<string, string
   return s.state;
 }
 
+// Build 161 (Richard, 2026-12-16: « edge glow should not be there to annoyingly tell me something is finished, the
+// purpose is to tell me that it is waiting on me »; and the glow was green while every dot was grey). The edge now
+// glows for exactly what makes a dot amber: a session waiting on him. Not while that session's window is in front.
+let waitingTitles: readonly string[] = [];
+/** Pure: the titles the edge glows for. */
+export function glowTitles(sessions: ClaudeSession[], inFront: (title: string) => boolean): string[] {
+  return needsYou(sessions)
+    .filter((s) => !inFront(s.title))
+    .map((s) => s.title);
+}
+function refreshWaiting() {
+  const next = glowTitles(latest ?? [], showing);
+  if (next.length !== waitingTitles.length || next.some((t, i) => t !== waitingTitles[i])) {
+    waitingTitles = next;
+    emit();
+  }
+}
+/** Sessions waiting on him that he is not looking at. */
+export function useSessionsWaiting(): readonly string[] {
+  startListening();
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => waitingTitles,
+  );
+}
+
 /** The popover was opened: he has seen it. */
 export function clearFinished() {
   if (finished) {
@@ -198,6 +228,7 @@ function startListening() {
       front = f;
       if (finished && showing(finished.title)) clearFinished();
       markSeenInFront();
+      refreshWaiting();
     });
     subscribe("sessions:jump", () => void jump());
   }
