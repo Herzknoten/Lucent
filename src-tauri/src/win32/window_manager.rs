@@ -1920,6 +1920,9 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                         if !now.is_empty() {
                             if last_displays.as_ref().is_some_and(|prev| *prev != now) {
                                 crate::win32::exit_log(&format!("displays changed: {} monitor(s), relayout", now.len()));
+                                // The guard's own check (monitor count and virtual screen) misses a change of scale or
+                                // name: this one counts too, so the relayout is traced and the fragile work waits.
+                                crate::win32::dwm_guard::hush("displays (layout)", crate::win32::dwm_guard::AFTER_DISPLAYS_S);
                                 relayout_and_broadcast(&app);
                                 let _ = app.emit("displays:changed", now.len());
                                 // New docks for new screens: their webviews need the bar's drop target too.

@@ -68,6 +68,7 @@ static ALL_FIXED_AT: parking_lot::Mutex<Option<std::time::Instant>> = parking_lo
 
 /// Re-applies the transparency of every Herzbar window (all of them are created transparent).
 pub fn recover(app: &AppHandle) {
+    super::dwm_guard::dump_recent("dwm restarted");
     super::dwm_guard::hush("dwm restarted", super::dwm_guard::AFTER_DWM_RESTART_S);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {

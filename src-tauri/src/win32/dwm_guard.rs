@@ -23,6 +23,16 @@ static TRACE_FILE: parking_lot::Mutex<Option<std::fs::File>> = parking_lot::Mute
 /// while tracing, each call Herzbar makes that touches DWM or a window's shape, position, style or z-order is logged
 /// with a ms timestamp and its thread, so the crash time in the Event Log can be lined up with what Herzbar did.
 pub fn trace(site: &str, hwnd: isize) {
+    // Always kept in memory (build 171): dwm.exe crashed on 2026-12-16 with no quiet period running, so the file had
+    // nothing for the minutes before it. The last calls are written out when the restart is seen.
+    {
+        let thread = std::thread::current();
+        let mut ring = RECENT.lock();
+        if ring.len() == RECENT_CAP {
+            ring.pop_front();
+        }
+        ring.push_back(format!("{} {site}  hwnd {hwnd:#x}  [{}]", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ"), thread.name().unwrap_or("?")));
+    }
     if now_ms() >= TRACE_UNTIL.load(Ordering::Relaxed) {
         return;
     }
@@ -35,6 +45,21 @@ pub fn trace(site: &str, hwnd: isize) {
     }
     let thread = std::thread::current();
     trace_line(&format!("{site}  hwnd {hwnd:#x}  [{}]", thread.name().unwrap_or("?")));
+}
+
+/// The last DWM-touching calls, whether or not a trace window is open.
+static RECENT: parking_lot::Mutex<std::collections::VecDeque<String>> = parking_lot::Mutex::new(std::collections::VecDeque::new());
+const RECENT_CAP: usize = 400;
+
+/// Writes the remembered calls to `dwm-trace.log` (their own timestamps kept), oldest first. Called when dwm.exe is
+/// seen to have restarted: what Herzbar did before the crash.
+pub fn dump_recent(why: &str) {
+    let lines: Vec<String> = RECENT.lock().iter().cloned().collect();
+    trace_line(&format!("=== {why}: the {} calls before it", lines.len()));
+    for line in lines {
+        trace_line(&format!("  before | {line}"));
+    }
+    trace_line("=== end of the calls before");
 }
 
 fn trace_line(text: &str) {
