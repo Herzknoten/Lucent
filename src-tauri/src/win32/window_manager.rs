@@ -1316,6 +1316,18 @@ fn fullscreen_in_front(dock_hwnd: HWND) -> bool {
     // still there. With the foreground elsewhere, the top window on this screen decides.
     let top = windows_on_top(dock_monitor);
     let hide = top_on_monitor_hides(&top, dock_monitor);
+    if hide {
+        // Which window hid the bar while the focus is elsewhere, once per window (there was no trace of it).
+        static LAST: Mutex<String> = Mutex::new(String::new());
+        if let Some((i, _)) = top.iter().find(|(i, _)| !i.own_process && !SHELL_CLASSES.contains(&i.class.as_str()) && should_hide_for(Some(i), dock_monitor, false)) {
+            let line = format!("fullscreen hid the bar (top window, focus elsewhere): class {} rect {},{},{},{} zoomed {} caption {} thick {}", i.class, i.rect.left, i.rect.top, i.rect.right, i.rect.bottom, i.zoomed, i.has_caption, i.has_thick_frame);
+            let mut last = LAST.lock();
+            if *last != line {
+                crate::win32::exit_log(&line);
+                *last = line;
+            }
+        }
+    }
     if !hide {
         let first = top.iter().find(|(i, _)| !i.own_process && !SHELL_CLASSES.contains(&i.class.as_str())).map(|(i, _)| i);
         log_near_miss("top window", first, hide, false);
@@ -1394,7 +1406,13 @@ fn windows_on_top(monitor: RECT) -> Vec<(ForegroundInfo, bool)> {
             return true.into();
         }
         let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-        let overlay = ex & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) != 0;
+        // A click-through, tool or no-activate window is never an app in fullscreen, whatever it covers: a dictation or
+        // screen overlay stretched over the whole monitor hid that screen's bar as soon as the focus was on another
+        // screen (Richard, 2026-12-16: « second monitor bar goes missing when I focus on the first monitor »).
+        if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) != 0 {
+            return true.into();
+        }
+        let overlay = ex & WS_EX_TOPMOST.0 != 0;
         walk.out.push((info, overlay));
         true.into()
     }
