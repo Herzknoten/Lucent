@@ -74,7 +74,7 @@ export const ipc = {
   /** « Windows 11 dark »: the taskbar's acrylic under the bar (`rect` CSS px, `cssWidth` = window.innerWidth), or none. */
   barBackdropHeld: () => invoke<boolean>("bar_backdrop_held"),
   onBackdropHeld: (cb: (held: boolean) => void): Promise<UnlistenFn> => listen<boolean>("backdrop:held", (e) => cb(e.payload)),
-  setBarBackdrop: (rect: HitRect | null, cssWidth: number, radius: number) => invoke<void>("set_bar_backdrop", { rect, cssWidth, radius }),
+  setBarBackdrop: (rect: HitRect | null, cssWidth: number, radius: number) => invoke<boolean>("set_bar_backdrop", { rect, cssWidth, radius }),
   snapDockToCursor: () => invoke<DockPosition>("snap_dock_to_cursor"),
   setDockPosition: (position: DockPosition) => invoke<void>("set_dock_position", { position }),
   setTaskbarMode: (mode: TaskbarMode) => invoke<void>("set_taskbar_mode", { mode }),

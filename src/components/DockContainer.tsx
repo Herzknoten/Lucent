@@ -868,6 +868,7 @@ export function DockContainer() {
 
   const hidden = fullscreen;
   // « Windows 11 dark »: the real taskbar acrylic (DWM, behind the bar) follows the capsule; none otherwise.
+  const [acrylicDeferred, setAcrylicDeferred] = useState(false);
   const acrylic = theme.id === "windows-dark" && !clear && !hidden && settings?.acrylicBackdrop !== false;
   useEffect(() => {
     const pill = pillRef.current;
@@ -883,7 +884,14 @@ export function DockContainer() {
       const key = JSON.stringify([rect, window.innerWidth, dockRadius]);
       if (key === last) return;
       last = key;
-      void ipc.setBarBackdrop(rect, window.innerWidth, dockRadius).catch(() => (last = ""));
+      void ipc
+        .setBarBackdrop(rect, window.innerWidth, dockRadius)
+        .then((applied) => {
+          // Put off (Windows settling): ask again on the next tick, plain dark bar meanwhile.
+          if (!applied) last = "";
+          setAcrylicDeferred(!applied);
+        })
+        .catch(() => (last = ""));
     };
     const ro = new ResizeObserver(send);
     ro.observe(pill);
@@ -1024,7 +1032,7 @@ export function DockContainer() {
     >
       <div
         ref={pillRef}
-        className={`lb-pill pointer-events-auto relative flex items-center${vertical ? " flex-col" : ""}${clear ? " lb-clear" : ""}${acrylic && acrylicHeld ? " lb-acrylic-held" : ""}`}
+        className={`lb-pill pointer-events-auto relative flex items-center${vertical ? " flex-col" : ""}${clear ? " lb-clear" : ""}${acrylic && (acrylicHeld || acrylicDeferred) ? " lb-acrylic-held" : ""}`}
         data-orient={vertical ? "vertical" : undefined}
         data-full={full ? position : undefined}
         data-outline={settings?.barOutline === false ? "off" : undefined}
