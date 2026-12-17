@@ -1559,7 +1559,8 @@ const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
 /// Wi-Fi / Bluetooth / Focus now live in the Windows-button system menu.
 /// One-time removals: once each, so a tile Richard adds back later stays. The Now slot (2.1.5-48 default) showed the
 /// first task as a long line next to the Tasks tile; he wants only Tasks (2026-12-09).
-const LAYOUT_REMOVALS: &[(&str, &str)] = &[("layout_remove_quick_toggles", "quick-toggles"), ("layout_remove_now_slot", "now")];
+/// The Codex tile build 169 added: its numbers ride on the Claude usage tile since 170.
+const LAYOUT_REMOVALS: &[(&str, &str)] = &[("layout_remove_quick_toggles", "quick-toggles"), ("layout_remove_now_slot", "now"), ("layout_remove_codex_tile", "chatgpt")];
 
 /// Tiles that make sense once per bar: a second copy is dropped on load, the first kept (Richard, 2026-12-09: « two
 /// tasks widget showing, just show one »).
@@ -1636,20 +1637,6 @@ pub fn add_widget_once(layout: &mut Vec<Value>, widget_id: &str, span: &str, anc
     true
 }
 
-/// `add_widget_once`, but directly after `after` when the layout has it.
-pub fn add_widget_after(layout: &mut Vec<Value>, widget_id: &str, span: &str, after: &str, anchors: &[&str]) -> bool {
-    if !add_widget_once(layout, widget_id, span, anchors) {
-        return false;
-    }
-    let id_of = |i: &Value| i.get("widgetId").and_then(|w| w.as_str()).map(str::to_string);
-    if let Some(from) = layout.iter().position(|i| id_of(i).as_deref() == Some(widget_id)) {
-        let item = layout.remove(from);
-        let at = layout.iter().position(|i| id_of(i).as_deref() == Some(after)).map(|p| p + 1).unwrap_or(from);
-        layout.insert(at, item);
-    }
-    true
-}
-
 #[tauri::command]
 pub fn get_layout(state: State<'_, AppState>) -> Option<Value> {
     let mut layout: Value = state.db.kv_get("layout").and_then(|json| serde_json::from_str(&json).ok())?;
@@ -1667,11 +1654,6 @@ pub fn get_layout(state: State<'_, AppState>) -> Option<Value> {
                 changed |= add_widget_once(items, widget, span, anchors);
                 let _ = state.db.kv_set(flag, "1");
             }
-        }
-        // Codex usage (2026-12-16), on his bar once, right after the Claude usage tile when there is one.
-        if state.db.kv_get("layout_migration_codex").is_none() {
-            changed |= add_widget_after(items, "chatgpt", "2x1", "claude", &["hidden-tray", "status", "clock"]);
-            let _ = state.db.kv_set("layout_migration_codex", "1");
         }
         for (flag, widget, anchor) in LAYOUT_MOVES {
             if state.db.kv_get(flag).is_none() {
@@ -1786,21 +1768,6 @@ mod tests {
         let ids: Vec<&str> = layout.iter().map(|i| i["instanceId"].as_str().unwrap()).collect();
         assert_eq!(ids, ["t1", "n1", "n2", "c"]);
         assert!(!dedupe_single(&mut layout));
-    }
-
-    #[test]
-    fn the_codex_tile_lands_right_after_the_claude_tile() {
-        let w = |id: &str| serde_json::json!({ "instanceId": id, "widgetId": id, "span": "1x1" });
-        let ids = |l: &Vec<Value>| l.iter().map(|i| i["widgetId"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        let mut layout = vec![w("music"), w("claude"), w("battery"), w("clock")];
-        assert!(add_widget_after(&mut layout, "chatgpt", "2x1", "claude", &["clock"]));
-        assert_eq!(ids(&layout), ["music", "claude", "chatgpt", "battery", "clock"]);
-        // Already there: left where he put it.
-        assert!(!add_widget_after(&mut layout, "chatgpt", "2x1", "claude", &["clock"]));
-        // No Claude tile: before the clock.
-        let mut bare = vec![w("music"), w("clock")];
-        assert!(add_widget_after(&mut bare, "chatgpt", "2x1", "claude", &["clock"]));
-        assert_eq!(ids(&bare), ["music", "chatgpt", "clock"]);
     }
 
     #[test]

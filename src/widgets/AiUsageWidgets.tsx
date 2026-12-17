@@ -132,8 +132,8 @@ function BurnChart({ id, tier, now }: { id: ProviderId; tier: UsageTier; now: nu
 
 // ------------------------------------------------------------ tile
 
-function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?: string }) {
-  const { tier, now, long, balance } = props;
+function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?: string; bare?: boolean }) {
+  const { tier, now, long, balance, bare } = props;
   const i18n = useI18n();
   // Tier labels arrive from the backend in English; known tiers are localized by key.
   const label = i18n.td(`tier.${tier.key}`, tier.label);
@@ -142,7 +142,8 @@ function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?:
   return (
     <div className="flex min-w-0 items-center gap-1.5" style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
       <span className="w-[44px] shrink-0 truncate lb-muted">{label}</span>
-      <ProgressBar value={tier.percent} color={usageColor(tier.percent, `var(--lb-usage-ok, ${GREEN})`)} height={4} className="min-w-[14px] flex-1" />
+      {/* No room for the bar when the tile also carries Codex: the words and numbers stay. */}
+      {bare ? <span className="flex-1" /> : <ProgressBar value={tier.percent} color={usageColor(tier.percent, `var(--lb-usage-ok, ${GREEN})`)} height={4} className="min-w-[14px] flex-1" />}
       {pace && (
         <span className="shrink-0" title={i18n.t("ai.pace")}>
           <AlertTriangle size={9} style={{ color: "var(--lb-amber)" }} />
@@ -261,6 +262,10 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   // Full-bar middle zone: an 18 px mark, the size of every middle glyph (CPU, weather, music).
   const glyph = <BrandGlyph id={providerId} size={zone === 2 ? 18 : span === "1x1" ? 26 : 24} />;
   const data = view.data;
+  // Codex's limits (from the dev host) ride on the Claude tile instead of taking a tile of their own
+  // (Richard, 2026-12-16: « combine that into the claude usage so it takes up less space »).
+  const codexView = useProvider<AiUsageData>("chatgpt");
+  const codex = providerId === "claude" && !codexView.isSample && codexView.data?.provider === "Codex" ? codexView.data : null;
 
   useEffect(() => {
     const tier = data && !view.isSample ? chartTier(data.tiers) : undefined;
@@ -270,7 +275,8 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   if (!data) {
     return <ProviderState span={span} providerId={providerId} glyph={glyph} name={name} status={view.status} error={view.error} />;
   }
-  const peak = Math.max(0, ...data.tiers.map((tier) => tier.percent));
+  const codexTop = codex ? [...codex.tiers].sort((a, b) => b.percent - a.percent)[0] : undefined;
+  const peak = Math.max(0, ...data.tiers.map((tier) => tier.percent), codexTop?.percent ?? 0);
   const alert = aiAlertLevel(peak, settings?.automations.aiLimitWarning);
   const balance =
     data.balance === undefined || data.budget === undefined
@@ -299,9 +305,11 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
     );
   } else {
     const tiers = data.tiers.slice(0, span === "3x1" ? 3 : 2);
+    // The 2-wide tile has no room for the mark, the bars and a Codex column: the mark and bars go.
+    const tight = !!codexTop && span !== "3x1";
     body = (
       <div className="flex w-full min-w-0 items-center gap-2">
-        {glyph}
+        {!tight && glyph}
         <div className="flex min-w-0 flex-1 flex-col justify-center gap-[3px]">
           {tiers.length < 2 && (
             <div className="flex items-baseline gap-1 truncate font-semibold" style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
@@ -310,9 +318,22 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
             </div>
           )}
           {tiers.map((tier) => (
-            <TierRow key={tier.key} tier={tier} now={now} long={span === "3x1"} balance={tier.key === "credits" ? balance : undefined} />
+            <TierRow key={tier.key} tier={tier} now={now} long={span === "3x1"} balance={tier.key === "credits" ? balance : undefined} bare={tight} />
           ))}
         </div>
+        {codexTop && (
+          <div
+            className="flex shrink-0 flex-col items-end justify-center gap-[3px] border-l pl-2"
+            style={{ borderColor: "rgba(128,128,128,0.35)", fontSize: "var(--lb-small)", lineHeight: 1.1 }}
+            title={`Codex ${codexTop.label}`}
+            data-testid="claude-codex"
+          >
+            <span className="lb-muted">Codex</span>
+            <span className="font-bold tabular-nums" style={{ color: usageColor(codexTop.percent, "var(--lb-text)") }}>
+              {formatPercent(codexTop.percent)}
+            </span>
+          </div>
+        )}
       </div>
     );
   }
@@ -324,6 +345,18 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
       </WidgetCard>
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={340} testId={`ai-popover-${providerId}`}>
         <UsageDetail id={providerId} name={data.provider || name} data={data} now={now} onClose={() => setOpen(false)} />
+        {codex && (
+          <div className="mt-3 flex flex-col gap-2 border-t pt-3" style={{ borderColor: "var(--lb-card-border, rgba(255,255,255,0.16))" }}>
+            <div className="flex items-center gap-2">
+              <BrandGlyph id="chatgpt" size={18} />
+              <span className="text-[13px] font-bold">Codex</span>
+              {codex.plan && <span className="text-[11px] capitalize lb-faint">{codex.plan}</span>}
+            </div>
+            {codex.tiers.map((tier) => (
+              <TierRow key={tier.key} tier={tier} now={now} long />
+            ))}
+          </div>
+        )}
       </Popover>
     </>
   );
