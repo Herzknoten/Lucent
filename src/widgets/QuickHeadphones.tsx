@@ -30,6 +30,8 @@ export function QuickHeadphones({ open, audio, onAudio, preview }: { open: boole
       .catch(() => undefined);
   useEffect(() => {
     if (open && !preview) void load();
+    // The panel opened: have the output list re-read too (a device plugged in meanwhile).
+    if (open && !preview) void ipc.audioState().then(onAudio).catch(() => undefined);
   }, [open, preview]);
   if (list.length === 0) return null;
 

@@ -663,6 +663,8 @@ pub async fn set_brightness(id: String, percent: u32) -> Result<Display, String>
 
 #[tauri::command]
 pub fn audio_state() -> AudioState {
+    // Asked when a panel opens: also re-read the device list, so a device plugged in meanwhile is there.
+    audio::refresh();
     audio::latest()
 }
 

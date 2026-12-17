@@ -190,6 +190,10 @@ fn publish(state: AudioState) {
     let changed = {
         let mut latest = LATEST.lock();
         let changed = *latest != state;
+        if latest.devices.iter().map(|d| &d.id).ne(state.devices.iter().map(|d| &d.id)) {
+            let names: Vec<&str> = state.devices.iter().map(|d| d.name.as_str()).collect();
+            super::exit_log(&format!("audio devices: {} output(s): {}", names.len(), names.join(" | ")));
+        }
         *latest = state.clone();
         changed
     };
@@ -211,6 +215,30 @@ fn notify(command: Command) {
     if let Some(tx) = TX.get() {
         let _ = tx.lock().send((command, None));
     }
+}
+
+/// Re-read the devices now, and again shortly after: a device that was just plugged in is announced before it is
+/// listed as active and before its name is there, so one read at the announcement could miss it until something else
+/// (choosing it in Windows) forced another (Richard, 2026-12-16: « I had to click the Windows menu, switch to this
+/// new output, then in the bar it shows this as an option »).
+pub fn refresh_soon() {
+    static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    notify(Command::Rebind);
+    if PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("lucent-audio-settle".into()).spawn(|| {
+        for wait in [1500u64, 4000] {
+            std::thread::sleep(Duration::from_millis(wait));
+            notify(Command::Rebind);
+        }
+        PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+/// One fresh read of the devices (a panel opened); the answer arrives as `audio:state` when anything differs.
+pub fn refresh() {
+    notify(Command::Rebind);
 }
 
 pub fn set_volume(volume: u32) -> Result<AudioState, String> {
@@ -273,15 +301,15 @@ struct DeviceCallback;
 
 impl IMMNotificationClient_Impl for DeviceCallback_Impl {
     fn OnDeviceStateChanged(&self, _id: &PCWSTR, _state: DEVICE_STATE) -> windows::core::Result<()> {
-        notify(Command::Rebind);
+        refresh_soon();
         Ok(())
     }
     fn OnDeviceAdded(&self, _id: &PCWSTR) -> windows::core::Result<()> {
-        notify(Command::Rebind);
+        refresh_soon();
         Ok(())
     }
     fn OnDeviceRemoved(&self, _id: &PCWSTR) -> windows::core::Result<()> {
-        notify(Command::Rebind);
+        refresh_soon();
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _id: &PCWSTR) -> windows::core::Result<()> {
@@ -291,7 +319,11 @@ impl IMMNotificationClient_Impl for DeviceCallback_Impl {
         }
         Ok(())
     }
-    fn OnPropertyValueChanged(&self, _id: &PCWSTR, _key: &PROPERTYKEY) -> windows::core::Result<()> {
+    fn OnPropertyValueChanged(&self, _id: &PCWSTR, key: &PROPERTYKEY) -> windows::core::Result<()> {
+        // A new device's name is often filled in after it was announced.
+        if key.fmtid == PKEY_DEVICE_FRIENDLY_NAME.fmtid && key.pid == PKEY_DEVICE_FRIENDLY_NAME.pid {
+            refresh_soon();
+        }
         Ok(())
     }
 }

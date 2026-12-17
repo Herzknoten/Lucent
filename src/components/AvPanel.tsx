@@ -144,6 +144,8 @@ export function AvPanel({ onBack, openPage, page = "sound" }: { onBack?: () => v
   useEffect(() => {
     alive.current = true;
     load();
+    // Also the bar's own output list (the volume flyout reads it): fresh when this page opens.
+    void ipc.audioState().catch(() => undefined);
     const poll = window.setInterval(load, 3000);
     const offState = subscribe("audio:state", () => load());
     const offLevels = subscribe("av:levels", (l) => {
