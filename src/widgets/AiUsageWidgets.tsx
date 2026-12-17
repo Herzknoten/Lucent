@@ -305,7 +305,7 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
         <div className="flex min-w-0 flex-1 flex-col justify-center gap-[3px]">
           {tiers.length < 2 && (
             <div className="flex items-baseline gap-1 truncate font-semibold" style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
-              {name}
+              {data.provider || name}
               {data.plan && <span className="lb-faint font-normal capitalize">{data.plan}</span>}
             </div>
           )}
@@ -323,7 +323,7 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
         {body}
       </WidgetCard>
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={340} testId={`ai-popover-${providerId}`}>
-        <UsageDetail id={providerId} name={name} data={data} now={now} onClose={() => setOpen(false)} />
+        <UsageDetail id={providerId} name={data.provider || name} data={data} now={now} onClose={() => setOpen(false)} />
       </Popover>
     </>
   );

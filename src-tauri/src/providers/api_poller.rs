@@ -358,6 +358,36 @@ async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {
     Ok(Outcome::Data(claude_usage(&usage)))
 }
 
+/// claude-status `/usage` as the usage tile's data: one tier per window of each signed-in Codex account (monthly
+/// credits, or the 5-hour and weekly windows). `None` with no such account.
+fn codex_host_usage(v: &Value) -> Option<Value> {
+    let accounts: Vec<&Value> = v.get("accounts")?.as_array()?.iter().filter(|a| a.get("kind").and_then(|k| k.as_str()) == Some("codex")).collect();
+    let mut tiers = Vec::new();
+    for a in &accounts {
+        let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("codex");
+        let short = name.strip_prefix("codex-").unwrap_or(name);
+        for w in a.get("windows").and_then(|w| w.as_array()).into_iter().flatten() {
+            let Some(pct) = w.get("usedPercent").and_then(num) else { continue };
+            let window = w.get("window").and_then(|x| x.as_str()).unwrap_or("");
+            let minutes = w.get("minutes").and_then(num);
+            let (what, seconds) = match (window, minutes) {
+                ("member-credits", _) => ("Credits", Some(30.0 * 86400.0)),
+                (_, Some(m)) if m >= 6.0 * 1440.0 => ("Weekly", Some(m * 60.0)),
+                (_, Some(m)) => ("5h", Some(m * 60.0)),
+                ("secondary", None) => ("Weekly", None),
+                _ => ("5h", None),
+            };
+            let label = if accounts.len() > 1 { format!("{what} · {short}") } else { what.to_string() };
+            tiers.push(tier(&format!("{name}:{window}"), &label, pct, w.get("resetsAt").and_then(num).and_then(epoch_to_iso), seconds));
+        }
+    }
+    if tiers.is_empty() {
+        return None;
+    }
+    let plan = accounts.iter().find_map(|a| a.get("plan").and_then(|p| p.as_str()));
+    Some(json!({ "provider": "Codex", "plan": plan, "tiers": tiers }))
+}
+
 async fn fetch_chatgpt(ctx: &Ctx) -> R<Outcome> {
     let mut token = ctx.secret("chatgpt_access_token");
     let mut account = ctx.secret("chatgpt_account_id");
@@ -365,6 +395,21 @@ async fn fetch_chatgpt(ctx: &Ctx) -> R<Outcome> {
         if let Some(auth) = home_file(".codex\\auth.json") {
             token = path(&auth, "tokens.access_token").and_then(|v| v.as_str()).map(String::from);
             account = account.or_else(|| path(&auth, "tokens.account_id").and_then(|v| v.as_str()).map(String::from));
+        }
+    }
+    // Codex runs on the dev host (Richard, 2026-12-16: « include codex usage in the bar »): its accounts' limits come
+    // from claude-status there, unless a token was entered here by hand.
+    if ctx.secret("chatgpt_access_token").is_none() {
+        if let Some(url) = super::stack::usage_url(&ctx.settings.providers.claude_sessions_url) {
+            match send_json(CLIENT.get(url).timeout(std::time::Duration::from_secs(8))).await {
+                Ok(v) => {
+                    if let Some(data) = codex_host_usage(&v) {
+                        return Ok(Outcome::Data(data));
+                    }
+                }
+                Err(e) if token.is_none() => return Err(format!("Codex usage from the dev host: {e}")),
+                Err(_) => {}
+            }
         }
     }
     let Some(token) = token else {
@@ -1648,6 +1693,29 @@ mod claude_usage_tests {
         assert_eq!(town.map(|p| p.2).as_deref(), Some("Haverford"));
         assert_eq!(located_place(&json!({"latitude": 40.0, "longitude": -75.3, "city": " ", "locality": ""})), None);
         assert_eq!(located_place(&json!({"city": "Philadelphia"})), None, "no position, no place");
+    }
+
+    #[test]
+    fn codex_limits_from_the_dev_host_become_tiers() {
+        let v = json!({ "accounts": [
+            { "name": "codex-business", "kind": "codex", "plan": "business", "windows": [{ "window": "member-credits", "minutes": null, "usedPercent": 4.27, "resetsAt": 1798761601 }] },
+            { "name": "other", "kind": "gemini", "windows": [{ "window": "primary", "usedPercent": 50.0 }] },
+        ] });
+        let d = codex_host_usage(&v).unwrap();
+        assert_eq!(d["provider"], "Codex");
+        assert_eq!(d["plan"], "business");
+        assert_eq!(d["tiers"].as_array().unwrap().len(), 1);
+        assert_eq!(d["tiers"][0]["label"], "Credits");
+        assert_eq!(d["tiers"][0]["percent"], 4.27);
+        assert_eq!(d["tiers"][0]["resetsAt"], "2027-01-01T00:00:01+00:00");
+        // Two accounts: each tier says whose it is; a plan with windows gets 5h and Weekly.
+        let two = json!({ "accounts": [
+            { "name": "codex-business", "kind": "codex", "windows": [{ "window": "member-credits", "usedPercent": 1.0 }] },
+            { "name": "codex-personal", "kind": "codex", "windows": [{ "window": "primary", "minutes": 300, "usedPercent": 10.0 }, { "window": "secondary", "minutes": 10080, "usedPercent": 20.0 }] },
+        ] });
+        let labels: Vec<String> = codex_host_usage(&two).unwrap()["tiers"].as_array().unwrap().iter().map(|t| t["label"].as_str().unwrap().to_string()).collect();
+        assert_eq!(labels, ["Credits · business", "5h · personal", "Weekly · personal"]);
+        assert!(codex_host_usage(&json!({ "accounts": [] })).is_none());
     }
 
     #[test]

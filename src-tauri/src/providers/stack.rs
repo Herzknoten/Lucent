@@ -394,6 +394,13 @@ pub fn approvals_url(sessions_url: &str, leaf: &str) -> Option<String> {
     base.starts_with("https://").then(|| format!("{base}/approvals/{leaf}"))
 }
 
+/// claude-status's account-limits endpoint beside `/sessions` (build 169): `…/sessions` -> `…/usage`.
+pub fn usage_url(sessions_url: &str) -> Option<String> {
+    let url = sessions_url.trim().split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+    let base = url.strip_suffix("/sessions")?;
+    base.starts_with("https://").then(|| format!("{base}/usage"))
+}
+
 async fn approvals_post(url: &str, leaf: &str, key: Option<&str>, body: Value) -> R<()> {
     let target = approvals_url(url, leaf).ok_or("the Claude sessions URL has no approvals endpoint")?;
     let mut req = CLIENT.post(target).timeout(std::time::Duration::from_secs(8)).json(&body);
