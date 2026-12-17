@@ -898,6 +898,13 @@ export function DockContainer() {
       void ipc.setBarBackdrop(null, window.innerWidth, 0).catch(() => undefined);
     };
   }, [acrylic, dockRadius]);
+  // The acrylic is held back while Windows settles after an unlock or a monitor change: a plain dark bar meanwhile.
+  const [acrylicHeld, setAcrylicHeld] = useState(false);
+  useEffect(() => {
+    void ipc.barBackdropHeld().then(setAcrylicHeld).catch(() => undefined);
+    const off = ipc.onBackdropHeld(setAcrylicHeld);
+    return () => void off.then((f) => f());
+  }, []);
   const snapDy = drag?.kind === "snap" ? drag.dy : 0;
   const ambientVars = Object.fromEntries([0, 1, 2].map((i) => [`--lb-amb-${i + 1}`, ambient[i] ?? ambient[0] ?? "transparent"]));
   const timelineStrip = full && !vertical && settings?.barTimeline !== false;
@@ -1017,7 +1024,7 @@ export function DockContainer() {
     >
       <div
         ref={pillRef}
-        className={`lb-pill pointer-events-auto relative flex items-center${vertical ? " flex-col" : ""}${clear ? " lb-clear" : ""}`}
+        className={`lb-pill pointer-events-auto relative flex items-center${vertical ? " flex-col" : ""}${clear ? " lb-clear" : ""}${acrylic && acrylicHeld ? " lb-acrylic-held" : ""}`}
         data-orient={vertical ? "vertical" : undefined}
         data-full={full ? position : undefined}
         data-outline={settings?.barOutline === false ? "off" : undefined}

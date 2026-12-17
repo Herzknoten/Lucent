@@ -224,6 +224,7 @@ pub fn run() {
             let handler = typed_handler(tauri::generate_handler![
             commands::get_settings,
             commands::set_bar_backdrop,
+            commands::bar_backdrop_held,
             commands::update_settings,
             commands::get_dock_layout,
             commands::set_hit_regions,

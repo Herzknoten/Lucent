@@ -8,10 +8,10 @@
 //! inactive; Windows 11's DWMWA_SYSTEMBACKDROP_TYPE turns flat when its window is not the active one, and this window
 //! never is. With « Transparency effects » off in Windows, it falls back to a solid dark fill, as the taskbar does.
 
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Emitter, WebviewWindow};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, LWA_ALPHA, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    IsWindowVisible, CreateWindowExW, DefWindowProcW, LWA_ALPHA, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
@@ -193,19 +193,46 @@ fn start_keeper(app: &AppHandle) {
             // While DWM is fragile (after a resume, unlock or dwm restart) the acrylic is only ever hidden, never
             // moved or re-stacked: those SetWindowPos calls repeated every ~2 s there (dwm-trace.log, build 110).
             let quiet = super::dwm_guard::quiet();
-            let due = |dock: isize, slot: &Slot| needs_update(dock, slot) && (!quiet || target(dock, slot).is_none());
+            let due = |dock: isize, slot: &Slot| needs_update(dock, slot) && (!quiet || target(dock, slot).is_none() || stranded(dock, slot));
+            // The bar has no acrylic under it though it wants one (held back while DWM is fragile): the page fills
+            // it with a plain dark surface meanwhile.
+            let held = SLOTS.lock().iter().any(|(dock, slot)| target(*dock, slot).is_some() && !unsafe { IsWindowVisible(hwnd_of(slot.window)).as_bool() });
+            if HELD.swap(held, std::sync::atomic::Ordering::Relaxed) != held {
+                let _ = app.emit("backdrop:held", held);
+            }
             if SLOTS.lock().iter().any(|(dock, slot)| due(*dock, slot)) {
                 let _ = app.run_on_main_thread(move || {
                     let quiet = super::dwm_guard::quiet();
                     for (dock, slot) in SLOTS.lock().iter_mut() {
-                        if needs_update(*dock, slot) && (!quiet || target(*dock, slot).is_none()) {
+                        if !needs_update(*dock, slot) {
+                            continue;
+                        }
+                        if !quiet || target(*dock, slot).is_none() {
                             update(*dock, slot);
+                        } else if stranded(*dock, slot) {
+                            // The dock moved (monitors changed right after an unlock) and the acrylic may not follow
+                            // yet: hidden, not left as a dark strip across the screen where the bar used to be
+                            // (Richard, 2026-12-16).
+                            hide(slot);
                         }
                     }
                 });
             }
         });
     });
+}
+
+static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For a page that loads while the acrylic is already held back.
+pub fn held() -> bool {
+    HELD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Showing, but no longer where the bar is.
+fn stranded(dock: isize, slot: &Slot) -> bool {
+    let visible = unsafe { IsWindowVisible(hwnd_of(slot.window)).as_bool() };
+    visible && matches!(target(dock, slot), Some(at) if slot.placed != Some(at))
 }
 
 /// What `slot` should be now: hidden (`None`) or at this screen rect.

@@ -2405,6 +2405,11 @@ html[data-blink="1"] .lb-session-dot[data-state="working"] { opacity: 0.4; }
   box-shadow: none !important;
 }
 
+/* The acrylic window is held back (Windows settling after an unlock or a monitor change): the taskbar's solid dark. */
+[data-theme="windows-dark"] .lb-pill.lb-acrylic-held {
+  background: rgba(28, 28, 28, 0.94) !important;
+}
+
 /* Perf: nothing animates in a window that is slid away or hidden (DataHub sets data-hidden). */
 html[data-hidden="true"] *,
 html[data-hidden="true"] *::before,

@@ -122,6 +122,12 @@ pub fn set_hit_regions(window: WebviewWindow, rects: Vec<HitRect>, capture_all: 
     window_manager::set_hit_regions(window, rects, capture_all, hold, css_width);
 }
 
+/// The acrylic is held back for now (DWM settling): the bar draws its own dark surface.
+#[tauri::command]
+pub fn bar_backdrop_held() -> bool {
+    crate::win32::backdrop::held()
+}
+
 /// « Windows 11 dark »: the taskbar's acrylic under the bar (`rect` in CSS px of a page `css_width` wide), or none.
 #[tauri::command]
 pub fn set_bar_backdrop(app: AppHandle, window: WebviewWindow, rect: Option<[f64; 4]>, css_width: f64, radius: f64) {
