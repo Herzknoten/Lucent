@@ -194,7 +194,10 @@ pub fn run() {
     // Builds run from cargo's `target\` (dev, e2e) never register implicitly; the Settings toggle still does.
     let build_output = std::env::current_exe().map(|p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("target") || c.as_os_str().eq_ignore_ascii_case("debug"))).unwrap_or(true);
     if settings.launch_at_login && !build_output {
-        let _ = win32::set_launch_at_login(true);
+        // It runs schtasks: off the startup path.
+        std::thread::spawn(|| {
+            let _ = win32::set_launch_at_login(true);
+        });
     }
 
     let app = tauri::Builder::default()

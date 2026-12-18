@@ -142,8 +142,8 @@ pub fn arm_exit_watchdog() {
     });
 }
 
-/// Add/remove lucent from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
-pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
+/// Add/remove Herzbar from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+fn set_run_entry(enabled: bool) -> Result<(), String> {
     let subkey = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     let value_name = wide("herzbar");
     unsafe {
@@ -180,6 +180,77 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
 }
 
 /// UTF-16, NUL-terminated.
+const SIGN_IN_TASK: &str = "Herzbar at sign-in";
+
+/// The task Windows runs when this user signs in. Pure: the XML for `exe` and `user` (DOMAIN\name).
+pub fn sign_in_task_xml(exe: &str, user: &str) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Starts Herzbar when you sign in. Turn it off in Herzbar's Settings (Launch at login).</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{exe}</Command></Exec></Actions>
+</Task>"#,
+        user = esc(user),
+        exe = esc(exe),
+    )
+}
+
+fn schtasks(args: &[&str]) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("schtasks.exe").args(args).creation_flags(0x0800_0000).output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().chars().take(160).collect())
+    }
+}
+
+fn register_sign_in_task() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").map_err(|e| e.to_string())?);
+    let xml = sign_in_task_xml(&exe.display().to_string(), &user);
+    let path = std::env::temp_dir().join(format!("herzbar-sign-in-task-{}.xml", std::process::id()));
+    // schtasks reads task XML as UTF-16 with its byte-order mark.
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(xml.encode_utf16().flat_map(|u| u.to_le_bytes()));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let result = schtasks(&["/Create", "/F", "/TN", SIGN_IN_TASK, "/XML", &path.display().to_string()]);
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+/// Start with Windows, or not (build 175). Windows runs the programs of the Run key one after another with a
+/// 30 s wait on each; on Richard's Dell Herzbar's turn came 7 minutes after sign-in (2026-12-16). A sign-in task for
+/// this user starts at once and needs no administrator rights. The Run entry stays only as the fallback when the
+/// task cannot be registered. Slow (it runs schtasks): not on the main thread at startup.
+pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
+    if !enabled {
+        let _ = schtasks(&["/Delete", "/F", "/TN", SIGN_IN_TASK]);
+        return set_run_entry(false);
+    }
+    match register_sign_in_task() {
+        Ok(()) => {
+            exit_log("autostart: sign-in task registered, Run entry removed");
+            set_run_entry(false)
+        }
+        Err(why) => {
+            exit_log(&format!("autostart: sign-in task not registered ({why}); Run entry kept"));
+            set_run_entry(true)
+        }
+    }
+}
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -188,4 +259,22 @@ pub fn wide(s: &str) -> Vec<u16> {
 pub fn from_wide(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])
+}
+
+#[cfg(test)]
+mod autostart_tests {
+    use super::sign_in_task_xml;
+
+    #[test]
+    fn the_sign_in_task_is_for_this_user_only_and_never_elevated() {
+        let xml = sign_in_task_xml(r"C:\Users\R&D\AppData\Local\Herzbar\herzbar.exe", r"DESK\r<i>ch");
+        // The trigger and the principal name the same user: no other account's sign-in starts it.
+        assert_eq!(xml.matches(r"<UserId>DESK\r&lt;i&gt;ch</UserId>").count(), 2);
+        assert!(xml.contains("<LogonTrigger>"));
+        assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+        assert!(xml.contains(r"<Command>C:\Users\R&amp;D\AppData\Local\Herzbar\herzbar.exe</Command>"));
+        // A bar that runs all day: no time limit, and it starts on battery.
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+    }
 }
