@@ -430,6 +430,7 @@ export const ar: Dictionary = {
   "apps.open": "فتح",
   "apps.closeWindow": "إغلاق النافذة",
   "apps.closeWindows": "إغلاق كل النوافذ",
+  "apps.sideBySide": "جنبًا إلى جنب ({count})",
   "apps.pin": "تثبيت في Herzbar",
   "apps.addApp": "إضافة تطبيق…",
   "apps.unpin": "إلغاء التثبيت من Herzbar",

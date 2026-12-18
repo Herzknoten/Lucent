@@ -430,6 +430,7 @@ export const zh: Dictionary = {
   "apps.open": "打开",
   "apps.closeWindow": "关闭窗口",
   "apps.closeWindows": "关闭所有窗口",
+  "apps.sideBySide": "并排 ({count})",
   "apps.pin": "固定到 Herzbar",
   "apps.addApp": "添加应用…",
   "apps.unpin": "从 Herzbar 取消固定",

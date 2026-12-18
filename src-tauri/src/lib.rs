@@ -462,6 +462,7 @@ pub fn run() {
             commands::hung_apps,
             commands::end_hung_app,
             commands::end_app_task,
+            commands::tile_app_windows,
             commands::bug_report_snapshot,
             commands::open_bug_report,
             commands::save_bug_report,

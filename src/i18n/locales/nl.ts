@@ -430,6 +430,7 @@ export const nl: Dictionary = {
   "apps.open": "Openen",
   "apps.closeWindow": "Venster sluiten",
   "apps.closeWindows": "Alle vensters sluiten",
+  "apps.sideBySide": "Naast elkaar ({count})",
   "apps.pin": "Vastmaken aan Herzbar",
   "apps.addApp": "App toevoegen…",
   "apps.unpin": "Losmaken van Herzbar",

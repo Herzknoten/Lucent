@@ -10,7 +10,7 @@
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow as AppWindowIcon, Clock, FolderOpen, OctagonX, Pin, PinOff, Plus, ShieldCheck, UserRound, VolumeX, X } from "lucide-react";
+import { AppWindow as AppWindowIcon, Clock, Columns3, FolderOpen, OctagonX, Pin, PinOff, Plus, ShieldCheck, UserRound, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { Popover } from "../components/ui";
@@ -300,6 +300,15 @@ function AppButton(props: {
           label: t("apps.recentFiles"),
           icon: Clock,
           submenu: recent.map((r) => ({ id: `recent-${r.path}`, label: r.name, onSelect: () => void ipc.openRecent(r.path).catch((e) => onError(errorMessage(e))) })),
+        }]
+      : []),
+    // Richard, 2026-12-18: four or five Claude windows across the ultrawide; Windows' own layouts stop at three.
+    ...(running && app.windows.length > 1
+      ? [{
+          id: "side-by-side",
+          label: t("apps.sideBySide", { count: app.windows.length }),
+          icon: Columns3,
+          onSelect: () => void ipc.tileAppWindows(app.windows.map((w) => w.hwnd)).catch((e) => onError(errorMessage(e))),
         }]
       : []),
     ...(running

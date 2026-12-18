@@ -121,6 +121,8 @@ export const ipc = {
   focusAppWindow: (hwnd: number) => invoke<void>("focus_app_window", { hwnd }),
   closeAppWindow: (hwnd: number) => invoke<void>("close_app_window", { hwnd }),
   endAppTask: (hwnds: number[]) => invoke<void>("end_app_task", { hwnds }),
+  /** That app's windows as equal columns on this bar's screen; resolves to how many were placed. */
+  tileAppWindows: (hwnds: number[]) => invoke<number>("tile_app_windows", { hwnds }),
   /** Main dock only: lone Windows key -> `search:open` (hook installed) or Start (removed). */
   setWinKeySearch: (enabled: boolean) => invoke<void>("set_win_key_search", { enabled }),
   /** The page handled lone Windows key press `press`: without it the backend gives the key back to Windows. */

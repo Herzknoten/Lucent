@@ -430,6 +430,7 @@ export const ko: Dictionary = {
   "apps.open": "열기",
   "apps.closeWindow": "창 닫기",
   "apps.closeWindows": "모든 창 닫기",
+  "apps.sideBySide": "나란히 배치 ({count})",
   "apps.pin": "Herzbar에 고정",
   "apps.addApp": "앱 추가…",
   "apps.unpin": "Herzbar에서 고정 해제",
