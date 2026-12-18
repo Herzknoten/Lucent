@@ -342,6 +342,14 @@ export const ipc = {
   stickySetOnTop: (id: string, onTop: boolean) => invoke<Sticky[]>("sticky_set_on_top", { id, onTop }),
   stickyRestore: () => invoke<void>("sticky_restore"),
   displayConfirm: () => invoke<void>("display_confirm"),
+  /** Slide `b` along the edge it shares with `a` until the marked pixels meet (undoes itself unless confirmed). */
+  displayAlign: (a: string, b: string, markA: number, markB: number) => invoke<void>("display_align", { a, b, markA, markB }),
+  /** Show the two guide lines for the pair (no marks: the middle of the shared edge). */
+  displayAlignGuides: (a: string, b: string, markA: number | null, markB: number | null) => invoke<AlignPair>("display_align_guides", { a, b, markA, markB }),
+  displayAlignGuidesHide: () => invoke<void>("display_align_guides_hide"),
+  /** A layout is remembered for the displays connected now and differs from the current one. */
+  displayLayoutSaved: () => invoke<boolean>("display_layout_saved"),
+  displayLayoutRestore: () => invoke<void>("display_layout_restore"),
   displayRevert: () => invoke<void>("display_revert"),
   bluetoothAudioConnect: (id: string, connect: boolean) => invoke<number>("bluetooth_audio_connect", { id, connect }),
   virtualDesktops: () => invoke<Desktops>("virtual_desktops"),
@@ -624,6 +632,14 @@ export interface DisplayMonitor {
   hdrOn: boolean;
   brightnessId: string | null;
   brightness: number | null;
+}
+export interface AlignPair {
+  sideways: boolean;
+  lenA: number;
+  lenB: number;
+  markA: number;
+  markB: number;
+  lines: [number, number, number, number][];
 }
 export interface DisplaysState {
   monitors: DisplayMonitor[];

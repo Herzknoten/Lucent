@@ -19,6 +19,7 @@ pub mod audio_viz;
 pub mod audio;
 pub mod av_mixer;
 pub mod battery;
+pub mod align_guides;
 pub mod display_align;
 pub mod displays;
 pub mod dpapi;

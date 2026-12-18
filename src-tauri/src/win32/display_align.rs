@@ -134,6 +134,37 @@ pub fn plan(layout: &[Rect], a: usize, b: usize, primary: usize, mark_a: i32, ma
     }
 }
 
+/// The two guide lines shown while lining up: one on each display, each starting at the shared edge at its own mark
+/// and running a sixth of its display's width (or height) into it, `thick` px thick. He nudges one until both look
+/// like a single straight line across the bezels.
+pub fn guides(a: Rect, b: Rect, side: Side, mark_a: i32, mark_b: i32, thick: i32) -> [Rect; 2] {
+    let line = |r: Rect, mark: i32, toward: Side| -> Rect {
+        if toward.sideways() {
+            let len = (r.w / 6).max(160).min(r.w);
+            let x = if toward == Side::Right { r.right() - len } else { r.x };
+            Rect { x, y: (r.y + mark - thick / 2).clamp(r.y, r.bottom() - thick), w: len, h: thick }
+        } else {
+            let len = (r.h / 6).max(160).min(r.h);
+            let y = if toward == Side::Below { r.bottom() - len } else { r.y };
+            Rect { x: (r.x + mark - thick / 2).clamp(r.x, r.right() - thick), y, w: thick, h: len }
+        }
+    };
+    let back = match side {
+        Side::Right => Side::Left,
+        Side::Left => Side::Right,
+        Side::Below => Side::Above,
+        Side::Above => Side::Below,
+    };
+    [line(a, mark_a, side), line(b, mark_b, back)]
+}
+
+/// Marks to start from: the middle of the stretch of edge the two displays share now (both lines at one height, so
+/// applying them unchanged moves nothing).
+pub fn start_marks(a: Rect, b: Rect, side: Side) -> (i32, i32) {
+    let mid = if side.sideways() { (a.y.max(b.y) + a.bottom().min(b.bottom())) / 2 } else { (a.x.max(b.x) + a.right().min(b.right())) / 2 };
+    if side.sideways() { (mid - a.y, mid - b.y) } else { (mid - a.x, mid - b.x) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +240,25 @@ mod tests {
         assert_eq!(problem(&[LAPTOP, Rect { x: 100, y: 100, w: 500, h: 500 }]), Some("two displays would overlap"));
         assert_eq!(problem(&[LAPTOP, Rect { x: 9000, y: 0, w: 500, h: 500 }]), Some("a display would be left apart from the others"));
         assert_eq!(plan(&layout, 0, 2, 0, 0, 0).err(), Some("these two displays do not share an edge"));
+    }
+
+    #[test]
+    fn the_guides_start_at_the_shared_edge_on_both_displays() {
+        let (ma, mb) = start_marks(LAPTOP, WIDE, Side::Right);
+        assert_eq!((ma, mb), (720, 720));
+        // Unchanged start marks move nothing.
+        assert_eq!(aligned(LAPTOP, WIDE, Side::Right, ma, mb), WIDE);
+        let [ga, gb] = guides(LAPTOP, WIDE, Side::Right, 900, 300, 6);
+        // On the laptop the line ends at its right edge; on the monitor it starts at its left edge.
+        assert_eq!(ga, Rect { x: 2560 - 426, y: 897, w: 426, h: 6 });
+        assert_eq!(gb, Rect { x: 2560, y: 297, w: 573, h: 6 });
+        // Below: vertical lines meeting at the laptop's bottom edge.
+        let below = Rect { x: 320, y: 1600, w: 1920, h: 1080 };
+        let [ga, gb] = guides(LAPTOP, below, Side::Below, 1280, 960, 6);
+        assert_eq!(ga, Rect { x: 1277, y: 1600 - 266, w: 6, h: 266 });
+        assert_eq!(gb, Rect { x: 1277, y: 1600, w: 6, h: 180 });
+        // A mark at the very end keeps the whole line on its display.
+        let [ga, _] = guides(LAPTOP, WIDE, Side::Right, 1600, 0, 6);
+        assert_eq!(ga.y + ga.h, 1600);
     }
 }

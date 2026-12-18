@@ -5,11 +5,11 @@
  * refresh rate, rotation, HDR, main monitor, turn off). Display layout changes undo themselves after 15 s unless
  * kept. Build 109 (Richard, 2026-12-13: « ui is terrible for the newly made stuff »): rebuilt on panelKit.
  */
-import { Camera, CameraOff, Contrast, Info, Monitor as MonitorIcon, Moon, RotateCcw, Settings, Sun } from "lucide-react";
+import { AlignVerticalJustifyCenter, Camera, CameraOff, Contrast, Info, Monitor as MonitorIcon, Moon, RotateCcw, Settings, Sun } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc } from "../lib/ipc";
-import type { BrightnessSchedule, DisplayMonitor, DisplaysState, MonitorDetails } from "../lib/ipc";
+import type { AlignPair, BrightnessSchedule, DisplayMonitor, DisplaysState, MonitorDetails } from "../lib/ipc";
 import { Disclosure, Divider, EmptyNote, GhostButton, PanelCard, Segmented, Select, SettingRow, SliderRow, Switch } from "./panelKit";
 
 const iconBtn = "lb-icon-btn lb-focus h-6 w-6";
@@ -314,6 +314,117 @@ function BrightnessCard({ linkable, linked, setLinked }: { linkable: boolean; li
   );
 }
 
+/** Pairs of displays that share part of an edge: the main (or first) one stays, the other is the one that slides. */
+export function adjacentPairs(monitors: DisplayMonitor[]): [DisplayMonitor, DisplayMonitor][] {
+  const span = (a0: number, a1: number, b0: number, b1: number) => Math.min(a1, b1) - Math.max(a0, b0);
+  const out: [DisplayMonitor, DisplayMonitor][] = [];
+  for (let i = 0; i < monitors.length; i++) {
+    for (let j = i + 1; j < monitors.length; j++) {
+      const [a, b] = [monitors[i], monitors[j]];
+      const rows = span(a.y, a.y + a.height, b.y, b.y + b.height) > 0;
+      const cols = span(a.x, a.x + a.width, b.x, b.x + b.width) > 0;
+      const touch = (rows && (b.x === a.x + a.width || b.x + b.width === a.x)) || (cols && (b.y === a.y + a.height || b.y + b.height === a.y));
+      if (touch) out.push(b.primary ? [b, a] : [a, b]);
+    }
+  }
+  return out;
+}
+
+/** « Line up displays » (after the Mac app Dispa): two guide lines at the shared edge, one per screen; he nudges the
+ *  second until both look like one straight line across the bezels, and the second display is slid to match. */
+function AlignCard({ state, busy, act }: { state: DisplaysState; busy: boolean; act: (p: Promise<unknown>) => void }) {
+  const pairs = adjacentPairs(state.monitors);
+  const [picked, setPicked] = useState<[string, string] | null>(null);
+  const [pair, setPair] = useState<AlignPair | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const box = useRef<HTMLDivElement | null>(null);
+  const layoutKey = state.monitors.map((m) => `${m.device}:${m.x},${m.y},${m.width},${m.height}`).join("|");
+  useEffect(() => {
+    void ipc.displayLayoutSaved().then(setSaved).catch(() => undefined);
+  }, [layoutKey, state.pending]);
+  // The lines never outlive the card.
+  useEffect(() => () => void ipc.displayAlignGuidesHide().catch(() => undefined), []);
+
+  const show = (a: string, b: string, markA: number | null, markB: number | null) =>
+    ipc
+      .displayAlignGuides(a, b, markA, markB)
+      .then((p) => {
+        setPair(p);
+        setError(null);
+      })
+      .catch((e) => setError(errorMessage(e)));
+  const start = (a: DisplayMonitor, b: DisplayMonitor) => {
+    setPicked([a.device, b.device]);
+    void show(a.device, b.device, null, null).then(() => box.current?.focus());
+  };
+  const stop = () => {
+    setPicked(null);
+    setPair(null);
+    void ipc.displayAlignGuidesHide().catch(() => undefined);
+  };
+  const nudge = (by: number) => {
+    if (picked && pair) void show(picked[0], picked[1], pair.markA, pair.markB + by);
+  };
+  const apply = () => {
+    if (!picked || !pair) return;
+    act(ipc.displayAlign(picked[0], picked[1], pair.markA, pair.markB));
+    stop();
+  };
+  const onKey = (e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 10 : 1;
+    if (e.key === "ArrowUp" || e.key === "ArrowLeft") nudge(-step);
+    else if (e.key === "ArrowDown" || e.key === "ArrowRight") nudge(step);
+    else if (e.key === "Enter") apply();
+    else if (e.key === "Escape") stop();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  if (pairs.length === 0) return null;
+  const name = (device: string) => state.monitors.find((m) => m.device === device)?.name ?? device;
+  return (
+    <PanelCard testId="av-align" icon={<AlignVerticalJustifyCenter size={14} />} title="Line up displays" subtitle="Pointer crosses where the screens meet">
+      {!picked && (
+        <div className="flex flex-wrap gap-1">
+          {pairs.map(([a, b]) => (
+            <GhostButton key={`${a.device}|${b.device}`} testId="av-align-pair" disabled={busy || state.pending > 0} onClick={() => start(a, b)}>
+              {a.name} ↔ {b.name}
+            </GhostButton>
+          ))}
+          {saved && (
+            <GhostButton testId="av-align-restore" tone="accent" disabled={busy || state.pending > 0} title="Put these displays back where you last kept them" onClick={() => act(ipc.displayLayoutRestore())}>
+              <RotateCcw size={11} />
+              Restore saved layout
+            </GhostButton>
+          )}
+        </div>
+      )}
+      {picked && (
+        <div ref={box} tabIndex={0} className="lb-focus flex flex-col gap-1.5 rounded-md outline-none" onKeyDown={onKey} onWheel={(e) => nudge(e.deltaY > 0 ? 1 : -1)} data-testid="av-align-box">
+          <span className="text-[11px] leading-snug lb-muted">
+            An amber line is on each screen at the edge they share. Move the one on {name(picked[1])} until both look like one straight line, then apply. Arrow keys or scroll move it 1 px, Shift 10 px.
+          </span>
+          {pair && <span className="text-[10.5px] tabular-nums lb-faint">{`Line at ${pair.markB} of ${pair.lenB} px`}</span>}
+          <div className="flex flex-wrap items-center gap-1">
+            {[-10, -1, 1, 10].map((by) => (
+              <GhostButton key={by} disabled={!pair} onClick={() => nudge(by)}>
+                {by > 0 ? `+${by}` : by}
+              </GhostButton>
+            ))}
+            <span className="flex-1" />
+            <GhostButton onClick={stop}>Cancel</GhostButton>
+            <GhostButton tone="accent" testId="av-align-apply" disabled={!pair || busy} onClick={apply}>
+              Apply
+            </GhostButton>
+          </div>
+        </div>
+      )}
+      {error && <EmptyNote>{error}</EmptyNote>}
+    </PanelCard>
+  );
+}
+
 function MonitorCard({ m, state, busy, act, setBrightness }: { m: DisplayMonitor; state: DisplaysState; busy: boolean; act: (p: Promise<unknown>) => void; setBrightness: (m: DisplayMonitor, v: number) => void }) {
   const { t } = useI18n();
   const res = `${m.width}x${m.height}`;
@@ -475,6 +586,7 @@ export function Displays({ open, openPage }: { open: boolean; openPage: (uri: st
       )}
       {header}
       {state && state.monitors.some((m) => m.brightnessId) && <BrightnessCard linkable={state.monitors.filter((m) => m.brightnessId).length > 1} linked={linked} setLinked={setLinked} />}
+      {state && state.monitors.length > 1 && <AlignCard state={state} busy={busy} act={act} />}
       {state?.monitors.map((m) => <MonitorCard key={m.device} m={m} state={state} busy={busy} act={act} setBrightness={setBrightness} />)}
     </>
   );

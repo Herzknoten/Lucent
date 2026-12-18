@@ -415,6 +415,118 @@ fn set_positions_raw(positions: &[(String, i32, i32)]) -> Result<(), String> {
     if r == DISP_CHANGE_SUCCESSFUL { Ok(()) } else { Err(format!("Windows refused the layout ({})", r.0)) }
 }
 
+fn layout_now() -> (Vec<(String, DEVMODEW)>, Vec<super::display_align::Rect>) {
+    let current = positions_now();
+    let layout = current
+        .iter()
+        .map(|(_, dm)| unsafe {
+            super::display_align::Rect { x: dm.Anonymous1.Anonymous2.dmPosition.x, y: dm.Anonymous1.Anonymous2.dmPosition.y, w: dm.dmPelsWidth as i32, h: dm.dmPelsHeight as i32 }
+        })
+        .collect();
+    (current, layout)
+}
+
+/// What the page needs to draw the lining-up controls for a pair.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlignPair {
+    /// The pointer crosses sideways (marks are heights) or up and down (marks are x positions).
+    pub sideways: bool,
+    /// How far each mark can go: the length of that display's edge.
+    pub len_a: i32,
+    pub len_b: i32,
+    pub mark_a: i32,
+    pub mark_b: i32,
+    /// The two guide lines to show (x, y, w, h), physical px.
+    pub lines: [[i32; 4]; 2],
+}
+
+/// The pair's shared edge and the guide lines for these marks (`None` marks: the middle of what they share now).
+pub fn align_pair(a: &str, b: &str, marks: Option<(i32, i32)>) -> Result<AlignPair, String> {
+    use super::display_align::{guides, side_of, start_marks};
+    let (current, layout) = layout_now();
+    let index = |name: &str| current.iter().position(|(d, _)| d.eq_ignore_ascii_case(name)).ok_or("unknown display".to_string());
+    let (ra, rb) = (layout[index(a)?], layout[index(b)?]);
+    let side = side_of(ra, rb).ok_or("these two displays do not share an edge")?;
+    let (len_a, len_b) = if side.sideways() { (ra.h, rb.h) } else { (ra.w, rb.w) };
+    let (mark_a, mark_b) = marks.unwrap_or_else(|| start_marks(ra, rb, side));
+    let (mark_a, mark_b) = (mark_a.clamp(0, len_a - 1), mark_b.clamp(0, len_b - 1));
+    // Thicker on a denser screen, so both lines look about as thick: 1/360 of the display's short side.
+    let thick = (ra.w.min(ra.h).min(rb.w.min(rb.h)) / 360).max(3);
+    let lines = guides(ra, rb, side, mark_a, mark_b, thick).map(|r| [r.x, r.y, r.w, r.h]);
+    Ok(AlignPair { sideways: side.sideways(), len_a, len_b, mark_a, mark_b, lines })
+}
+
+/// One remembered display: by name and size (the GDI device name changes with the port).
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct SavedDisplay {
+    pub name: String,
+    pub w: i32,
+    pub h: i32,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// The set of displays a saved layout is for, in any order.
+pub fn layout_key(displays: &[SavedDisplay]) -> String {
+    let mut ids: Vec<String> = displays.iter().map(|d| format!("{}@{}x{}", d.name.trim().to_ascii_lowercase(), d.w, d.h)).collect();
+    ids.sort();
+    ids.join("|")
+}
+
+/// Where each current display goes under `saved`, or `None` when the saved layout is for other displays, two of
+/// them cannot be told apart, or it is what is there already.
+pub fn restore_plan(now: &[(String, SavedDisplay)], saved: &[SavedDisplay]) -> Option<Vec<(String, i32, i32)>> {
+    let current: Vec<SavedDisplay> = now.iter().map(|(_, d)| d.clone()).collect();
+    if layout_key(&current) != layout_key(saved) {
+        return None;
+    }
+    let same = |a: &SavedDisplay, b: &SavedDisplay| a.name.trim().eq_ignore_ascii_case(b.name.trim()) && a.w == b.w && a.h == b.h;
+    let mut out = Vec::new();
+    for (device, d) in now {
+        let mut matches = saved.iter().filter(|s| same(s, d));
+        let s = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        out.push((device.clone(), s.x, s.y));
+    }
+    let unchanged = now.iter().zip(&out).all(|((_, d), (_, x, y))| d.x == *x && d.y == *y);
+    (!unchanged).then_some(out)
+}
+
+/// The displays as they are, for saving and for comparing with a saved layout.
+pub fn layout_snapshot() -> Vec<(String, SavedDisplay)> {
+    let names = state().monitors;
+    let (current, layout) = layout_now();
+    current
+        .iter()
+        .zip(layout)
+        .map(|((device, _), r)| {
+            let name = names.iter().find(|m| m.device.eq_ignore_ascii_case(device)).map(|m| m.name.clone()).unwrap_or_else(|| device.clone());
+            (device.clone(), SavedDisplay { name, w: r.w, h: r.h, x: r.x, y: r.y })
+        })
+        .collect()
+}
+
+/// Puts a saved layout back (checked, and undone after `REVERT_AFTER` unless confirmed).
+pub fn restore(saved: &[SavedDisplay]) -> Result<(), String> {
+    use super::display_align::{Rect, problem};
+    let now = layout_snapshot();
+    let after = restore_plan(&now, saved).ok_or("the saved layout is for other displays, or is already in place")?;
+    let rects: Vec<Rect> = now.iter().zip(&after).map(|((_, d), (_, x, y))| Rect { x: *x, y: *y, w: d.w, h: d.h }).collect();
+    if let Some(why) = problem(&rects) {
+        return Err(why.to_string());
+    }
+    let before: Vec<(String, i32, i32)> = now.iter().map(|(dev, d)| (dev.clone(), d.x, d.y)).collect();
+    set_positions_raw(&after)?;
+    super::exit_log(&format!("display layout restored: {after:?} (was {before:?})"));
+    arm(Box::new(move || {
+        let _ = set_positions_raw(&before);
+    }));
+    Ok(())
+}
+
 /// Slides display `b` along the edge it shares with display `a` until `mark_b` on it meets `mark_a` (pixels along
 /// that edge, each counted from its own display's top or left). Checked before anything is applied; undoes itself
 /// after `REVERT_AFTER` unless confirmed, like every other layout change here.
@@ -526,6 +638,7 @@ pub fn set_hdr(device: &str, on: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{path_index, shift_for_primary, tidy_resolutions};
+    use super::{SavedDisplay, restore_plan};
     use windows::Win32::Foundation::LUID;
 
     #[test]
@@ -549,5 +662,24 @@ mod tests {
     fn primary_moves_to_origin_and_keeps_layout() {
         let p = [(0, 0), (2560, 0), (-1920, 200)];
         assert_eq!(shift_for_primary(&p, 2560, 0), vec![(-2560, 0), (0, 0), (-4480, 200)]);
+    }
+
+    #[test]
+    fn a_saved_layout_goes_back_only_onto_the_same_displays() {
+        let d = |name: &str, w, h, x, y| SavedDisplay { name: name.into(), w, h, x, y };
+        let saved = vec![d("Laptop", 2560, 1600, 0, 0), d("DELL U2725QE", 3840, 2160, 2560, -700)];
+        // Same two displays on other ports and in another order, the monitor back at the top.
+        let now = vec![("\\\\.\\DISPLAY5".to_string(), d("dell u2725qe", 3840, 2160, 2560, 0)), ("\\\\.\\DISPLAY1".to_string(), d("Laptop", 2560, 1600, 0, 0))];
+        assert_eq!(restore_plan(&now, &saved), Some(vec![("\\\\.\\DISPLAY5".to_string(), 2560, -700), ("\\\\.\\DISPLAY1".to_string(), 0, 0)]));
+        // Already in place: nothing to do.
+        let there = vec![("a".to_string(), saved[0].clone()), ("b".to_string(), saved[1].clone())];
+        assert_eq!(restore_plan(&there, &saved), None);
+        // Another monitor, or one more: not this layout.
+        assert_eq!(restore_plan(&[("a".to_string(), d("Laptop", 2560, 1600, 0, 0)), ("b".to_string(), d("AW3423DWF", 3440, 1440, 2560, 0))], &saved), None);
+        assert_eq!(restore_plan(&[("a".to_string(), d("Laptop", 2560, 1600, 0, 0))], &saved), None);
+        // Two displays that cannot be told apart: left alone.
+        let twins = vec![d("U2720QM", 3840, 2160, 0, 0), d("U2720QM", 3840, 2160, 3840, 300)];
+        let now = vec![("a".to_string(), d("U2720QM", 3840, 2160, 0, 0)), ("b".to_string(), d("U2720QM", 3840, 2160, 3840, 0))];
+        assert_eq!(restore_plan(&now, &twins), None);
     }
 }

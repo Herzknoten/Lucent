@@ -2428,9 +2428,53 @@ pub async fn display_detach(device: String) -> Result<(), String> {
     blocking(move || crate::win32::displays::detach(&device)).await
 }
 
+/// Keeps the last display change, and remembers the layout for this set of displays.
 #[tauri::command]
-pub fn display_confirm() {
+pub async fn display_confirm(state: State<'_, AppState>) -> Result<(), String> {
     crate::win32::displays::confirm();
+    let now = blocking(|| Ok(crate::win32::displays::layout_snapshot())).await?;
+    let displays: Vec<crate::win32::displays::SavedDisplay> = now.into_iter().map(|(_, d)| d).collect();
+    if displays.len() > 1 {
+        let mut all: serde_json::Map<String, Value> = state.db.kv_get("display_layouts").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+        all.insert(crate::win32::displays::layout_key(&displays), serde_json::to_value(&displays).map_err(|e| e.to_string())?);
+        let _ = state.db.kv_set("display_layouts", &Value::Object(all).to_string());
+    }
+    Ok(())
+}
+
+fn saved_layout(state: &State<'_, AppState>, now: &[(String, crate::win32::displays::SavedDisplay)]) -> Option<Vec<crate::win32::displays::SavedDisplay>> {
+    let all: serde_json::Map<String, Value> = state.db.kv_get("display_layouts").and_then(|j| serde_json::from_str(&j).ok())?;
+    let displays: Vec<crate::win32::displays::SavedDisplay> = now.iter().map(|(_, d)| d.clone()).collect();
+    serde_json::from_value(all.get(&crate::win32::displays::layout_key(&displays))?.clone()).ok()
+}
+
+/// True when a layout is remembered for the displays connected now and it differs from how they sit.
+#[tauri::command]
+pub async fn display_layout_saved(state: State<'_, AppState>) -> Result<bool, String> {
+    let now = blocking(|| Ok(crate::win32::displays::layout_snapshot())).await?;
+    Ok(saved_layout(&state, &now).is_some_and(|saved| crate::win32::displays::restore_plan(&now, &saved).is_some()))
+}
+
+/// Puts the remembered layout back (undoes itself unless confirmed).
+#[tauri::command]
+pub async fn display_layout_restore(state: State<'_, AppState>) -> Result<(), String> {
+    let now = blocking(|| Ok(crate::win32::displays::layout_snapshot())).await?;
+    let saved = saved_layout(&state, &now).ok_or("no layout is saved for these displays")?;
+    blocking(move || crate::win32::displays::restore(&saved)).await
+}
+
+/// The guide lines for lining `b` up with `a`, shown at these marks (none: the middle of the shared edge).
+#[tauri::command]
+pub async fn display_align_guides(app: AppHandle, a: String, b: String, mark_a: Option<i32>, mark_b: Option<i32>) -> Result<crate::win32::displays::AlignPair, String> {
+    let pair = blocking(move || crate::win32::displays::align_pair(&a, &b, mark_a.zip(mark_b))).await?;
+    let lines = pair.lines.map(|[x, y, w, h]| crate::win32::display_align::Rect { x, y, w, h });
+    app.run_on_main_thread(move || crate::win32::align_guides::show(lines)).map_err(|e| e.to_string())?;
+    Ok(pair)
+}
+
+#[tauri::command]
+pub fn display_align_guides_hide(app: AppHandle) {
+    let _ = app.run_on_main_thread(crate::win32::align_guides::hide);
 }
 
 #[tauri::command]
