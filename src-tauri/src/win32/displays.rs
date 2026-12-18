@@ -396,6 +396,51 @@ fn set_primary_raw(device: &str) -> Result<(), String> {
     if r == DISP_CHANGE_SUCCESSFUL { Ok(()) } else { Err(format!("Windows refused the main display ({})", r.0)) }
 }
 
+fn positions_now() -> Vec<(String, DEVMODEW)> {
+    attached_devices().iter().filter_map(|(d, _)| Some((d.clone(), current_mode(d)?))).collect()
+}
+
+/// Moves each named display to its position (physical px), all in one change.
+fn set_positions_raw(positions: &[(String, i32, i32)]) -> Result<(), String> {
+    let current = positions_now();
+    for (device, x, y) in positions {
+        let (_, dm) = current.iter().find(|(d, _)| d.eq_ignore_ascii_case(device)).ok_or("unknown display")?;
+        let mut dm = *dm;
+        dm.Anonymous1.Anonymous2.dmPosition.x = *x;
+        dm.Anonymous1.Anonymous2.dmPosition.y = *y;
+        dm.dmFields = DM_POSITION;
+        apply(device, &dm, CDS_UPDATEREGISTRY | CDS_NORESET)?;
+    }
+    let r = unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None) };
+    if r == DISP_CHANGE_SUCCESSFUL { Ok(()) } else { Err(format!("Windows refused the layout ({})", r.0)) }
+}
+
+/// Slides display `b` along the edge it shares with display `a` until `mark_b` on it meets `mark_a` (pixels along
+/// that edge, each counted from its own display's top or left). Checked before anything is applied; undoes itself
+/// after `REVERT_AFTER` unless confirmed, like every other layout change here.
+pub fn align(a: &str, b: &str, mark_a: i32, mark_b: i32) -> Result<(), String> {
+    use super::display_align::{Rect, plan};
+    let current = positions_now();
+    let primary_name = attached_devices().into_iter().find(|(_, p)| *p).map(|(d, _)| d).ok_or("no main display")?;
+    let index = |name: &str| current.iter().position(|(d, _)| d.eq_ignore_ascii_case(name)).ok_or("unknown display".to_string());
+    let layout: Vec<Rect> = current
+        .iter()
+        .map(|(_, dm)| unsafe { Rect { x: dm.Anonymous1.Anonymous2.dmPosition.x, y: dm.Anonymous1.Anonymous2.dmPosition.y, w: dm.dmPelsWidth as i32, h: dm.dmPelsHeight as i32 } })
+        .collect();
+    let next = plan(&layout, index(a)?, index(b)?, index(&primary_name)?, mark_a, mark_b)?;
+    let before: Vec<(String, i32, i32)> = current.iter().zip(&layout).map(|((d, _), r)| (d.clone(), r.x, r.y)).collect();
+    let after: Vec<(String, i32, i32)> = current.iter().zip(&next).map(|((d, _), r)| (d.clone(), r.x, r.y)).collect();
+    if before == after {
+        return Ok(());
+    }
+    set_positions_raw(&after)?;
+    super::exit_log(&format!("display align: {after:?} (was {before:?})"));
+    arm(Box::new(move || {
+        let _ = set_positions_raw(&before);
+    }));
+    Ok(())
+}
+
 pub fn set_primary(device: &str) -> Result<(), String> {
     let old = attached_devices().into_iter().find(|(_, primary)| *primary).map(|(d, _)| d);
     set_primary_raw(device)?;

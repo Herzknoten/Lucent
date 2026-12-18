@@ -411,6 +411,7 @@ pub fn run() {
             commands::display_set_orientation,
             commands::display_set_topology,
             commands::display_set_primary,
+            commands::display_align,
             commands::display_set_hdr,
             commands::display_detach,
             commands::sticky_list,

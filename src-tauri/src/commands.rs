@@ -2406,6 +2406,12 @@ pub async fn display_set_topology(topology: String) -> Result<(), String> {
     blocking(move || crate::win32::displays::set_topology(&topology)).await
 }
 
+/// Slide display `b` along the edge it shares with `a` until the two marked pixels meet (undoes itself unless confirmed).
+#[tauri::command]
+pub async fn display_align(a: String, b: String, mark_a: i32, mark_b: i32) -> Result<(), String> {
+    blocking(move || crate::win32::displays::align(&a, &b, mark_a, mark_b)).await
+}
+
 #[tauri::command]
 pub async fn display_set_primary(device: String) -> Result<(), String> {
     blocking(move || crate::win32::displays::set_primary(&device)).await
