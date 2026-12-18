@@ -46,7 +46,7 @@ export function ScreenTimeWidget({ span }: WidgetProps) {
     <>
       <WidgetCard span={span} cardRef={ref} title={t("widget.screen-time.name")} onClick={() => !preview && setOpen((o) => !o)}>
         <div className="flex h-full w-full items-center gap-2">
-          <Hourglass size={18} className="shrink-0" style={{ color: "var(--lb-accent)" }} />
+          <Hourglass size={16} className="shrink-0" style={{ color: "var(--lb-accent)" }} />
           <div className="min-w-0 shrink-0 leading-tight">
             <div className="whitespace-nowrap lb-muted" style={{ fontSize: "var(--lb-small)" }}>
               {focus?.score != null ? `Focus ${focus.score}` : span === "1x1" ? t("screenTime.short") : t("screenTime.label")}

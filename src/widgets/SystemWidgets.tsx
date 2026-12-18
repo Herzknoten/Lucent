@@ -58,7 +58,7 @@ function TogglePill(props: { icon: LucideIcon; label: string; on: boolean | null
         opacity: busy ? 0.6 : 1,
       }}
     >
-      <Icon size={15} strokeWidth={2.2} />
+      <Icon size={16} strokeWidth={2.2} />
       {showLabel && <span className="max-w-full truncate px-0.5" style={{ fontSize: "calc(var(--lb-small) - 1px)", lineHeight: 1.1 }}>{label}</span>}
     </button>
   );

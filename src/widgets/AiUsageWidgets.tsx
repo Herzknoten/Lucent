@@ -132,25 +132,35 @@ function BurnChart({ id, tier, now }: { id: ProviderId; tier: UsageTier; now: nu
 
 // ------------------------------------------------------------ tile
 
+/** "1h 59m" → "2h", "2d 23h" → "3d": the reset time to one unit, for the tile that also carries Codex. */
+export function coarseReset(label: string): string {
+  const m = /^(\d+)([dh])\s+(\d+)([hm])$/.exec(label.trim());
+  if (!m) return label;
+  const up = m[2] === "d" ? Number(m[3]) >= 12 : Number(m[3]) >= 30;
+  return `${Number(m[1]) + (up ? 1 : 0)}${m[2]}`;
+}
+
 function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?: string; bare?: boolean }) {
   const { tier, now, long, balance, bare } = props;
   const i18n = useI18n();
   // Tier labels arrive from the backend in English; known tiers are localized by key.
   const label = i18n.td(`tier.${tier.key}`, tier.label);
   const pace = aheadOfPace(tier, now);
-  const reset = balance ?? resetLabel(tier, now, long, i18n);
+  const full = balance ?? resetLabel(tier, now, long, i18n);
+  const reset = bare && full && !balance ? coarseReset(full) : full;
   return (
-    <div className="flex min-w-0 items-center gap-1.5" style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
-      <span className="w-[44px] shrink-0 truncate lb-muted">{label}</span>
-      {/* No room for the bar when the tile also carries Codex: the words and numbers stay. */}
-      {bare ? <span className="flex-1" /> : <ProgressBar value={tier.percent} color={usageColor(tier.percent, `var(--lb-usage-ok, ${GREEN})`)} height={4} className="min-w-[14px] flex-1" />}
+    <div className={`flex min-w-0 items-center ${bare ? "gap-1" : "gap-1.5"}`} style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
+      {/* With Codex beside it (bare) nothing has a fixed width: on the compact bar the fixed columns pushed the
+          percentage into the Codex label (build 180). The label gives way first. */}
+      <span className={`truncate lb-muted ${bare ? "min-w-0 flex-1" : "w-[44px] shrink-0"}`}>{label}</span>
+      {bare ? null : <ProgressBar value={tier.percent} color={usageColor(tier.percent, `var(--lb-usage-ok, ${GREEN})`)} height={4} className="min-w-[14px] flex-1" />}
       {pace && (
         <span className="shrink-0" title={i18n.t("ai.pace")}>
           <AlertTriangle size={9} style={{ color: "var(--lb-amber)" }} />
         </span>
       )}
       {reset && <span className="shrink-0 tabular-nums lb-faint">{reset}</span>}
-      <span className="w-[32px] shrink-0 whitespace-nowrap text-end font-bold tabular-nums">{formatPercent(tier.percent)}</span>
+      <span className={`shrink-0 whitespace-nowrap text-end font-bold tabular-nums ${bare ? "" : "w-[32px]"}`}>{formatPercent(tier.percent)}</span>
     </div>
   );
 }
@@ -308,7 +318,7 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
     // The 2-wide tile has no room for the mark, the bars and a Codex column: the mark and bars go.
     const tight = !!codexTop && span !== "3x1";
     body = (
-      <div className="flex w-full min-w-0 items-center gap-2">
+      <div className={`flex w-full min-w-0 items-center ${tight ? "gap-1.5" : "gap-2"}`}>
         {!tight && glyph}
         <div className="flex min-w-0 flex-1 flex-col justify-center gap-[3px]">
           {tiers.length < 2 && (
@@ -323,7 +333,7 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
         </div>
         {codexTop && (
           <div
-            className="flex shrink-0 flex-col items-end justify-center gap-[3px] border-l pl-2"
+            className="flex shrink-0 flex-col items-end justify-center gap-[3px] border-l pl-1.5"
             style={{ borderColor: "rgba(128,128,128,0.35)", fontSize: "var(--lb-small)", lineHeight: 1.1 }}
             title={`Codex ${codexTop.label}`}
             data-testid="claude-codex"

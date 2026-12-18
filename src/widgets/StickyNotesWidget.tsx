@@ -156,7 +156,7 @@ export function StickyNotesWidget({ span, preview }: WidgetProps) {
           other icon tiles (it was a full unit with the icon stuck at its left); 2x1 is as wide as its text, capped. */}
       <WidgetCard span={span} cardRef={ref} fit={span === "1x1" ? "icon" : undefined} hug={span !== "1x1"} onClick={() => !preview && setOpen((o) => !o)} title={t("widget.sticky.name")}>
         <div className={span === "1x1" ? "flex h-full w-full items-center justify-center" : "flex min-w-0 max-w-[200px] items-center gap-2"} data-testid="sticky-widget">
-          <StickyNote size={17} className="shrink-0" style={{ color: top ? STICKY_COLORS[top.color]?.strip : "var(--lb-amber)" }} />
+          <StickyNote size={16} className="shrink-0" style={{ color: top ? STICKY_COLORS[top.color]?.strip : "var(--lb-amber)" }} />
           {span !== "1x1" && (
             <div className="min-w-0 flex-1 leading-tight">
               <div className="truncate font-semibold">{t("widget.sticky.name")}</div>

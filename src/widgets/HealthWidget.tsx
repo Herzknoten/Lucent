@@ -68,7 +68,7 @@ export function HealthWidget({ span }: WidgetProps) {
       >
         <div className="flex h-full w-full items-center justify-center gap-1.5" data-testid="health" data-bad={bad ? "" : undefined}>
           {bad ? <AlertTriangle size={16} strokeWidth={2.2} style={{ color: "var(--lb-amber)" }} /> : <Activity size={16} style={{ opacity: 0.55 }} />}
-          {bad && <span className="text-[11.5px] font-semibold tabular-nums">{issues.length}</span>}
+          {bad && <span className="text-[12px] font-semibold tabular-nums">{issues.length}</span>}
         </div>
       </WidgetCard>
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={300} testId="health-flyout">
