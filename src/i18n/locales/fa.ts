@@ -431,6 +431,7 @@ export const fa: Dictionary = {
   "apps.closeWindow": "بستن پنجره",
   "apps.closeWindows": "بستن همه پنجره‌ها",
   "apps.sideBySide": "کنار هم ({count})",
+  "apps.arrange": "چیدمان پنجره‌ها…",
   "apps.pin": "سنجاق به Herzbar",
   "apps.addApp": "افزودن برنامه…",
   "apps.unpin": "برداشتن سنجاق از Herzbar",

@@ -392,6 +392,8 @@ pub fn modal_spec(label: &str, lang: Lang) -> Option<(f64, f64, &'static str)> {
         "setup" => Some((760.0, 640.0, "Herzbar Setup")),
         // Music tile detached from the dock (« Détacher »): dragged anywhere, position kept by the page.
         "mini-player" => Some((330.0, 60.0, "Herzbar Music")),
+        // « Arrange windows » (Richard, 2026-12-18): pick a layout per screen, put windows on its frames.
+        "arrange" => Some((1080.0, 700.0, "Herzbar Arrange")),
         _ => None,
     }
 }

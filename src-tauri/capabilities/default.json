@@ -10,6 +10,7 @@
     "settings",
     "setup",
     "mini-player",
+    "arrange",
     "sticky-*"
   ],
   "permissions": [

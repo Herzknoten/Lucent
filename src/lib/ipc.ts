@@ -79,8 +79,8 @@ export const ipc = {
   setDockPosition: (position: DockPosition) => invoke<void>("set_dock_position", { position }),
   setTaskbarMode: (mode: TaskbarMode) => invoke<void>("set_taskbar_mode", { mode }),
   restoreTaskbarAndQuit: () => invoke<void>("restore_taskbar_and_quit"),
-  openWindow: (label: "picker" | "settings" | "setup" | "mini-player", tab?: string) => invoke<void>("open_window", { label, tab: tab ?? null }),
-  closeWindow: async (label: "picker" | "settings" | "setup" | "mini-player") => {
+  openWindow: (label: "picker" | "settings" | "setup" | "mini-player" | "arrange", tab?: string) => invoke<void>("open_window", { label, tab: tab ?? null }),
+  closeWindow: async (label: "picker" | "settings" | "setup" | "mini-player" | "arrange") => {
     // Closing our own window: play the CSS exit (index.css, data-closing) before it is destroyed.
     const root = document.documentElement;
     if (root.dataset.window === label && root.dataset.closing !== "true") {
@@ -122,6 +122,10 @@ export const ipc = {
   closeAppWindow: (hwnd: number) => invoke<void>("close_app_window", { hwnd }),
   endAppTask: (hwnds: number[]) => invoke<void>("end_app_task", { hwnds }),
   /** That app's windows as equal columns on this bar's screen; resolves to how many were placed. */
+  /** « Arrange windows »: every screen's work area, left to right. */
+  arrangeScreens: () => invoke<ArrangeScreen[]>("arrange_screens"),
+  /** Moves each window onto its frame (a cell span of a grid over a screen); resolves to how many moved. */
+  arrangeApply: (placements: ArrangePlacement[]) => invoke<number>("arrange_apply", { placements }),
   tileAppWindows: (hwnds: number[]) => invoke<number>("tile_app_windows", { hwnds }),
   /** Main dock only: lone Windows key -> `search:open` (hook installed) or Start (removed). */
   setWinKeySearch: (enabled: boolean) => invoke<void>("set_win_key_search", { enabled }),
@@ -648,4 +652,24 @@ export interface DisplaysState {
   topology: "extend" | "clone" | "internal" | "external" | "";
   /** Seconds before the last display change undoes itself; 0 = none pending. */
   pending: number;
+}
+
+export interface ArrangeScreen {
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  primary: boolean;
+}
+
+export interface ArrangePlacement {
+  hwnd: number;
+  screen: string;
+  cols: number;
+  rows: number;
+  col: number;
+  row: number;
+  colSpan: number;
+  rowSpan: number;
 }

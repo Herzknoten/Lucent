@@ -88,6 +88,7 @@ body,
 
 /* Modal windows have their own opaque-ish surface. */
 html[data-window="picker"] body,
+html[data-window="arrange"] body,
 html[data-window="settings"] body {
   background: transparent;
 }
@@ -267,11 +268,11 @@ textarea {
 }
 /* Settings / widget picker: windows are created on demand, so the content eases in on mount and
    eases out (ipc.closeWindow sets data-closing) before the window is destroyed. Transform + opacity only. */
-html:is([data-window="settings"], [data-window="picker"], [data-window="setup"]) #root > * {
+html:is([data-window="settings"], [data-window="picker"], [data-window="setup"], [data-window="arrange"]) #root > * {
   transform-origin: 50% 60%;
   animation: lb-window-in 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
-html:is([data-window="settings"], [data-window="picker"], [data-window="setup"])[data-closing="true"] #root > * {
+html:is([data-window="settings"], [data-window="picker"], [data-window="setup"], [data-window="arrange"])[data-closing="true"] #root > * {
   pointer-events: none;
   animation: lb-window-out 170ms cubic-bezier(0.4, 0, 1, 1) forwards;
 }
@@ -300,11 +301,11 @@ html[data-window="settings"][data-closing="true"] #root > * {
   animation-name: lb-fade-out;
 }
 @media (prefers-reduced-motion: reduce) {
-  html:is([data-window="settings"], [data-window="picker"], [data-window="setup"]) #root > * {
+  html:is([data-window="settings"], [data-window="picker"], [data-window="setup"], [data-window="arrange"]) #root > * {
     animation-name: lb-fade-in;
     animation-duration: 120ms;
   }
-  html:is([data-window="settings"], [data-window="picker"], [data-window="setup"])[data-closing="true"] #root > * {
+  html:is([data-window="settings"], [data-window="picker"], [data-window="setup"], [data-window="arrange"])[data-closing="true"] #root > * {
     animation-name: lb-fade-out;
     animation-duration: 90ms;
   }

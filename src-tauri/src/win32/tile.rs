@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsIconic, IsWindow, IsZoomed, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+    GetWindowRect, HWND_TOP, IsIconic, IsWindow, IsZoomed, SW_RESTORE, SWP_NOACTIVATE, SetWindowPos, ShowWindow,
 };
 
 /// `n` columns filling `work` (left, top, right, bottom) exactly: the spare pixels of an uneven division go to the
@@ -25,6 +25,20 @@ pub fn columns(work: (i32, i32, i32, i32), n: usize) -> Vec<(i32, i32, i32, i32)
             col
         })
         .collect()
+}
+
+/// One frame of a `cols` x `rows` grid over `work`, spanning `col_span` x `row_span` cells from (`col`, `row`). Edges
+/// are whole-number divisions of the work area, so neighbouring frames share theirs exactly. None when the cell does
+/// not lie inside the grid. Pure.
+pub fn cell(work: (i32, i32, i32, i32), grid: (i32, i32), at: (i32, i32), span: (i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    let ((cols, rows), (col, row), (cs, rs)) = (grid, at, span);
+    if !(1..=12).contains(&cols) || !(1..=12).contains(&rows) || col < 0 || row < 0 || cs < 1 || rs < 1 || col + cs > cols || row + rs > rows {
+        return None;
+    }
+    let (w, h) = ((work.2 - work.0).max(0) as i64, (work.3 - work.1).max(0) as i64);
+    let x = |i: i32| work.0 + (w * i as i64 / cols as i64) as i32;
+    let y = |i: i32| work.1 + (h * i as i64 / rows as i64) as i32;
+    Some((x(col), y(row), x(col + cs), y(row + rs)))
 }
 
 /// The window rect that makes the *visible* frame land on `target`: Windows 10/11 windows carry invisible resize
@@ -66,40 +80,52 @@ pub fn side_by_side(windows: &[isize], on: HWND) -> Result<usize, String> {
         }
         (info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom)
     };
-    for h in &list {
+    list.sort_by_key(|h| rect_of(*h).map_or(i32::MAX, |r| r.0));
+    let cols = columns(work, list.len());
+    let placed = place(&list.iter().map(|h| h.0 as isize).zip(cols).collect::<Vec<_>>());
+    super::exit_log(&format!("side by side: {placed} windows on work area {work:?}"));
+    Ok(placed)
+}
+
+/// Moves each window so its visible frame fills its rectangle. Minimized and maximized ones are restored first, and
+/// the placed windows come to the front without taking the keyboard. Returns how many were placed.
+pub fn place(targets: &[(isize, (i32, i32, i32, i32))]) -> usize {
+    let list: Vec<(HWND, (i32, i32, i32, i32))> =
+        targets.iter().map(|(w, r)| (HWND(*w as *mut core::ffi::c_void), *r)).filter(|(h, _)| unsafe { IsWindow(Some(*h)).as_bool() }).collect();
+    let mut restored = false;
+    for (h, _) in &list {
         unsafe {
             if IsIconic(*h).as_bool() || IsZoomed(*h).as_bool() {
                 let _ = ShowWindow(*h, SW_RESTORE);
+                restored = true;
             }
         }
     }
-    std::thread::sleep(std::time::Duration::from_millis(150));
-    // Keep the order he already has them in.
-    list.sort_by_key(|h| rect_of(*h).map_or(i32::MAX, |r| r.0));
-    let cols = columns(work, list.len());
+    if restored {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
     // Twice: a window that changes screens is rescaled by Windows on the first move, and its borders change with it.
     for pass in 0..2 {
-        for (h, col) in list.iter().zip(&cols) {
+        for (h, target) in &list {
             let outer = match (rect_of(*h), frame_of(*h)) {
-                (Some(w), Some(f)) => outer_for(*col, w, f),
-                _ => *col,
+                (Some(w), Some(f)) => outer_for(*target, w, f),
+                _ => *target,
             };
-            super::dwm_guard::trace("side by side SetWindowPos", h.0 as isize);
+            super::dwm_guard::trace("arrange SetWindowPos", h.0 as isize);
             unsafe {
-                let _ = SetWindowPos(*h, None, outer.0, outer.1, outer.2 - outer.0, outer.3 - outer.1, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(*h, Some(HWND_TOP), outer.0, outer.1, outer.2 - outer.0, outer.3 - outer.1, SWP_NOACTIVATE);
             }
         }
         if pass == 0 {
             std::thread::sleep(std::time::Duration::from_millis(120));
         }
     }
-    super::exit_log(&format!("side by side: {} windows on work area {work:?}", list.len()));
-    Ok(list.len())
+    list.len()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{columns, outer_for};
+    use super::{cell, columns, outer_for};
 
     #[test]
     fn columns_fill_the_screen_with_no_gap_or_overlap() {
@@ -129,5 +155,28 @@ mod tests {
         assert_eq!(outer_for((0, 0, 688, 1392), (10, 10, 500, 500), (10, 10, 500, 500)), (0, 0, 688, 1392));
         // Rects that do not belong together: no correction.
         assert_eq!(outer_for((0, 0, 688, 1392), (0, 0, 500, 500), (300, 0, 800, 500)), (0, 0, 688, 1392));
+    }
+
+    #[test]
+    fn grid_frames_share_their_edges_and_refuse_cells_outside_the_grid() {
+        let wide = (0, 0, 3440, 1392);
+        // Four columns on the ultrawide.
+        assert_eq!(cell(wide, (4, 1), (0, 0), (1, 1)), Some((0, 0, 860, 1392)));
+        assert_eq!(cell(wide, (4, 1), (3, 0), (1, 1)), Some((2580, 0, 3440, 1392)));
+        // « Main + stack »: three fifths on the left, two stacked on the right.
+        assert_eq!(cell(wide, (5, 2), (0, 0), (3, 2)), Some((0, 0, 2064, 1392)));
+        assert_eq!(cell(wide, (5, 2), (3, 0), (2, 1)), Some((2064, 0, 3440, 696)));
+        assert_eq!(cell(wide, (5, 2), (3, 1), (2, 1)), Some((2064, 696, 3440, 1392)));
+        // A portrait screen left of the primary, uneven division: neighbours meet, the last ends at the edge.
+        let tall = (-1440, -300, 0, 2212);
+        let rows: Vec<_> = (0..3).map(|r| cell(tall, (1, 3), (0, r), (1, 1)).unwrap()).collect();
+        assert_eq!(rows[0], (-1440, -300, 0, 537));
+        assert_eq!(rows[0].3, rows[1].1);
+        assert_eq!(rows[2].3, 2212);
+        // Outside the grid, or no grid at all.
+        assert_eq!(cell(wide, (4, 1), (3, 0), (2, 1)), None);
+        assert_eq!(cell(wide, (0, 1), (0, 0), (1, 1)), None);
+        assert_eq!(cell(wide, (4, 1), (-1, 0), (1, 1)), None);
+        assert_eq!(cell(wide, (40, 1), (0, 0), (1, 1)), None);
     }
 }

@@ -2146,6 +2146,82 @@ pub async fn tile_app_windows(window: WebviewWindow, hwnds: Vec<i64>) -> Result<
     .await
 }
 
+/// One screen of the « Arrange windows » popup: its work area (above the bar) in physical pixels.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrangeScreen {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub primary: bool,
+}
+
+fn arrange_screen_list(app: &AppHandle) -> Vec<ArrangeScreen> {
+    let primary = app.primary_monitor().ok().flatten().map(|m| (m.position().x, m.position().y));
+    let mut list: Vec<ArrangeScreen> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let work = m.work_area();
+            ArrangeScreen {
+                name: m.name().cloned().unwrap_or_else(|| format!("screen-{i}")),
+                x: work.position.x,
+                y: work.position.y,
+                width: work.size.width as i32,
+                height: work.size.height as i32,
+                primary: primary == Some((m.position().x, m.position().y)),
+            }
+        })
+        .collect();
+    list.sort_by_key(|s| (s.x, s.y));
+    list
+}
+
+#[tauri::command]
+pub async fn arrange_screens(app: AppHandle) -> Vec<ArrangeScreen> {
+    arrange_screen_list(&app)
+}
+
+/// One window onto one frame: a cell (or a span of cells) of a grid over a screen's work area.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrangePlacement {
+    pub hwnd: i64,
+    pub screen: String,
+    pub cols: i32,
+    pub rows: i32,
+    pub col: i32,
+    pub row: i32,
+    pub col_span: i32,
+    pub row_span: i32,
+}
+
+/// « Arrange windows » → Apply: every chosen window moves onto its frame. Returns how many were placed.
+#[tauri::command]
+pub async fn arrange_apply(app: AppHandle, placements: Vec<ArrangePlacement>) -> Result<usize, String> {
+    let screens = arrange_screen_list(&app);
+    let mut targets = Vec::new();
+    for p in &placements {
+        let screen = screens.iter().find(|s| s.name == p.screen).ok_or("a screen in this layout is no longer connected")?;
+        let work = (screen.x, screen.y, screen.x + screen.width, screen.y + screen.height);
+        let rect = crate::win32::tile::cell(work, (p.cols, p.rows), (p.col, p.row), (p.col_span, p.row_span)).ok_or("a frame lies outside its grid")?;
+        targets.push((p.hwnd as isize, rect));
+    }
+    if targets.is_empty() {
+        return Err("no window is on a frame yet".into());
+    }
+    blocking(move || {
+        let placed = crate::win32::tile::place(&targets);
+        crate::win32::exit_log(&format!("arrange: {placed} of {} windows placed", targets.len()));
+        Ok(placed)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn launch_app_admin(path: String) -> Result<(), String> {
     blocking(move || {

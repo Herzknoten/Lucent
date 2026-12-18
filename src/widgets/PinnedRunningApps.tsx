@@ -10,7 +10,7 @@
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow as AppWindowIcon, Clock, Columns3, FolderOpen, OctagonX, Pin, PinOff, Plus, ShieldCheck, UserRound, VolumeX, X } from "lucide-react";
+import { AppWindow as AppWindowIcon, Clock, Columns3, FolderOpen, LayoutGrid, OctagonX, Pin, PinOff, Plus, ShieldCheck, UserRound, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { Popover } from "../components/ui";
@@ -309,6 +309,14 @@ function AppButton(props: {
           label: t("apps.sideBySide", { count: app.windows.length }),
           icon: Columns3,
           onSelect: () => void ipc.tileAppWindows(app.windows.map((w) => w.hwnd)).catch((e) => onError(errorMessage(e))),
+        }]
+      : []),
+    ...(running
+      ? [{
+          id: "arrange",
+          label: t("apps.arrange"),
+          icon: LayoutGrid,
+          onSelect: () => void ipc.openWindow("arrange").catch((e) => onError(errorMessage(e))),
         }]
       : []),
     ...(running

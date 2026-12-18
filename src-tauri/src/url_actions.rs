@@ -58,6 +58,8 @@ pub enum Action {
     SyncRescan(String),
     Settings(Option<String>),
     SessionsNext,
+    /// The « Arrange windows » popup.
+    Arrange,
     UpdatesQuiet(bool),
     UpdatesCheck,
     /// Per-thread CPU report (build 99).
@@ -134,6 +136,7 @@ pub fn parse(url: &str) -> Result<Action, String> {
         "updates/check" => Action::UpdatesCheck,
         "diag/threads" => Action::DiagThreads,
         "app/quit" => Action::Quit,
+        "windows/arrange" => Action::Arrange,
         other => return Err(format!("unknown link « {other} »")),
     })
 }
@@ -293,6 +296,13 @@ fn perform(app: &AppHandle, action: Action) -> Result<(), String> {
             })
             .map_err(|e| e.to_string())?;
         }
+        Action::Arrange => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                let _ = crate::win32::window_manager::open_modal(&h, "arrange", None);
+            })
+            .map_err(|e| e.to_string())?;
+        }
         Action::SessionsNext => {
             let _ = app.emit_to("dock", "sessions:jump", ());
         }
@@ -439,6 +449,7 @@ mod tests {
         assert_eq!(parse("lucent://updates/mode?quiet=0"), Ok(Action::UpdatesQuiet(false)));
         assert_eq!(parse("lucent://diag/threads"), Ok(Action::DiagThreads));
         assert_eq!(parse("herzbar://app/quit"), Ok(Action::Quit));
+        assert_eq!(parse("herzbar://windows/arrange"), Ok(Action::Arrange));
         assert!(parse("lucent://nope").is_err());
         // Build 143: the new name's scheme, and the old one still.
         assert_eq!(parse("herzbar://mic/toggle"), Ok(Action::Mic(Mic::Toggle)));
