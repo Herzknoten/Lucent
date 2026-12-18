@@ -56,8 +56,18 @@ pub struct AppState {
 /// Restore the native taskbar and exit the process.
 pub fn restore_and_quit(app: &AppHandle, reason: &str) {
     win32::exit_log(&format!("quit: {reason}"));
+    // Build 177's install (2026-12-18): this logged « quit » and then sat for 11 s until the installer's WM_CLOSE,
+    // so one of the two steps below stalled before the watchdog was armed. A backstop arms it regardless, and the
+    // step marks say which one it was next time.
+    let _ = std::thread::Builder::new().name("herzbar-quit-backstop".into()).spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        win32::exit_log("quit: still running after 5 s, arming the exit watchdog anyway");
+        win32::arm_exit_watchdog();
+    });
     win32::win_key::set_enabled(app, None);
+    win32::exit_log("quit: win key released");
     taskbar::restore_for_exit();
+    win32::exit_log("quit: taskbar restored");
     win32::arm_exit_watchdog();
     app.exit(0);
 }
