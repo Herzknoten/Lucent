@@ -430,7 +430,6 @@ export const fa: Dictionary = {
   "apps.open": "باز کردن",
   "apps.closeWindow": "بستن پنجره",
   "apps.closeWindows": "بستن همه پنجره‌ها",
-  "apps.sideBySide": "کنار هم ({count})",
   "apps.arrange": "چیدمان پنجره‌ها…",
   "apps.pin": "سنجاق به Herzbar",
   "apps.addApp": "افزودن برنامه…",

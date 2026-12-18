@@ -115,7 +115,13 @@ function BurnChart({ id, tier, now }: { id: ProviderId; tier: UsageTier; now: nu
           </linearGradient>
         </defs>
         <line x1={0} x2={W} y1={y(100)} y2={y(100)} stroke="var(--lb-faint)" strokeWidth={1} strokeDasharray="2 4" />
-        <text x={W} y={y(100) - 3} textAnchor="end" fontSize={9} fill="var(--lb-faint)">100%</text>
+        <text x={W} y={y(100) - 3} textAnchor="end" fontSize={9} fill="var(--lb-faint)">100% = the whole limit</text>
+        <text x={0} y={y(100) - 3} fontSize={9} fill="var(--lb-faint)">{tier.label} limit, % used</text>
+        {/* The scale (build 181): half and nothing, so the curve's height reads as a number. */}
+        <line x1={0} x2={W} y1={y(50)} y2={y(50)} stroke="var(--lb-track)" strokeWidth={1} />
+        <text x={W} y={y(50) - 3} textAnchor="end" fontSize={9} fill="var(--lb-faint)">50%</text>
+        <line x1={0} x2={W} y1={y(0) - 0.5} y2={y(0) - 0.5} stroke="var(--lb-track)" strokeWidth={1} />
+        <text x={W} y={y(0) - 3} textAnchor="end" fontSize={9} fill="var(--lb-faint)">0%</text>
         <path d={area} fill={`url(#burn-${id})`} />
         <path d={line} fill="none" stroke={GREEN} strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
         <path d={`M${x(now).toFixed(1)},${y(tier.percent).toFixed(1)} L${endX.toFixed(1)},${y(endPct).toFixed(1)}`} fill="none" stroke={p.outAt ? CORAL : "var(--lb-muted)"} strokeWidth={2} strokeDasharray="4 4" strokeLinecap="round" />
@@ -227,7 +233,7 @@ function UsageDetail({ id, name, data, now, onClose }: { id: ProviderId; name: s
           {range === "minute" ? (
             <BurnChart id={id} tier={chart} now={now} />
           ) : usageSeries.length > 1 ? (
-            <PanelGraph values={usageSeries} max={100} color={usageColor(chart.percent, GREEN)} caption={`${chart.label} usage, ${GRAPH_RANGES.find((r) => r.value === range)?.caption ?? ""}`} />
+            <PanelGraph values={usageSeries} max={100} color={usageColor(chart.percent, GREEN)} caption={`${chart.label} usage, ${GRAPH_RANGES.find((r) => r.value === range)?.caption ?? ""}`} range={range} what={`${chart.label} limit, % used`} />
           ) : (
             <div className="py-3 text-center text-[11.5px] lb-muted">Collecting: this fills in as Herzbar records usage.</div>
           )}

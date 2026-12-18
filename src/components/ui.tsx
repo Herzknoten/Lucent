@@ -215,6 +215,66 @@ export function Sparkline(props: { values: number[]; width: number; height: numb
   );
 }
 
+/** A curve with its scale: the top, middle and bottom values down the left, hairlines across, and the time it
+ *  covers underneath (Richard, 2026-12-18: « I don't even know what is 100% »). `what` says what the scale measures. */
+export function AxisGraph(props: {
+  values: number[];
+  width: number;
+  height: number;
+  color?: string;
+  max?: number;
+  min?: number;
+  /** Tick text; percent by default. */
+  format?: (v: number) => string;
+  /** Left end of the time axis, e.g. "24 h ago"; the right end is always now. */
+  from?: string;
+  /** What the scale measures, e.g. "% of battery charge". */
+  what?: string;
+}) {
+  const { values, width, height, color, format = (v: number) => `${Math.round(v)}%`, from, what } = props;
+  const hi = props.max ?? Math.max(...values, 1e-9);
+  const lo = props.min ?? 0;
+  const GUTTER = 30;
+  const ticks = height >= 44 ? [hi, (hi + lo) / 2, lo] : [hi, lo];
+  return (
+    <div style={{ width }} data-testid="axis-graph">
+      {what && <div className="mb-0.5 text-[9.5px] lb-faint" style={{ paddingInlineStart: GUTTER }}>{what}</div>}
+      <div className="flex" dir="ltr">
+        <div className="relative shrink-0 text-[9.5px] tabular-nums lb-faint" style={{ width: GUTTER, height }}>
+          {ticks.map((v, i) => (
+            <span
+              key={i}
+              className="absolute right-1.5 leading-none"
+              style={{ top: `${(i / (ticks.length - 1)) * 100}%`, transform: i === 0 ? "translateY(-1px)" : i === ticks.length - 1 ? "translateY(calc(-100% + 1px))" : "translateY(-50%)" }}
+            >
+              {format(v)}
+            </span>
+          ))}
+        </div>
+        <div className="relative" style={{ width: width - GUTTER, height }}>
+          {ticks.map((_, i) => (
+            <span key={i} className="absolute inset-x-0" style={{ top: `${(i / (ticks.length - 1)) * 100}%`, height: 1, marginTop: i === ticks.length - 1 ? -1 : 0, background: "var(--lb-track)" }} />
+          ))}
+          <div className="absolute inset-0">
+            <Sparkline values={values} width={width - GUTTER} height={height} color={color} max={hi} min={lo} />
+          </div>
+        </div>
+      </div>
+      {from && (
+        <div className="mt-0.5 flex justify-between text-[9.5px] lb-faint" style={{ paddingInlineStart: GUTTER }} dir="ltr">
+          <span>{from}</span>
+          <span>now</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "1 h ago" and the like for a graph range: the left end of its time axis. */
+export function rangeStart(range: GraphRange): string {
+  return { minute: "1 min ago", hour: "1 h ago", day: "24 h ago", week: "7 days ago", month: "30 days ago" }[range];
+}
+
 export function Ring(props: { value: number; size: number; stroke?: number; color?: string; children?: ReactNode }) {
   const { value, size, stroke = 4, color = "var(--lb-accent)", children } = props;
   const r = (size - stroke) / 2;
@@ -637,7 +697,7 @@ function Letter(props: { bg: string; letter: string; size: number; color?: strin
 // ---------------------------------------------------------------------------------------------
 
 export const PANEL_WIDTH = 320;
-export const PANEL_GRAPH_HEIGHT = 36;
+export const PANEL_GRAPH_HEIGHT = 56;
 
 export function PanelHeader(props: { title: ReactNode; value?: ReactNode; sub?: ReactNode; onBack?: () => void }) {
   return (
@@ -678,10 +738,10 @@ export function PanelRow(props: { label: ReactNode; value: ReactNode; title?: st
   );
 }
 
-export function PanelGraph(props: { values: number[]; color?: string; max?: number; caption?: ReactNode }) {
+export function PanelGraph(props: { values: number[]; color?: string; max?: number; caption?: ReactNode; range?: GraphRange; what?: string }) {
   return (
     <div title={typeof props.caption === "string" ? props.caption : undefined}>
-      <Sparkline values={props.values} width={PANEL_WIDTH - 32} height={PANEL_GRAPH_HEIGHT} color={props.color} max={props.max} />
+      <AxisGraph values={props.values} width={PANEL_WIDTH - 32} height={PANEL_GRAPH_HEIGHT} color={props.color} max={props.max} from={props.range && rangeStart(props.range)} what={props.what} />
     </div>
   );
 }

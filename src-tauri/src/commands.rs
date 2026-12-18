@@ -2135,17 +2135,6 @@ pub async fn end_app_task(hwnds: Vec<i64>) -> Result<(), String> {
     blocking(move || crate::win32::tasks::end_app(&hwnds)).await
 }
 
-/// « Side by side » on a dock icon: that app's windows as equal columns on the screen of the bar he clicked.
-#[tauri::command]
-pub async fn tile_app_windows(window: WebviewWindow, hwnds: Vec<i64>) -> Result<usize, String> {
-    let on = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-    blocking(move || {
-        let list: Vec<isize> = hwnds.iter().map(|h| *h as isize).collect();
-        crate::win32::tile::side_by_side(&list, windows::Win32::Foundation::HWND(on as *mut core::ffi::c_void))
-    })
-    .await
-}
-
 /// One screen of the « Arrange windows » popup: its work area (above the bar) in physical pixels.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

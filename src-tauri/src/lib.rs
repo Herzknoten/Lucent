@@ -472,7 +472,6 @@ pub fn run() {
             commands::hung_apps,
             commands::end_hung_app,
             commands::end_app_task,
-            commands::tile_app_windows,
             commands::arrange_screens,
             commands::arrange_apply,
             commands::bug_report_snapshot,

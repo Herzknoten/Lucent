@@ -430,7 +430,6 @@ export const ja: Dictionary = {
   "apps.open": "開く",
   "apps.closeWindow": "ウィンドウを閉じる",
   "apps.closeWindows": "すべてのウィンドウを閉じる",
-  "apps.sideBySide": "横に並べる ({count})",
   "apps.arrange": "ウィンドウを配置…",
   "apps.pin": "Herzbar にピン留め",
   "apps.addApp": "アプリを追加…",

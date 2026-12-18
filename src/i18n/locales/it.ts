@@ -430,7 +430,6 @@ export const it: Dictionary = {
   "apps.open": "Apri",
   "apps.closeWindow": "Chiudi finestra",
   "apps.closeWindows": "Chiudi tutte le finestre",
-  "apps.sideBySide": "Affiancate ({count})",
   "apps.arrange": "Disponi finestre…",
   "apps.pin": "Aggiungi a Herzbar",
   "apps.addApp": "Aggiungi un'app…",

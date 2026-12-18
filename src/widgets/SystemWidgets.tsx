@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BluetoothView, WifiView } from "../components/SystemMenu";
-import { BarReadout, RangePicker, useBarZone, PANEL_WIDTH, PanelGraph, PanelHeader, PanelLinks, PanelMirrorGraph, PanelRow, PanelSection, Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
+import { BarReadout, RangePicker, useBarZone, PANEL_WIDTH, PanelGraph, AxisGraph, rangeStart, PanelHeader, PanelLinks, PanelMirrorGraph, PanelRow, PanelSection, Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { formatBytesPerSecond, formatGb, formatPercent } from "../lib/format";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
@@ -383,7 +383,7 @@ export function BatteryPanel({
           <span className="text-[10.5px] font-semibold uppercase tracking-wide lb-faint">Charge</span>
           <RangePicker value={range} onChange={setRange} testId="battery-range" />
         </div>
-        <PanelGraph values={values} max={100} color={batteryColor(last) === "var(--lb-text)" ? "var(--lb-accent)" : batteryColor(last)} caption={`Charge, ${rangeCaption}`} />
+        <PanelGraph values={values} max={100} color={batteryColor(last) === "var(--lb-text)" ? "var(--lb-accent)" : batteryColor(last)} caption={`Charge, ${rangeCaption}`} range={range} what="Battery charge, % of full" />
       </PanelSection>
       <AccessoryBatteries open={open} />
       {mode && (
@@ -639,7 +639,7 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
       </div>
       <div className="grid grid-cols-2 gap-1.5">
         <MonitorBlock icon={Cpu} color="var(--lb-accent)" title={t("metric.cpu")} value={formatPercent(last.cpuPercent)}>
-          <Sparkline values={cpu} width={CHART_W} height={34} max={100} />
+          <AxisGraph values={cpu} width={CHART_W} height={34} max={100} from={rangeStart(range)} />
           {cores.length > 0 && (
             <div className="mt-1.5 flex h-[22px] items-end gap-[2px]" role="img" aria-label={t("monitor.cores", { n: cores.length })} title={t("monitor.cores", { n: cores.length })}>
               {cores.map((c, i) => (
@@ -649,7 +649,7 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
           )}
         </MonitorBlock>
         <MonitorBlock icon={MemoryStick} color="var(--lb-purple)" title={t("metric.ram")} value={`${formatGb(last.ramUsedGb)} / ${formatGb(last.ramTotalGb)}`}>
-          <Sparkline values={ram} width={CHART_W} height={34} color="var(--lb-purple)" max={100} />
+          <AxisGraph values={ram} width={CHART_W} height={34} color="var(--lb-purple)" max={100} from={rangeStart(range)} />
           <div className="mt-1.5 flex items-center gap-2 text-[10.5px] tabular-nums lb-faint">
             <span>{formatPercent(last.ramPercent)}</span>
             <ClearRamButton />
@@ -657,7 +657,7 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
         </MonitorBlock>
         {last.gpuPercent !== null && (
           <MonitorBlock icon={Gpu} color="var(--lb-green)" title={details?.gpuName ?? t("metric.gpu")} value={formatPercent(last.gpuPercent)}>
-            <Sparkline values={gpu} width={CHART_W} height={34} color="var(--lb-green)" max={100} />
+            <AxisGraph values={gpu} width={CHART_W} height={34} color="var(--lb-green)" max={100} from={rangeStart(range)} />
             {last.vramUsedGb !== null && last.vramTotalGb !== null && (
               <div className="mt-1.5">
                 <ProgressBar value={(last.vramUsedGb / last.vramTotalGb) * 100} color="var(--lb-green)" height={4} />
