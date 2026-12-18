@@ -2198,7 +2198,7 @@ pub async fn arrange_apply(app: AppHandle, placements: Vec<ArrangePlacement>) ->
         let screen = screens.iter().find(|s| s.name == p.screen).ok_or("a screen in this layout is no longer connected")?;
         let work = (screen.x, screen.y, screen.x + screen.width, screen.y + screen.height);
         let rect = crate::win32::tile::cell(work, (p.cols, p.rows), (p.col, p.row), (p.col_span, p.row_span)).ok_or("a frame lies outside its grid")?;
-        targets.push((p.hwnd as isize, rect));
+        targets.push((p.hwnd as isize, rect, rect == work));
     }
     if targets.is_empty() {
         return Err("no window is on a frame yet".into());

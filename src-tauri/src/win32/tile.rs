@@ -5,7 +5,7 @@
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HWND_TOP, IsIconic, IsWindow, IsZoomed, SW_RESTORE, SWP_NOACTIVATE, SetWindowPos, ShowWindow,
+    GetWindowRect, HWND_TOP, IsIconic, IsWindow, IsZoomed, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SetWindowPos, ShowWindow,
 };
 
 /// One frame of a `cols` x `rows` grid over `work`, spanning `col_span` x `row_span` cells from (`col`, `row`). Edges
@@ -47,12 +47,14 @@ fn frame_of(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
 }
 
 /// Moves each window so its visible frame fills its rectangle. Minimized and maximized ones are restored first, and
-/// the placed windows come to the front without taking the keyboard. Returns how many were placed.
-pub fn place(targets: &[(isize, (i32, i32, i32, i32))]) -> usize {
-    let list: Vec<(HWND, (i32, i32, i32, i32))> =
-        targets.iter().map(|(w, r)| (HWND(*w as *mut core::ffi::c_void), *r)).filter(|(h, _)| unsafe { IsWindow(Some(*h)).as_bool() }).collect();
+/// the placed windows come to the front without taking the keyboard. A window whose frame is the whole work area
+/// (`whole`) is maximized there instead: the only placement Windows guarantees to be flush on every edge (build 182:
+/// on the 150 % portrait screen a « full » window left the wallpaper showing at the edges). Returns how many were placed.
+pub fn place(targets: &[(isize, (i32, i32, i32, i32), bool)]) -> usize {
+    let list: Vec<(HWND, (i32, i32, i32, i32), bool)> =
+        targets.iter().map(|(w, r, whole)| (HWND(*w as *mut core::ffi::c_void), *r, *whole)).filter(|(h, _, _)| unsafe { IsWindow(Some(*h)).as_bool() }).collect();
     let mut restored = false;
-    for (h, _) in &list {
+    for (h, _, _) in &list {
         unsafe {
             if IsIconic(*h).as_bool() || IsZoomed(*h).as_bool() {
                 let _ = ShowWindow(*h, SW_RESTORE);
@@ -63,10 +65,13 @@ pub fn place(targets: &[(isize, (i32, i32, i32, i32))]) -> usize {
     if restored {
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
-    // Twice: a window that changes screens is rescaled by Windows on the first move, and its borders change with it.
-    for pass in 0..2 {
-        for (h, target) in &list {
+    // Until every visible frame sits on its rectangle (four tries at most): a window that changes screens is rescaled
+    // by Windows on the first move, its borders change with it, and that can take longer than one short wait.
+    for pass in 0..4 {
+        let mut moved = false;
+        for (h, target, _) in &list {
             let outer = match (rect_of(*h), frame_of(*h)) {
+                (Some(_), Some(f)) if f == *target && pass > 0 => continue,
                 (Some(w), Some(f)) => outer_for(*target, w, f),
                 _ => *target,
             };
@@ -74,9 +79,24 @@ pub fn place(targets: &[(isize, (i32, i32, i32, i32))]) -> usize {
             unsafe {
                 let _ = SetWindowPos(*h, Some(HWND_TOP), outer.0, outer.1, outer.2 - outer.0, outer.3 - outer.1, SWP_NOACTIVATE);
             }
+            moved = true;
         }
-        if pass == 0 {
-            std::thread::sleep(std::time::Duration::from_millis(120));
+        if !moved {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(if pass == 0 { 200 } else { 120 }));
+    }
+    for (h, target, whole) in &list {
+        if *whole {
+            // It is on the right screen now, so maximizing fills that screen's work area.
+            unsafe {
+                let _ = ShowWindow(*h, SW_MAXIMIZE);
+            }
+        } else if let Some(frame) = frame_of(*h) {
+            if frame != *target {
+                // The app refused the size (a minimum width, a fixed aspect): said once in the log, for the next report.
+                super::exit_log(&format!("arrange: a window settled at {frame:?}, its frame is {target:?}"));
+            }
         }
     }
     list.len()
