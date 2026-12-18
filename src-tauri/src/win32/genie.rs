@@ -619,6 +619,13 @@ fn source_frame(source: HWND) -> Option<(f32, f32, f32, f32)> {
 
 impl Overlay {
     fn new(source: HWND, win: Rf, icon: Rf, style: Style) -> Option<Self> {
+        // Every animation goes through here and registers DWM thumbnails: never while DWM settles, whichever path
+        // asked (the callers fall back to a plain minimize / restore). Traced, so a crash can be lined up with it.
+        if super::dwm_guard::quiet() {
+            super::dwm_guard::trace("genie skipped (quiet)", source.0 as isize);
+            return None;
+        }
+        super::dwm_guard::trace("genie overlay + DwmRegisterThumbnail", source.0 as isize);
         if !register_class() {
             return None;
         }
@@ -954,6 +961,13 @@ fn min_button_under(pt: windows::Win32::Foundation::POINT) -> Option<(HWND, RECT
 /// and the genie starts once the window is minimized. If it is not minimized within 500 ms (the app
 /// cancelled, or a `Slot` guess was wrong), the transition is turned back on and nothing else happens.
 fn on_minimize_click(hwnd: HWND, icon: RECT, kind: MinButton) {
+    // Not while DWM settles (build 176). This path had no such check: on 2026-12-15 a title-bar minimize 6 s after a
+    // monitor came back ran the genie inside a quiet period, and dwm.exe crashed in the same second (dwm-trace.log:
+    // « genie DWMWA_TRANSITIONS_FORCEDISABLED [minbutton] » 20:35:42.576Z, Application 1000 at 20:35:42Z).
+    if super::dwm_guard::quiet() {
+        super::dwm_guard::trace("genie skipped (quiet): title-bar minimize", hwnd.0 as isize);
+        return;
+    }
     let Some(win) = visible_bounds(hwnd) else { return };
     let style = style();
     set_transitions(hwnd, false); // refused for elevated windows, which Windows does not animate here
