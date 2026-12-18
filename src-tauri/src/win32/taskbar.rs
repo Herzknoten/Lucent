@@ -256,14 +256,19 @@ pub fn enforce_hidden() {
 /// Restore for good: the process is exiting.
 pub fn restore_for_exit() {
     QUITTING.store(true, Ordering::SeqCst);
+    // Step marks: the 178 quit (2026-12-18) stalled somewhere in here for 8 s until the watchdog ended it.
     if MODIFIED.load(Ordering::SeqCst) {
         // A normal quit has time to keep the desktop icons in place; restore() below stays the plain, instant path.
         show_all();
+        super::exit_log("quit: taskbars shown");
         let original = ORIGINAL_STATE.load(Ordering::SeqCst);
         if original != u32::MAX {
             change_state(original, true);
         }
+        super::exit_log("quit: taskbar state and desktop icons settled");
     }
+    super::appbar::release_all();
+    super::exit_log("quit: reserved space released");
     restore();
 }
 
