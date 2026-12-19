@@ -87,6 +87,7 @@ export const tr: Dictionary = {
   "monitor.clearing": "Temizleniyor…",
   "monitor.cleared": "{size} boşaltıldı",
   "monitor.disks": "Diskler",
+  "monitor.temps": "Temperatures",
   "media.seek": "Oynatma konumu",
   "media.wheelHint": "Tekerlek: bu uygulamanın ses düzeyi",
   "settings.glassStyle": "Cam stilleri",

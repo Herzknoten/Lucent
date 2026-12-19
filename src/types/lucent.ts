@@ -817,7 +817,9 @@ export interface UsbDrive {
 export interface SystemDetails {
   cores: number[];
   topMemory: { name: string; bytes: number; processes: number }[];
-  drives: { root: string; freeGb: number; totalGb: number }[];
+  drives: { root: string; freeGb: number; totalGb: number; tempC?: number | null }[];
+  /** Thermal zones under their firmware names, hottest first. */
+  temps?: { name: string; celsius: number }[];
   gpuName: string | null;
 }
 

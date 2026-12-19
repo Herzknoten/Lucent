@@ -87,6 +87,7 @@ export const ko: Dictionary = {
   "monitor.clearing": "정리 중…",
   "monitor.cleared": "{size} 확보함",
   "monitor.disks": "디스크",
+  "monitor.temps": "Temperatures",
   "media.seek": "재생 위치",
   "media.wheelHint": "휠: 이 앱의 볼륨",
   "settings.glassStyle": "유리 스타일",

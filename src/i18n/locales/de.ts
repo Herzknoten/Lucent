@@ -87,6 +87,7 @@ export const de: Dictionary = {
   "monitor.clearing": "Wird freigegeben…",
   "monitor.cleared": "{size} freigegeben",
   "monitor.disks": "Laufwerke",
+  "monitor.temps": "Temperatures",
   "media.seek": "Wiedergabeposition",
   "media.wheelHint": "Mausrad: Lautstärke dieser App",
   "settings.glassStyle": "Glasstile",

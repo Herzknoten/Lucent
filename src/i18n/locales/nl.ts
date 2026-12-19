@@ -87,6 +87,7 @@ export const nl: Dictionary = {
   "monitor.clearing": "Vrijmaken…",
   "monitor.cleared": "{size} vrijgemaakt",
   "monitor.disks": "Schijven",
+  "monitor.temps": "Temperatures",
   "media.seek": "Afspeelpositie",
   "media.wheelHint": "Scrollen: volume van deze app",
   "settings.glassStyle": "Glasstijlen",

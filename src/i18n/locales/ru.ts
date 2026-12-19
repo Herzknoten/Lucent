@@ -87,6 +87,7 @@ export const ru: Dictionary = {
   "monitor.clearing": "Очистка…",
   "monitor.cleared": "Освобождено {size}",
   "monitor.disks": "Диски",
+  "monitor.temps": "Temperatures",
   "media.seek": "Позиция воспроизведения",
   "media.wheelHint": "Колёсико: громкость этого приложения",
   "settings.glassStyle": "Стили стекла",

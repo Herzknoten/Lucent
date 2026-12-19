@@ -570,6 +570,11 @@ function useSystemDetails(open: boolean): SystemDetails | null {
   return details;
 }
 
+/** Plain text until warm, amber from `warm` °C, red from `hot` °C. */
+function tempColor(c: number, warm: number, hot: number): string {
+  return c >= hot ? "var(--lb-red)" : c >= warm ? "var(--lb-amber)" : "var(--lb-text)";
+}
+
 function MonitorBlock(props: { icon: LucideIcon; color: string; title: string; value: ReactNode; children: ReactNode; wide?: boolean }) {
   const { icon: Icon, color, title, value, children, wide } = props;
   return (
@@ -630,6 +635,7 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
   const netUp = useMetricSeries("net_up", range, series((s) => s.netUpBps));
   if (!last) return <div className="py-6 text-center text-[12px] lb-muted">{t("common.loading")}</div>;
   const cores = details?.cores ?? [];
+  const temps = details?.temps ?? [];
   const topMax = details?.topMemory[0]?.bytes ?? 1;
   return (
     <div data-testid="system-monitor">
@@ -698,6 +704,18 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
             <div className="text-[11px] lb-faint">{t("common.loading")}</div>
           )}
         </MonitorBlock>
+        {temps.length > 0 && (
+          <MonitorBlock icon={Thermometer} color="var(--lb-amber)" title={t("monitor.temps")} value={`${Math.round(temps[0].celsius)}°C`} wide>
+            <ul className="grid grid-cols-2 gap-x-3 gap-y-1" data-testid="monitor-temps">
+              {temps.map((z, i) => (
+                <li key={`${z.name}-${i}`} className="flex items-center gap-2 text-[11.5px]">
+                  <span className="min-w-0 flex-1 truncate lb-muted">{z.name}</span>
+                  <span className="shrink-0 font-semibold tabular-nums" style={{ color: tempColor(z.celsius, 80, 95) }}>{Math.round(z.celsius)}°C</span>
+                </li>
+              ))}
+            </ul>
+          </MonitorBlock>
+        )}
         <MonitorBlock icon={HardDrive} color="var(--lb-accent)" title={t("monitor.disks")} value="" wide>
           <ul className="flex flex-col gap-1.5">
             {(details?.drives ?? [{ root: "", freeGb: last.diskFreeGb, totalGb: last.diskTotalGb }]).map((d) => {
@@ -709,6 +727,7 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
                     <ProgressBar value={used} color={used > 90 ? "var(--lb-red)" : "var(--lb-accent)"} height={4} />
                   </span>
                   <span className="shrink-0 tabular-nums lb-muted">{t("storage.freeOf", { free: formatGb(d.freeGb), total: formatGb(d.totalGb) })}</span>
+                  {"tempC" in d && d.tempC != null && <span className="w-[34px] shrink-0 text-right tabular-nums" style={{ color: tempColor(d.tempC, 55, 70) }}>{Math.round(d.tempC)}°C</span>}
                 </li>
               );
             })}
@@ -773,7 +792,7 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
               icon={<Icon size={18} style={{ color }} />}
               // A fixed minimum width so 9% -> 10% does not shift the bar.
               value={<span className="inline-block min-w-[3.6ch]">{last ? spec.format(last, t) : "–"}</span>}
-              label={span === "1x1" ? undefined : label}
+              label={metric === "cpu" && last?.cpuTempC != null ? <span data-testid="cpu-tile-temp" style={{ color: tempColor(last.cpuTempC, 80, 95) === "var(--lb-text)" ? undefined : tempColor(last.cpuTempC, 80, 95) }}>{span === "1x1" ? "" : `${label} · `}{Math.round(last.cpuTempC)}°C</span> : span === "1x1" ? undefined : label}
               testId={`metric-bar-${metric}`}
             />
             {span !== "1x1" && barCurve.length > 1 && (

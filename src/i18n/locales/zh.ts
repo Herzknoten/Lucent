@@ -87,6 +87,7 @@ export const zh: Dictionary = {
   "monitor.clearing": "正在释放…",
   "monitor.cleared": "已释放 {size}",
   "monitor.disks": "磁盘",
+  "monitor.temps": "Temperatures",
   "media.seek": "播放进度",
   "media.wheelHint": "滚轮：调节此应用音量",
   "settings.glassStyle": "玻璃样式",

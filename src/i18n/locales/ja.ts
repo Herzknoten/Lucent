@@ -87,6 +87,7 @@ export const ja: Dictionary = {
   "monitor.clearing": "解放中…",
   "monitor.cleared": "{size} 解放しました",
   "monitor.disks": "ディスク",
+  "monitor.temps": "Temperatures",
   "media.seek": "再生位置",
   "media.wheelHint": "ホイール: このアプリの音量",
   "settings.glassStyle": "ガラスのスタイル",

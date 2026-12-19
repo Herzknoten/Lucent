@@ -87,6 +87,7 @@ export const fa: Dictionary = {
   "monitor.clearing": "در حال آزادسازی…",
   "monitor.cleared": "{size} آزاد شد",
   "monitor.disks": "دیسک‌ها",
+  "monitor.temps": "Temperatures",
   "media.seek": "موقعیت پخش",
   "media.wheelHint": "چرخ ماوس: صدای این برنامه",
   "settings.glassStyle": "سبک‌های شیشه",

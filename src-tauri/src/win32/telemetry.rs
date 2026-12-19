@@ -550,18 +550,71 @@ pub fn set_keyboard_layout(hkl: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// Hottest thermal zone in °C (CPU temperature tile). Per zone the tenths-of-kelvin reading, else the
-/// whole-kelvin one (older builds have only that); readings outside -20..150 °C are sensor garbage.
-fn hottest_zone(tenths: &[(String, f64)], kelvin: &[(String, f64)]) -> Option<f64> {
+/// One temperature reading of the system monitor: an ACPI thermal zone or a drive.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TempReading {
+    pub name: String,
+    pub celsius: f64,
+}
+
+/// Every thermal zone in °C, hottest first. Per zone the tenths-of-kelvin reading, else the whole-kelvin one
+/// (older builds have only that); readings outside -20..150 °C are sensor garbage. The name is the firmware's
+/// own (`\_TZ.THM0` becomes `THM0`): Windows does not say what a zone measures.
+fn zone_temps(tenths: &[(String, f64)], kelvin: &[(String, f64)]) -> Vec<TempReading> {
     let precise = |zone: &str| tenths.iter().any(|(z, t)| z == zone && *t > 0.0);
-    tenths
+    let mut out: Vec<TempReading> = tenths
         .iter()
         .filter(|(_, t)| *t > 0.0)
-        .map(|(_, t)| t / 10.0)
-        .chain(kelvin.iter().filter(|(z, k)| *k > 0.0 && !precise(z)).map(|(_, k)| *k))
-        .map(|k| k - 273.15)
-        .filter(|c| (-20.0..150.0).contains(c))
-        .reduce(f64::max)
+        .map(|(z, t)| (z, t / 10.0))
+        .chain(kelvin.iter().filter(|(z, k)| *k > 0.0 && !precise(z)).map(|(z, k)| (z, *k)))
+        .map(|(z, k)| TempReading { name: z.rsplit(['.', '\\']).next().unwrap_or(z).to_string(), celsius: k - 273.15 })
+        .filter(|r| (-20.0..150.0).contains(&r.celsius))
+        .collect();
+    out.sort_by(|a, b| b.celsius.total_cmp(&a.celsius));
+    out
+}
+
+/// Hottest thermal zone in °C (CPU temperature tile).
+#[cfg(test)]
+fn hottest_zone(tenths: &[(String, f64)], kelvin: &[(String, f64)]) -> Option<f64> {
+    zone_temps(tenths, kelvin).first().map(|r| r.celsius)
+}
+
+/// What the drive itself reports (°C), asked through the volume with no access rights, so no elevation.
+/// None when the drive or its driver has no temperature to give.
+fn drive_temp(letter: char) -> Option<f64> {
+    use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows::Win32::System::Ioctl::{PropertyStandardQuery, StorageDeviceTemperatureProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_QUERY, STORAGE_TEMPERATURE_DATA_DESCRIPTOR};
+    use windows::Win32::System::IO::DeviceIoControl;
+    let path = super::wide(&format!("\\\\.\\{letter}:"));
+    unsafe {
+        let handle = CreateFileW(PCWSTR(path.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None).ok()?;
+        let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceTemperatureProperty, QueryType: PropertyStandardQuery, ..Default::default() };
+        let mut out = STORAGE_TEMPERATURE_DATA_DESCRIPTOR::default();
+        let mut returned = 0u32;
+        let ok = DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&query as *const _ as *const _),
+            size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some(&mut out as *mut _ as *mut _),
+            size_of::<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>() as u32,
+            Some(&mut returned),
+            None,
+        );
+        let _ = windows::Win32::Foundation::CloseHandle(handle);
+        // ERROR_MORE_DATA (a drive with several sensors) still fills the first one.
+        if ok.is_err() && (returned as usize) < size_of::<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>() {
+            return None;
+        }
+        drive_reading(out.InfoCount, out.TemperatureInfo[0].Temperature)
+    }
+}
+
+/// A drive's first sensor in °C; no sensor, or a value no drive runs at, is no reading.
+fn drive_reading(sensors: u16, celsius: i16) -> Option<f64> {
+    (sensors > 0 && (1..=120).contains(&celsius)).then_some(celsius as f64)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -741,8 +794,10 @@ pub fn start(app: AppHandle) {
                 }
                 let history_only = DEMAND.lock().iter().all(|l| l == "history");
                 let with_gpu = gpu_due(!GPU_DEMAND.lock().is_empty(), history_only, tick);
-                let (gpu_percent, vram_used, cores, temp) = pdh.as_ref().map(|p| p.sample(with_gpu, gpu.as_ref().is_some_and(|g| g.2))).unwrap_or_default();
+                let (gpu_percent, vram_used, cores, zones) = pdh.as_ref().map(|p| p.sample(with_gpu, gpu.as_ref().is_some_and(|g| g.2))).unwrap_or_default();
+                let temp = zones.first().map(|z| z.celsius);
                 *CORES.lock() = cores;
+                *ZONES.lock() = zones;
                 if tick % 5 == 0 {
                     let (wifi, bluetooth) = radio_states();
                     radios = RadioStatus { wifi, bluetooth, hotspot: hotspot_state() };
@@ -819,6 +874,7 @@ const FMT_DOUBLE_NOCAP: PDH_FMT = PDH_FMT(PDH_FMT_DOUBLE.0 | 0x8000);
 const DRIVE_FIXED: u32 = 3;
 
 static CORES: Lazy<Mutex<Vec<f64>>> = Lazy::new(|| Mutex::new(Vec::new()));
+static ZONES: Lazy<Mutex<Vec<TempReading>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
 /// PDH queries owned by the telemetry thread (rate counters need the previous sample). Two of them (perf,
 /// 2026-12-09): the GPU engine wildcard has hundreds of instances and made every 1 Hz collection costly, so it has its
@@ -869,12 +925,12 @@ impl Pdh {
         }
     }
 
-    /// (GPU %, dedicated VRAM bytes in use, per-core %, hottest thermal zone °C).
+    /// (GPU %, dedicated VRAM bytes in use, per-core %, thermal zones in °C hottest first).
     /// `with_gpu`: also collect the GPU query (else GPU % and VRAM are None for this sample).
     /// `integrated`: the GPU memory is dedicated + shared use (Task Manager's « GPU memory »), else dedicated only.
-    fn sample(&self, with_gpu: bool, integrated: bool) -> (Option<f64>, Option<f64>, Vec<f64>, Option<f64>) {
+    fn sample(&self, with_gpu: bool, integrated: bool) -> (Option<f64>, Option<f64>, Vec<f64>, Vec<TempReading>) {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return (None, None, Vec::new(), None);
+            return (None, None, Vec::new(), Vec::new());
         }
         let gpu_ok = with_gpu && unsafe { PdhCollectQueryData(self.gpu_query) } == 0;
         let gpu = self.gpu.filter(|_| gpu_ok).map(|c| pdh_array(c, PDH_FMT_DOUBLE)).filter(|v| !v.is_empty()).map(|v| gpu_busy(&v));
@@ -882,8 +938,8 @@ impl Pdh {
         let vram = read(self.vram).and_then(|dedicated| adapter_memory(dedicated, if integrated { read(self.vram_shared).unwrap_or_default() } else { Vec::new() }));
         let cores = self.cores.map(|c| per_core(pdh_array(c, PDH_FMT_DOUBLE))).unwrap_or_default();
         let zones = |c: Option<PDH_HCOUNTER>| c.map(|c| pdh_array(c, FMT_DOUBLE_NOCAP)).unwrap_or_default();
-        let temp = hottest_zone(&zones(self.zone_tenths), &zones(self.zone_kelvin));
-        (gpu, vram, cores, temp)
+        let temps = zone_temps(&zones(self.zone_tenths), &zones(self.zone_kelvin));
+        (gpu, vram, cores, temps)
     }
 }
 
@@ -990,6 +1046,8 @@ pub struct DriveSpace {
     pub root: String,
     pub free_gb: f64,
     pub total_gb: f64,
+    /// The drive's own sensor, when it has one.
+    pub temp_c: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -999,6 +1057,8 @@ pub struct SystemDetails {
     pub top_memory: Vec<ProcessMemory>,
     pub drives: Vec<DriveSpace>,
     pub gpu_name: Option<String>,
+    /// Thermal zones, hottest first (drive temperatures ride on `drives`).
+    pub temps: Vec<TempReading>,
 }
 
 /// `chrome`, `chrome#1`, … grouped; `_Total` and `Idle` dropped; biggest first.
@@ -1050,7 +1110,7 @@ fn drives() -> Vec<DriveSpace> {
             }
             let (mut free, mut total) = (0u64, 0u64);
             unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), Some(&mut total), None) }.ok()?;
-            (total > 0).then(|| DriveSpace { root: format!("{letter}:"), free_gb: free as f64 / GIB, total_gb: total as f64 / GIB })
+            (total > 0).then(|| DriveSpace { root: format!("{letter}:"), free_gb: free as f64 / GIB, total_gb: total as f64 / GIB, temp_c: drive_temp(letter) })
         })
         .collect()
 }
@@ -1111,7 +1171,7 @@ pub fn top_processes(top: usize) -> TopProcesses {
 /// Flyout snapshot: polled every 2 s while the system monitor flyout is open.
 pub fn details() -> SystemDetails {
     static GPU_NAME: Lazy<Option<String>> = Lazy::new(|| gpu_adapter().map(|g| g.0));
-    SystemDetails { cores: CORES.lock().clone(), top_memory: top_memory(), drives: drives(), gpu_name: GPU_NAME.clone() }
+    SystemDetails { cores: CORES.lock().clone(), top_memory: top_memory(), drives: drives(), gpu_name: GPU_NAME.clone(), temps: ZONES.lock().clone() }
 }
 
 #[cfg(test)]
@@ -1150,6 +1210,21 @@ mod monitor_tests {
     fn processes_group_by_name_biggest_first() {
         let top = group_processes(vec![inst("chrome", 100.0), inst("code", 300.0), inst("chrome#1", 250.0), inst("_Total", 9e9), inst("Idle", 1.0)], 5);
         assert_eq!(top.iter().map(|p| (p.name.as_str(), p.bytes, p.processes)).collect::<Vec<_>>(), vec![("chrome", 350.0, 2), ("code", 300.0, 1)]);
+    }
+
+    #[test]
+    fn every_zone_is_listed_hottest_first_under_its_firmware_name() {
+        let zones = zone_temps(&[inst("\\_TZ.THM0", 3181.5), inst("\\_TZ.TZ01", 0.0)], &[inst("\\_TZ.THM0", 318.0), inst("\\_TZ.TZ01", 324.0), inst("\\_TZ.BAD", 5000.0)]);
+        assert_eq!(zones.iter().map(|z| z.name.as_str()).collect::<Vec<_>>(), vec!["TZ01", "THM0"]);
+        assert!((zones[0].celsius - 50.85).abs() < 1e-9 && (zones[1].celsius - 45.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_drive_without_a_sensor_or_with_a_nonsense_value_has_no_temperature() {
+        assert_eq!(drive_reading(1, 41), Some(41.0));
+        assert_eq!(drive_reading(0, 41), None);
+        assert_eq!(drive_reading(1, 0), None);
+        assert_eq!(drive_reading(1, -1), None);
     }
 
     #[test]

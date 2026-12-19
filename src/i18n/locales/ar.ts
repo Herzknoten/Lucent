@@ -87,6 +87,7 @@ export const ar: Dictionary = {
   "monitor.clearing": "جارٍ التفريغ…",
   "monitor.cleared": "تم تحرير {size}",
   "monitor.disks": "الأقراص",
+  "monitor.temps": "Temperatures",
   "media.seek": "موضع التشغيل",
   "media.wheelHint": "عجلة الفأرة: صوت هذا التطبيق",
   "settings.glassStyle": "أنماط الزجاج",
