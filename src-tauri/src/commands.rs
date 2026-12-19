@@ -2178,6 +2178,12 @@ pub async fn arrange_screens(app: AppHandle) -> Vec<ArrangeScreen> {
     arrange_screen_list(&app)
 }
 
+/// The bar's Start button, when it stands for Windows' own Start menu (`nativeStart`).
+#[tauri::command]
+pub async fn open_native_start() -> Result<(), String> {
+    blocking(crate::win32::desktops::open_start).await
+}
+
 /// The arranged group for the popup and the bar's menu: its windows and the key that summons it.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

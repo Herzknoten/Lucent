@@ -123,6 +123,8 @@ export const ipc = {
   endAppTask: (hwnds: number[]) => invoke<void>("end_app_task", { hwnds }),
   /** « Arrange windows »: every screen's work area, left to right. */
   arrangeScreens: () => invoke<ArrangeScreen[]>("arrange_screens"),
+  /** Windows' own Start menu (a tap of the Windows key). */
+  openNativeStart: () => invoke<void>("open_native_start"),
   /** The arranged group (windows that come up together) and the key that summons it ("" when none registered). */
   arrangeGroup: () => invoke<{ hwnds: number[]; hotkey: string }>("arrange_group"),
   /** Brings the arranged group to the front; resolves to how many windows came up. */

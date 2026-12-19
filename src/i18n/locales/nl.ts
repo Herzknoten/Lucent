@@ -30,6 +30,7 @@ export const nl: Dictionary = {
   "frame.resize": "Sleep om het formaat te wijzigen",
   "frame.remove": "Afbeelding verwijderen",
   "startbtn.change": "Afbeelding / GIF wijzigen…",
+  "startbtn.native": "Startmenu van Windows gebruiken",
   "startbtn.reset": "Standaardpictogram herstellen",
   "widget.usb.name": "USB uitwerpen",
   "widget.usb.desc": "Verwisselbare en externe schijven veilig verwijderen met één klik",

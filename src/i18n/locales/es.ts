@@ -30,6 +30,7 @@ export const es: Dictionary = {
   "frame.resize": "Arrastra para cambiar el tamaño",
   "frame.remove": "Quitar la imagen",
   "startbtn.change": "Cambiar imagen / GIF…",
+  "startbtn.native": "Usar el menú Inicio de Windows",
   "startbtn.reset": "Restablecer el icono predeterminado",
   "widget.usb.name": "Expulsar USB",
   "widget.usb.desc": "Unidades extraíbles y externas, con extracción segura en un clic",

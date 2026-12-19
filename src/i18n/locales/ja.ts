@@ -30,6 +30,7 @@ export const ja: Dictionary = {
   "frame.resize": "ドラッグでサイズ変更",
   "frame.remove": "画像を削除",
   "startbtn.change": "画像 / GIF を変更…",
+  "startbtn.native": "Windows のスタートメニューを使う",
   "startbtn.reset": "既定のアイコンに戻す",
   "widget.usb.name": "USB の取り出し",
   "widget.usb.desc": "リムーバブル・外付けドライブをワンクリックで安全に取り外し",

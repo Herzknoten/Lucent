@@ -178,6 +178,8 @@ export interface Settings {
   winKeySearch: boolean;
   /** A lone Windows key press opens Herzbar's Start menu instead of Windows' (wins over `winKeySearch`). */
   winKeyMenu: boolean;
+  /** The Start button and a lone Windows key open Windows' own Start menu (default on; wins over `winKeyMenu`). */
+  nativeStart?: boolean;
   /** Win+1 … Win+0 open the bar's apps (default on), independent of winKeyMenu. */
   winKeyDigits?: boolean;
   /** Alt+Space opens Herzbar search (off by default: Windows' window menu and PowerToys Run use it). */

@@ -478,6 +478,7 @@ pub fn run() {
             commands::end_app_task,
             commands::arrange_screens,
             commands::arrange_apply,
+            commands::open_native_start,
             commands::arrange_group,
             commands::arrange_group_summon,
             commands::arrange_min_sizes,

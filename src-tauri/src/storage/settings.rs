@@ -285,6 +285,9 @@ pub struct Settings {
     pub win_key_search: bool,
     /// A lone Windows key press opens Herzbar's Start menu instead of Windows' (on by default, Windows Start stays one more press away; wins over search).
     pub win_key_menu: bool,
+    /// The bar's Start button and a lone Windows key press open Windows' own Start menu, not Herzbar's (on by
+    /// default since build 185; wins over `win_key_menu`).
+    pub native_start: bool,
     /// Win+1 … Win+0 open the bar's apps, whether or not the lone Windows key opens Herzbar's menu (on by default).
     pub win_key_digits: bool,
     /// Alt+Space opens Herzbar search (off by default: it is Windows' window menu and PowerToys Run's shortcut).
@@ -402,6 +405,7 @@ impl Default for Settings {
             app_volume_step: 5,
             win_key_search: false,
             win_key_menu: true, // on by default (also for WinGlass users, whose settings never had the key)
+            native_start: true,
             win_key_digits: true,
             search_hotkey: false,
             mic_hotkey: String::new(),

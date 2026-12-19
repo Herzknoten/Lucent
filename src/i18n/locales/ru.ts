@@ -30,6 +30,7 @@ export const ru: Dictionary = {
   "frame.resize": "Перетащите, чтобы изменить размер",
   "frame.remove": "Убрать изображение",
   "startbtn.change": "Изменить изображение / GIF…",
+  "startbtn.native": "Использовать меню «Пуск» Windows",
   "startbtn.reset": "Вернуть значок по умолчанию",
   "widget.usb.name": "Извлечь USB",
   "widget.usb.desc": "Съёмные и внешние диски с безопасным извлечением в один клик",

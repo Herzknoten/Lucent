@@ -1087,7 +1087,10 @@ export function WindowsButton() {
   const ref = useRef<HTMLButtonElement | null>(null);
   const settings = useSettings();
   const glass = settings ? (THEMES[settings.theme]?.usesGlassShader ?? false) && !settings.clearMode : false;
-  const winKey = settings?.winKeyMenu === true;
+  // Windows' own Start menu stands in for Herzbar's (build 185, on by default): the click taps the Windows key and
+  // the lone key is left to Windows. Herzbar's menu stays one switch away in this button's right-click menu.
+  const native = settings?.nativeStart !== false;
+  const winKey = settings?.winKeyMenu === true && !native;
   // « La touche Windows ouvre le menu Herzbar »: every lone Win press toggles this menu like Start (the backend
   // already brought the dock to the front, so the search box gets the caret). It flips the real open state, so a
   // menu closed by a click outside or Esc opens again on the next press. Windows Start never opens from a lone press.
@@ -1173,7 +1176,8 @@ export function WindowsButton() {
     void patchSettings((s) => ({ ...s, startButtonImagePath: null }));
   };
   const menuItems: MenuItem[] = [
-    { id: "image", label: t("startbtn.change"), icon: ImagePlus, onSelect: () => fileRef.current?.click() },
+    { id: "native", label: t("startbtn.native"), checked: native, onSelect: () => void patchSettings((s) => ({ ...s, nativeStart: !native })) },
+    { id: "image", label: t("startbtn.change"), icon: ImagePlus, separatorBefore: true, onSelect: () => fileRef.current?.click() },
     { id: "cover", label: t("frame.cover"), checked: shown !== null && fit === "cover", disabled: !shown, separatorBefore: true, onSelect: () => void patchSettings((s) => ({ ...s, startButtonFit: "cover" })) },
     { id: "contain", label: t("frame.contain"), checked: shown !== null && fit === "contain", disabled: !shown, onSelect: () => void patchSettings((s) => ({ ...s, startButtonFit: "contain" })) },
     ...(url ? [{ id: "reset", label: t("startbtn.reset"), icon: RotateCcw, separatorBefore: true, onSelect: reset }] : []),
@@ -1191,7 +1195,7 @@ export function WindowsButton() {
         aria-label={t("sysmenu.button")}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => (native ? void ipc.openNativeStart().catch(() => undefined) : setOpen((o) => !o))}
         onContextMenu={(e) => {
           // The Start button's own menu, not the dock's.
           e.preventDefault();

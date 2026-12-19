@@ -30,6 +30,7 @@ export const ko: Dictionary = {
   "frame.resize": "끌어서 크기 조정",
   "frame.remove": "이미지 제거",
   "startbtn.change": "이미지 / GIF 변경…",
+  "startbtn.native": "Windows 시작 메뉴 사용",
   "startbtn.reset": "기본 아이콘으로 재설정",
   "widget.usb.name": "USB 꺼내기",
   "widget.usb.desc": "이동식·외장 드라이브를 클릭 한 번으로 안전하게 제거",

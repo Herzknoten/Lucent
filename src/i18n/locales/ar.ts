@@ -30,6 +30,7 @@ export const ar: Dictionary = {
   "frame.resize": "اسحب لتغيير الحجم",
   "frame.remove": "إزالة الصورة",
   "startbtn.change": "تغيير الصورة / GIF…",
+  "startbtn.native": "استخدام قائمة ابدأ في Windows",
   "startbtn.reset": "استعادة الأيقونة الافتراضية",
   "widget.usb.name": "إخراج USB",
   "widget.usb.desc": "الأقراص القابلة للإزالة والخارجية، مع إزالة آمنة بنقرة واحدة",

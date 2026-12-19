@@ -30,6 +30,7 @@ export const tr: Dictionary = {
   "frame.resize": "Boyutlandırmak için sürükleyin",
   "frame.remove": "Resmi kaldır",
   "startbtn.change": "Resmi / GIF'i değiştir…",
+  "startbtn.native": "Windows Başlat menüsünü kullan",
   "startbtn.reset": "Varsayılan simgeye dön",
   "widget.usb.name": "USB Çıkar",
   "widget.usb.desc": "Çıkarılabilir ve harici sürücüler, tek tıkla güvenle kaldırma",

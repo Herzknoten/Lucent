@@ -30,6 +30,7 @@ export const zh: Dictionary = {
   "frame.resize": "拖动以调整大小",
   "frame.remove": "移除图片",
   "startbtn.change": "更换图片 / GIF…",
+  "startbtn.native": "使用 Windows 开始菜单",
   "startbtn.reset": "恢复默认图标",
   "widget.usb.name": "弹出 USB",
   "widget.usb.desc": "可移动和外接驱动器，一键安全移除",

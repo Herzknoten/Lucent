@@ -30,6 +30,7 @@ export const fa: Dictionary = {
   "frame.resize": "برای تغییر اندازه بکشید",
   "frame.remove": "حذف تصویر",
   "startbtn.change": "تغییر تصویر / GIF…",
+  "startbtn.native": "استفاده از منوی شروع ویندوز",
   "startbtn.reset": "بازگشت به نماد پیش‌فرض",
   "widget.usb.name": "خارج کردن USB",
   "widget.usb.desc": "درایوهای جداشدنی و خارجی با جداسازی امن در یک کلیک",
