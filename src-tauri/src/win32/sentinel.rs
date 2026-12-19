@@ -48,6 +48,7 @@ pub const HOTKEY_MIC_ID: i32 = 0x4C4D; // "LM"
 pub const HOTKEY_TASK_ID: i32 = 0x4C54; // "LT"
 pub const HOTKEY_APPROVE_ID: i32 = 0x4C59; // "LY"
 pub const HOTKEY_NOTE_ID: i32 = 0x4C4E; // "LN"
+pub const HOTKEY_GROUP_ID: i32 = 0x4C47; // "LG"
 static MIC_HOTKEY: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
 /// The shortcut chosen in Settings (build 162); empty: Win+Alt+M, as before.
 static MIC_WANTED: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
@@ -454,6 +455,17 @@ pub fn shell_changes_windows(code: usize) -> bool {
     matches!(code, 1 | 2 | 5 | 6)
 }
 static LAST_EXTERNAL_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+/// 0: not registered, 1: Ctrl+Alt+G, 2: Ctrl+Alt+Shift+G.
+static GROUP_HOTKEY: AtomicU8 = AtomicU8::new(0);
+
+/// The key that summons the arranged group, as registered ("" when both spellings were taken).
+pub fn group_hotkey() -> &'static str {
+    match GROUP_HOTKEY.load(Ordering::SeqCst) {
+        1 => "Ctrl+Alt+G",
+        2 => "Ctrl+Alt+Shift+G",
+        _ => "",
+    }
+}
 /// Sentinel thread id (0 = not running), for `stop`.
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
 /// The sentinel window (0 = not running yet), for messages from other threads.
@@ -551,6 +563,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_TASK_ID => {
             dispatch(SentinelEvent::TaskHotkey);
+            LRESULT(0)
+        }
+        WM_HOTKEY if wparam.0 as i32 == HOTKEY_GROUP_ID => {
+            // Off this thread: bringing windows forward waits on other apps.
+            let _ = std::thread::Builder::new().name("herzbar-group-summon".into()).spawn(|| {
+                if let Err(e) = super::tile::summon() {
+                    super::exit_log(&format!("arrange: group hotkey: {e}"));
+                }
+            });
             LRESULT(0)
         }
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_NOTE_ID => {
@@ -799,6 +820,16 @@ pub fn start(callback: Callback) {
                     break;
                 }
             }
+            // The arranged group (build 184): one key brings the Claude windows up together.
+            let mut group_key = "none (both taken by other apps)";
+            for (mods, name) in [(MOD_CONTROL | MOD_ALT, "Ctrl+Alt+G"), (MOD_CONTROL | MOD_ALT | MOD_SHIFT, "Ctrl+Alt+Shift+G")] {
+                if RegisterHotKey(Some(hwnd), HOTKEY_GROUP_ID, mods | MOD_NOREPEAT, u32::from(b'G')).is_ok() {
+                    group_key = name;
+                    break;
+                }
+            }
+            GROUP_HOTKEY.store(match group_key { "Ctrl+Alt+G" => 1, "Ctrl+Alt+Shift+G" => 2, _ => 0 }, Ordering::SeqCst);
+            super::exit_log(&format!("arranged group hotkey: {group_key}"));
             for (mods, name) in [(MOD_WIN | MOD_ALT, "Win+Alt+N"), (MOD_CONTROL | MOD_ALT | MOD_SHIFT, "Ctrl+Alt+Shift+N")] {
                 if RegisterHotKey(Some(hwnd), HOTKEY_NOTE_ID, mods | MOD_NOREPEAT, u32::from(b'N')).is_ok() {
                     super::exit_log(&format!("new note hotkey: {name}"));
@@ -847,6 +878,7 @@ pub fn start(callback: Callback) {
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_MIC_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_TASK_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_NOTE_ID);
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_GROUP_ID);
             let _ = DestroyWindow(hwnd);
         })
         .expect("spawn sentinel thread");

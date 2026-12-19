@@ -431,6 +431,7 @@ export const tr: Dictionary = {
   "apps.closeWindow": "Pencereyi kapat",
   "apps.closeWindows": "Tüm pencereleri kapat",
   "apps.arrange": "Pencereleri düzenle…",
+  "apps.arrangeGroup": "Düzenlenen pencereleri öne getir",
   "apps.pin": "Herzbar'a sabitle",
   "apps.addApp": "Uygulama ekle…",
   "apps.unpin": "Herzbar'tan kaldır",

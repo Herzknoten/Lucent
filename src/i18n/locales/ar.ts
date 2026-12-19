@@ -431,6 +431,7 @@ export const ar: Dictionary = {
   "apps.closeWindow": "إغلاق النافذة",
   "apps.closeWindows": "إغلاق كل النوافذ",
   "apps.arrange": "ترتيب النوافذ…",
+  "apps.arrangeGroup": "إظهار النوافذ المرتبة",
   "apps.pin": "تثبيت في Herzbar",
   "apps.addApp": "إضافة تطبيق…",
   "apps.unpin": "إلغاء التثبيت من Herzbar",

@@ -123,6 +123,12 @@ export const ipc = {
   endAppTask: (hwnds: number[]) => invoke<void>("end_app_task", { hwnds }),
   /** « Arrange windows »: every screen's work area, left to right. */
   arrangeScreens: () => invoke<ArrangeScreen[]>("arrange_screens"),
+  /** The arranged group (windows that come up together) and the key that summons it ("" when none registered). */
+  arrangeGroup: () => invoke<{ hwnds: number[]; hotkey: string }>("arrange_group"),
+  /** Brings the arranged group to the front; resolves to how many windows came up. */
+  arrangeGroupSummon: () => invoke<number>("arrange_group_summon"),
+  /** `[hwnd, minWidth, minHeight, scale]` for each window that answers: the smallest visible size it accepts. */
+  arrangeMinSizes: (hwnds: number[]) => invoke<[number, number, number, number][]>("arrange_min_sizes", { hwnds }),
   /** Moves each window onto its frame (a cell span of a grid over a screen); resolves to how many moved. */
   arrangeApply: (placements: ArrangePlacement[], together = true) => invoke<number>("arrange_apply", { placements, together }),
   /** Main dock only: lone Windows key -> `search:open` (hook installed) or Start (removed). */
@@ -659,6 +665,8 @@ export interface ArrangeScreen {
   width: number;
   height: number;
   primary: boolean;
+  /** 1 = 100 %. */
+  scale: number;
 }
 
 export interface ArrangePlacement {

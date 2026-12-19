@@ -10,7 +10,7 @@
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow as AppWindowIcon, Clock, FolderOpen, LayoutGrid, OctagonX, Pin, PinOff, Plus, ShieldCheck, UserRound, VolumeX, X } from "lucide-react";
+import { AppWindow as AppWindowIcon, Clock, FolderOpen, Layers, LayoutGrid, OctagonX, Pin, PinOff, Plus, ShieldCheck, UserRound, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { Popover } from "../components/ui";
@@ -180,6 +180,8 @@ function AppButton(props: {
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
   const [recent, setRecent] = useState<RecentItem[]>([]);
   const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
+  // The arranged group (Arrange windows): its windows and the key that brings them up, read when the menu opens.
+  const [group, setGroup] = useState<{ hwnds: number[]; hotkey: string }>({ hwnds: [], hotkey: "" });
   const ref = useRef<HTMLButtonElement | null>(null);
   const running = app.windows.length > 0;
   const flash = useFlashing();
@@ -302,6 +304,14 @@ function AppButton(props: {
           submenu: recent.map((r) => ({ id: `recent-${r.path}`, label: r.name, onSelect: () => void ipc.openRecent(r.path).catch((e) => onError(errorMessage(e))) })),
         }]
       : []),
+    ...(running && group.hwnds.length > 1 && app.windows.some((w) => group.hwnds.includes(w.hwnd))
+      ? [{
+          id: "arrange-group",
+          label: group.hotkey ? `${t("apps.arrangeGroup")} (${group.hotkey})` : t("apps.arrangeGroup"),
+          icon: Layers,
+          onSelect: () => void ipc.arrangeGroupSummon().catch((e) => onError(errorMessage(e))),
+        }]
+      : []),
     ...(running
       ? [{
           id: "arrange",
@@ -383,6 +393,7 @@ function AppButton(props: {
           setCtx({ x: e.clientX, y: e.clientY });
           setRecent([]);
           setProfiles([]);
+          void ipc.arrangeGroup().then((g) => setGroup(g ?? { hwnds: [], hotkey: "" })).catch(() => undefined);
           if (app.launchPath) void ipc.browserProfiles(app.launchPath).then(setProfiles).catch(() => undefined);
           if (app.exePath) void ipc.appRecentFiles(app.exePath).then(setRecent).catch(() => undefined);
         }}

@@ -431,6 +431,7 @@ export const pt: Dictionary = {
   "apps.closeWindow": "Fechar janela",
   "apps.closeWindows": "Fechar todas as janelas",
   "apps.arrange": "Organizar janelas…",
+  "apps.arrangeGroup": "Trazer as janelas organizadas",
   "apps.pin": "Fixar no Herzbar",
   "apps.addApp": "Adicionar um app…",
   "apps.unpin": "Desafixar do Herzbar",

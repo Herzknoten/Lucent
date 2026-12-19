@@ -431,6 +431,7 @@ export const ja: Dictionary = {
   "apps.closeWindow": "ウィンドウを閉じる",
   "apps.closeWindows": "すべてのウィンドウを閉じる",
   "apps.arrange": "ウィンドウを配置…",
+  "apps.arrangeGroup": "配置したウィンドウを前面に",
   "apps.pin": "Herzbar にピン留め",
   "apps.addApp": "アプリを追加…",
   "apps.unpin": "Herzbar からピン留めを外す",

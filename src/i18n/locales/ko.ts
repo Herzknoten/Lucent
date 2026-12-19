@@ -431,6 +431,7 @@ export const ko: Dictionary = {
   "apps.closeWindow": "창 닫기",
   "apps.closeWindows": "모든 창 닫기",
   "apps.arrange": "창 배치…",
+  "apps.arrangeGroup": "배치한 창 앞으로 가져오기",
   "apps.pin": "Herzbar에 고정",
   "apps.addApp": "앱 추가…",
   "apps.unpin": "Herzbar에서 고정 해제",

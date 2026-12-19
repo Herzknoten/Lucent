@@ -143,6 +143,9 @@ export function ArrangeModal() {
   const [together, setTogether] = useState(stored.together !== false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** hwnd → the smallest visible width / height the app accepts, at the scale the window has now. */
+  const [mins, setMins] = useState<Map<number, { w: number; h: number; scale: number }>>(new Map());
+  const [hotkey, setHotkey] = useState("");
 
   const refresh = useCallback(() => {
     void ipc.arrangeScreens().then((s) => setScreens(s ?? []), () => undefined);
@@ -163,6 +166,17 @@ export function ArrangeModal() {
     [apps],
   );
   const byHwnd = useMemo(() => new Map(windows.map((w) => [w.hwnd, w])), [windows]);
+  const hwndKey = windows.map((w) => w.hwnd).join(",");
+  useEffect(() => {
+    if (!hwndKey) return;
+    void ipc
+      .arrangeMinSizes(hwndKey.split(",").map(Number))
+      .then((rows) => setMins(new Map((rows ?? []).map(([hwnd, w, h, scale]) => [hwnd, { w, h, scale }]))))
+      .catch(() => undefined);
+  }, [hwndKey]);
+  useEffect(() => {
+    void ipc.arrangeGroup().then((g) => setHotkey(g?.hotkey ?? "")).catch(() => undefined);
+  }, []);
   const aiCount = windows.filter((w) => w.ai).length;
   // Nothing AI-like open: the short list would be empty, so show everything.
   const shown = filter === "ai" && aiCount > 0 ? windows.filter((w) => w.ai) : windows;
@@ -170,6 +184,19 @@ export function ArrangeModal() {
   const layouts = useMemo(() => new Map(screens.map((s) => [s.name, layoutOf(pick[s.name] ?? defaultLayout(s))])), [screens, pick]);
   /** Every frame of every screen, left screen first: the order frames fill in. */
   const frames = useMemo(() => screens.flatMap((s) => (layouts.get(s.name)?.frames ?? []).map((_, i) => frameKey(s.name, i))), [screens, layouts]);
+
+  /** How much wider (in that screen's pixels) the window's minimum is than this frame; 0 when it fits or is unknown. */
+  const shortBy = useCallback(
+    (hwnd: number | undefined, screen: ArrangeScreen, layout: Layout, f: Frame) => {
+      const min = hwnd === undefined ? undefined : mins.get(hwnd);
+      if (!min) return 0;
+      // The app's minimum grows with the screen's scale (a 150 % screen needs 1.5x the pixels).
+      const need = (min.w * (screen.scale || 1)) / (min.scale || 1);
+      const have = Math.floor((screen.width * f.cs) / layout.cols);
+      return need > have + 2 ? Math.round(need - have) : 0;
+    },
+    [mins],
+  );
 
   // Last time's windows go back on their frames when they are still open (same window, else the same title).
   useEffect(() => {
@@ -236,6 +263,14 @@ export function ArrangeModal() {
   };
 
   const count = Object.keys(live).length;
+  /** Placed windows whose app will not shrink to their frame: they would overlap their neighbour. */
+  const tight = Object.entries(live).filter(([key, hwnd]) => {
+    const name = key.slice(0, key.lastIndexOf("|"));
+    const screen = screens.find((sc) => sc.name === name);
+    const layout = layouts.get(name);
+    const f = layout?.frames[Number(key.slice(key.lastIndexOf("|") + 1))];
+    return !!screen && !!layout && !!f && shortBy(hwnd, screen, layout, f) > 0;
+  }).length;
   const close = () => void ipc.closeWindow("arrange");
   const apply = async () => {
     if (busy || count === 0) return;
@@ -324,6 +359,7 @@ export function ArrangeModal() {
                   {layout.frames.map((f, i) => {
                     const key = frameKey(s.name, i);
                     const win = live[key] !== undefined ? byHwnd.get(live[key]) : undefined;
+                    const short = shortBy(live[key], s, layout, f);
                     const on = key === target;
                     return (
                       <button
@@ -336,11 +372,12 @@ export function ArrangeModal() {
                           width: `calc(${(f.cs / layout.cols) * 100}% - 6px)`,
                           height: `calc(${(f.rs / layout.rows) * 100}% - 6px)`,
                           background: win ? "rgba(10,132,255,0.22)" : "rgba(255,255,255,0.07)",
-                          boxShadow: on ? "inset 0 0 0 2px var(--lb-accent)" : win ? "inset 0 0 0 1px rgba(10,132,255,0.55)" : "inset 0 0 0 1px rgba(255,255,255,0.12)",
+                          boxShadow: short ? "inset 0 0 0 2px var(--lb-amber)" : on ? "inset 0 0 0 2px var(--lb-accent)" : win ? "inset 0 0 0 1px rgba(10,132,255,0.55)" : "inset 0 0 0 1px rgba(255,255,255,0.12)",
                           color: "var(--lb-text)",
                           cursor: "pointer",
                         }}
-                        title={win ? `${win.app}: ${win.title} (click to choose another window)` : "Click, then click a window below"}
+                        title={win ? (short ? `${win.app} will not shrink this far: its smallest width is ${short} px wider than this frame, so it would overlap its neighbour` : `${win.app}: ${win.title} (click to choose another window)`) : "Click, then click a window below"}
+                        data-tight={short ? "true" : undefined}
                         onClick={() => {
                           setError(null);
                           if (win && on) {
@@ -388,13 +425,18 @@ export function ArrangeModal() {
                 <div className="lb-noscroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
                   {LAYOUTS.filter((l) => l.fits === "any" || l.fits === (tall ? "tall" : "wide")).map((l) => {
                     const active = l.id === current.id;
+                    // Would a window already on this screen refuse this layout's narrowest frame?
+                    const placed = Object.entries(live).filter(([key]) => key.startsWith(`${s.name}|`)).map(([, hwnd]) => hwnd);
+                    const narrowest = l.frames.reduce<Frame | null>((a, f) => (a === null || f.cs < a.cs ? f : a), null);
+                    const cramped = !!narrowest && placed.some((hwnd) => shortBy(hwnd, s, l, narrowest) > 0);
                     return (
                       <button
                         key={l.id}
                         data-testid={`arrange-layout-${si}-${l.id}`}
                         className="lb-focus flex shrink-0 items-center justify-center rounded-[9px] border-none px-1.5 py-1"
-                        style={{ background: active ? "var(--lb-accent)" : "var(--lb-card)", color: active ? "#fff" : "var(--lb-text)", cursor: "pointer" }}
-                        title={l.label}
+                        style={{ background: active ? "var(--lb-accent)" : "var(--lb-card)", color: active ? "#fff" : "var(--lb-text)", cursor: "pointer", opacity: cramped && !active ? 0.38 : 1 }}
+                        title={cramped ? `${l.label}: too narrow for a window placed on this screen` : l.label}
+                        data-cramped={cramped ? "true" : undefined}
                         aria-label={`Screen ${si + 1}: ${l.label}`}
                         aria-pressed={active}
                         onClick={() => {
@@ -483,8 +525,13 @@ export function ArrangeModal() {
           >
             Clear
           </button>
-          <div className="min-w-0 flex-1 truncate text-[12px]" style={{ color: error ? "var(--lb-red)" : "var(--lb-muted)" }} data-testid="arrange-status">
-            {error ?? (frames.length === 0 ? "Pick a layout for at least one screen." : `${count} of ${frames.length} frames have a window. Empty frames are simply left empty.`)}
+          <div className="min-w-0 flex-1 truncate text-[12px]" style={{ color: error ? "var(--lb-red)" : tight > 0 ? "var(--lb-amber)" : "var(--lb-muted)" }} data-testid="arrange-status">
+            {error ??
+              (frames.length === 0
+                ? "Pick a layout for at least one screen."
+                : tight > 0
+                  ? `${tight} ${tight === 1 ? "window is" : "windows are"} wider than ${tight === 1 ? "its" : "their"} frame (amber) and would overlap. Pick fewer columns.`
+                  : `${count} of ${frames.length} frames have a window.${together && hotkey ? ` ${hotkey} brings them up together.` : ""}`)}
           </div>
           <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[12px]" title="Alt+Tab or click to one of these windows and the others come up behind it">
             <input type="checkbox" data-testid="arrange-together" checked={together} onChange={(e) => setTogether(e.target.checked)} style={{ accentColor: "var(--lb-accent)" }} />

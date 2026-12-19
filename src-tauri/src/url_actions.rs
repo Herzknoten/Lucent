@@ -60,6 +60,8 @@ pub enum Action {
     SessionsNext,
     /// The « Arrange windows » popup.
     Arrange,
+    /// Bring the arranged group of windows to the front.
+    ArrangeGroup,
     UpdatesQuiet(bool),
     UpdatesCheck,
     /// Per-thread CPU report (build 99).
@@ -137,6 +139,7 @@ pub fn parse(url: &str) -> Result<Action, String> {
         "diag/threads" => Action::DiagThreads,
         "app/quit" => Action::Quit,
         "windows/arrange" => Action::Arrange,
+        "windows/group" => Action::ArrangeGroup,
         other => return Err(format!("unknown link « {other} »")),
     })
 }
@@ -295,6 +298,9 @@ fn perform(app: &AppHandle, action: Action) -> Result<(), String> {
                 let _ = crate::win32::window_manager::open_modal(&h, "settings", tab.as_deref());
             })
             .map_err(|e| e.to_string())?;
+        }
+        Action::ArrangeGroup => {
+            crate::win32::tile::summon()?;
         }
         Action::Arrange => {
             let h = app.clone();

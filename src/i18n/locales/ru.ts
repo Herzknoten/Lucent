@@ -431,6 +431,7 @@ export const ru: Dictionary = {
   "apps.closeWindow": "Закрыть окно",
   "apps.closeWindows": "Закрыть все окна",
   "apps.arrange": "Расположить окна…",
+  "apps.arrangeGroup": "Показать расположенные окна",
   "apps.pin": "Закрепить в Herzbar",
   "apps.addApp": "Добавить приложение…",
   "apps.unpin": "Открепить от Herzbar",

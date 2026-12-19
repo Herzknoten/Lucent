@@ -2145,6 +2145,8 @@ pub struct ArrangeScreen {
     pub width: i32,
     pub height: i32,
     pub primary: bool,
+    /// 1.0 = 100 %.
+    pub scale: f64,
 }
 
 fn arrange_screen_list(app: &AppHandle) -> Vec<ArrangeScreen> {
@@ -2163,6 +2165,7 @@ fn arrange_screen_list(app: &AppHandle) -> Vec<ArrangeScreen> {
                 width: work.size.width as i32,
                 height: work.size.height as i32,
                 primary: primary == Some((m.position().x, m.position().y)),
+                scale: m.scale_factor(),
             }
         })
         .collect();
@@ -2173,6 +2176,32 @@ fn arrange_screen_list(app: &AppHandle) -> Vec<ArrangeScreen> {
 #[tauri::command]
 pub async fn arrange_screens(app: AppHandle) -> Vec<ArrangeScreen> {
     arrange_screen_list(&app)
+}
+
+/// The arranged group for the popup and the bar's menu: its windows and the key that summons it.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrangeGroup {
+    pub hwnds: Vec<i64>,
+    pub hotkey: String,
+}
+
+#[tauri::command]
+pub async fn arrange_group() -> Result<ArrangeGroup, String> {
+    blocking(|| Ok(ArrangeGroup { hwnds: crate::win32::tile::group().into_iter().map(|h| h as i64).collect(), hotkey: crate::win32::sentinel::group_hotkey().to_string() })).await
+}
+
+/// Bring the arranged group to the front; resolves to how many windows came up.
+#[tauri::command]
+pub async fn arrange_group_summon() -> Result<usize, String> {
+    blocking(crate::win32::tile::summon).await
+}
+
+/// The smallest visible size each window accepts (`[hwnd, width, height, scale]`), so the popup can say which
+/// frames are too narrow before anything moves. Windows that do not answer are left out.
+#[tauri::command]
+pub async fn arrange_min_sizes(hwnds: Vec<i64>) -> Result<Vec<(i64, i32, i32, f64)>, String> {
+    blocking(move || Ok(hwnds.into_iter().take(64).filter_map(|h| crate::win32::tile::min_size(h as isize).map(|(w, ht, s)| (h, w, ht, s))).collect())).await
 }
 
 /// One window onto one frame: a cell (or a span of cells) of a grid over a screen's work area.

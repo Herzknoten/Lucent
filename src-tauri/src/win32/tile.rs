@@ -2,10 +2,12 @@
 //! ultrawide plus one on the portrait screen; Windows' own snap layouts stop at three columns). Nothing of Windows'
 //! snapping is touched: the windows are simply moved and sized, and stay ordinary windows he can drag away.
 
-use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DwmGetWindowAttribute, DwmSetWindowAttribute,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowRect, HWND_TOP, IsIconic, IsWindow, IsZoomed, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
+    GetForegroundWindow, GetSystemMetrics, GetWindowRect, HWND_TOP, MINMAXINFO, SM_CXMINTRACK, SM_CYMINTRACK, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETMINMAXINFO, IsIconic, IsWindow, IsZoomed, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
 };
 
 /// One frame of a `cols` x `rows` grid over `work`, spanning `col_span` x `row_span` cells from (`col`, `row`). Edges
@@ -44,6 +46,37 @@ fn frame_of(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
     let mut r = RECT::default();
     unsafe { DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as _, std::mem::size_of::<RECT>() as u32) }.ok()?;
     Some((r.left, r.top, r.right, r.bottom))
+}
+
+/// The windows whose corners this module squared, so they get their round corners back when they leave the layout.
+static SQUARED: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+/// Windows 11 rounds every window's corners, so where arranged windows meet the wallpaper shows through in little
+/// wedges (Richard, 2026-12-18: « edges and things bleeding in between windows »). Windows squares the corners of
+/// its own snapped windows; this asks the same for arranged ones, as FancyZones does. Not available on Windows 10,
+/// where corners are square anyway.
+fn set_corners(window: isize, square: bool) {
+    let preference: DWM_WINDOW_CORNER_PREFERENCE = if square { DWMWCP_DONOTROUND } else { DWMWCP_DEFAULT };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            HWND(window as *mut core::ffi::c_void),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const DWM_WINDOW_CORNER_PREFERENCE as _,
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+    }
+}
+
+/// Square corners for exactly `now`: windows squared earlier and no longer arranged are rounded again.
+fn square_corners(now: &[isize]) {
+    let mut squared = SQUARED.lock().unwrap_or_else(|e| e.into_inner());
+    for old in squared.iter().filter(|h| !now.contains(h)) {
+        set_corners(*old, false);
+    }
+    for h in now {
+        set_corners(*h, true);
+    }
+    *squared = now.to_vec();
 }
 
 /// Moves each window so its visible frame fills its rectangle. Minimized and maximized ones are restored first, and
@@ -86,6 +119,7 @@ pub fn place(targets: &[(isize, (i32, i32, i32, i32), bool)]) -> usize {
         }
         std::thread::sleep(std::time::Duration::from_millis(if pass == 0 { 200 } else { 120 }));
     }
+    square_corners(&list.iter().map(|(h, _, _)| h.0 as isize).collect::<Vec<_>>());
     for (h, target, whole) in &list {
         if *whole {
             // It is on the right screen now, so maximizing fills that screen's work area.
@@ -132,6 +166,9 @@ pub fn on_foreground(prev: isize, now: isize) {
             return;
         }
         group.retain(|h| unsafe { IsWindow(Some(HWND(*h as *mut core::ffi::c_void))).as_bool() });
+        if group.contains(&now) {
+            LAST_MEMBER.store(now, std::sync::atomic::Ordering::SeqCst);
+        }
         to_raise(&group, prev, now)
     };
     if others.is_empty() {
@@ -157,9 +194,76 @@ pub fn on_foreground(prev: isize, now: isize) {
     });
 }
 
+/// The member he used last: the one « summon » gives the keyboard to.
+static LAST_MEMBER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// The live members of the arranged group.
+pub fn group() -> Vec<isize> {
+    let mut group = GROUP.lock().unwrap_or_else(|e| e.into_inner());
+    group.retain(|h| unsafe { IsWindow(Some(HWND(*h as *mut core::ffi::c_void))).as_bool() });
+    group.clone()
+}
+
+/// Which member takes the keyboard when the group is summoned: the one he used last, else the first. Pure.
+pub fn summon_front(group: &[isize], last: isize) -> Option<isize> {
+    if group.contains(&last) { Some(last) } else { group.first().copied() }
+}
+
+/// Brings the whole arranged group to the front (the bar's menu, Ctrl+Alt+G, herzbar://windows/group): the member
+/// he used last gets the keyboard and the others come up behind it. Returns how many windows came up.
+pub fn summon() -> Result<usize, String> {
+    let members = group();
+    let front = summon_front(&members, LAST_MEMBER.load(std::sync::atomic::Ordering::SeqCst)).ok_or("no arranged windows yet: use Arrange windows first")?;
+    let front_hwnd = HWND(front as *mut core::ffi::c_void);
+    unsafe {
+        if IsIconic(front_hwnd).as_bool() {
+            let _ = ShowWindow(front_hwnd, SW_RESTORE);
+        }
+    }
+    super::apps_enum::focus(front_hwnd);
+    for h in members.iter().copied().filter(|h| *h != front) {
+        let hwnd = HWND(h as *mut core::ffi::c_void);
+        super::dwm_guard::trace("group summon SetWindowPos", h);
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            let _ = SetWindowPos(hwnd, Some(front_hwnd), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+    super::exit_log(&format!("arrange: group of {} summoned", members.len()));
+    Ok(members.len())
+}
+
+/// The smallest visible size an app lets its window take, in pixels at the window's current scale, with that scale
+/// (1.0 = 100 %). Asked of the window itself (WM_GETMINMAXINFO, as tiling managers do); None when it does not answer.
+pub fn min_size(window: isize) -> Option<(i32, i32, f64)> {
+    let hwnd = HWND(window as *mut core::ffi::c_void);
+    if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return None;
+    }
+    let mut info = MINMAXINFO::default();
+    unsafe {
+        info.ptMinTrackSize.x = GetSystemMetrics(SM_CXMINTRACK);
+        info.ptMinTrackSize.y = GetSystemMetrics(SM_CYMINTRACK);
+        let mut result = 0usize;
+        let answered = SendMessageTimeoutW(hwnd, WM_GETMINMAXINFO, WPARAM(0), LPARAM(&mut info as *mut MINMAXINFO as isize), SMTO_ABORTIFHUNG, 200, Some(&mut result));
+        if answered.0 == 0 {
+            return None;
+        }
+    }
+    // The answer counts the invisible resize borders; the frames are visible sizes.
+    let (bw, bh) = match (rect_of(hwnd), frame_of(hwnd)) {
+        (Some(w), Some(f)) => (((w.2 - w.0) - (f.2 - f.0)).clamp(0, 80), ((w.3 - w.1) - (f.3 - f.1)).clamp(0, 80)),
+        _ => (0, 0),
+    };
+    let scale = f64::from(super::os::dpi_for_window(hwnd).max(96)) / 96.0;
+    Some(((info.ptMinTrackSize.x - bw).max(0), (info.ptMinTrackSize.y - bh).max(0), scale))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cell, outer_for, to_raise};
+    use super::{cell, outer_for, summon_front, to_raise};
 
     #[test]
     fn the_invisible_borders_are_pushed_outside_the_column() {
@@ -206,5 +310,14 @@ mod tests {
         assert_eq!(to_raise(&group, 11, 99), Vec::<isize>::new());
         assert_eq!(to_raise(&[], 1, 2), Vec::<isize>::new());
         assert_eq!(to_raise(&[12], 99, 12), Vec::<isize>::new());
+    }
+
+    #[test]
+    fn summoning_gives_the_keyboard_to_the_member_used_last() {
+        assert_eq!(summon_front(&[11, 12, 13], 12), Some(12));
+        // Never used one yet, or the last one was closed: the first.
+        assert_eq!(summon_front(&[11, 12, 13], 0), Some(11));
+        assert_eq!(summon_front(&[11, 13], 12), Some(11));
+        assert_eq!(summon_front(&[], 12), None);
     }
 }
