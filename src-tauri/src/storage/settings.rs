@@ -200,7 +200,7 @@ pub const MAX_DOCK_OFFSET: f64 = 48.0;
 pub const MAX_CUSTOM_CSS: usize = 32 * 1024;
 
 /// Current settings document revision.
-pub const SCHEMA: u32 = 9;
+pub const SCHEMA: u32 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -527,6 +527,12 @@ impl Settings {
             // A choice made after that, the emergency hotkey included, is kept.
             settings.taskbar_mode = "completely_hidden".into();
         }
+        if stored < 10 {
+            // Revision 10 (2026-12-19): the window animation goes back to Windows' own, once. dwm.exe faulted in udwm.dll
+            // on the XPS within a second of a genie thumbnail being registered (dwm-trace.log, 20:44:27.559Z), the same
+            // fault as on the Dell. The switch in Settings turns it back on, and that choice is then kept.
+            settings.macos_window_animation = false;
+        }
         settings.glass_frost_level = if settings.glass_frost_level.is_finite() { settings.glass_frost_level.clamp(0.0, 1.0) } else { DEFAULT_FROST_LEVEL };
         settings.dock_radius = if settings.dock_radius.is_finite() { settings.dock_radius.clamp(8.0, 34.0) } else { 22.0 };
         settings.glass_refraction = if settings.glass_refraction.is_finite() { settings.glass_refraction.clamp(0.5, 2.0) } else { 1.0 };
@@ -630,6 +636,17 @@ mod tests {
         let (loaded, _) = Settings::parse(&format!(r#"{{"customCss":"{}"}}"#, "a".repeat(MAX_CUSTOM_CSS + 10)));
         assert_eq!(loaded.custom_css.len(), MAX_CUSTOM_CSS);
         assert!(!Settings::default().monitor_pinned, "the dock keeps following the cursor until a screen is picked");
+    }
+
+    #[test]
+    fn the_window_animation_is_handed_back_to_windows_once() {
+        let (s, migrated) = Settings::parse(r#"{"schema":9,"macosWindowAnimation":true,"windowAnimationStyle":"genie"}"#);
+        assert!(migrated);
+        assert!(!s.macos_window_animation);
+        assert_eq!(s.window_animation_style, "genie", "the style he picked is kept for when he turns it back on");
+        // Turned back on afterwards: kept.
+        let (s, migrated) = Settings::parse(r#"{"schema":10,"macosWindowAnimation":true}"#);
+        assert!(!migrated && s.macos_window_animation);
     }
 
     #[test]
@@ -786,7 +803,7 @@ mod tests {
         let (s, _) = Settings::parse(r#"{"schema":5,"glassFrostLevel":0.45}"#);
         assert_eq!(s.glass_frost_level, 0.45);
         // A current document keeps its level (clamped) and theme.
-        let (s, changed) = Settings::parse(r#"{"schema":9,"theme":"white","glassFrostLevel":3.0}"#);
+        let (s, changed) = Settings::parse(r#"{"schema":10,"theme":"white","glassFrostLevel":3.0}"#);
         assert!(!changed);
         assert_eq!((s.theme.as_str(), s.glass_frost_level), ("white", 1.0));
         // The removed Midnight Obsidian theme loads as Obsidian Black.
