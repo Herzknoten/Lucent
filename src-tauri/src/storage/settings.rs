@@ -200,7 +200,7 @@ pub const MAX_DOCK_OFFSET: f64 = 48.0;
 pub const MAX_CUSTOM_CSS: usize = 32 * 1024;
 
 /// Current settings document revision.
-pub const SCHEMA: u32 = 8;
+pub const SCHEMA: u32 = 9;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -333,8 +333,8 @@ pub struct Settings {
     pub custom_css: String,
     /// « Web panels »: the user's own web apps, opened from the dock in a pop-out window.
     pub web_panels: Vec<crate::providers::stack::StackFeed>,
-    /// Tray apps shown on the bar beside the ^ chevron (dragged out of its card), in order: lower-case
-    /// exe path, or `name:<name>` for an icon without one.
+    /// Tray apps shown on the bar beside the ^ chevron (dragged out of its card), in order: the exe's
+    /// `app_search::stable_key` (a TrayIcon's `key`), or `name:<name>` for an icon without one.
     pub tray_pinned: Vec<String>,
     /// How the picture fills the Start button: "cover" | "contain".
     pub start_button_fit: String,
@@ -539,6 +539,11 @@ impl Settings {
         if settings.start_button_fit != "contain" {
             settings.start_button_fit = "cover".into();
         }
+        // Revision 9 (2026-12-19): app ids leave a Store app's version (and a taskbar pin's user folder) out, so the dock
+        // order and the bar's tray pins survive app updates and machine moves. Idempotent: a stored list from an older
+        // copy (an imported bundle) is rewritten too, and two versions of one app collapse onto the first.
+        let rekeyed = crate::win32::app_search::stabilise_keys(&mut settings.app_order) | crate::win32::app_search::stabilise_keys(&mut settings.tray_pinned);
+        let migrated = migrated || rekeyed;
         // Midnight Obsidian was removed (Herzbar 2.0.5): its users get the matte Obsidian Black.
         if settings.theme == "midnight" {
             settings.theme = "obsidian".into();
@@ -621,6 +626,25 @@ mod tests {
         let (loaded, _) = Settings::parse(&format!(r#"{{"customCss":"{}"}}"#, "a".repeat(MAX_CUSTOM_CSS + 10)));
         assert_eq!(loaded.custom_css.len(), MAX_CUSTOM_CSS);
         assert!(!Settings::default().monitor_pinned, "the dock keeps following the cursor until a screen is picked");
+    }
+
+    #[test]
+    fn stored_app_ids_lose_their_store_version_once() {
+        // What the Dell left in the restored database (2026-12-19).
+        let json = r#"{"schema":8,
+            "appOrder":["C:\\Users\\richa\\AppData\\Roaming\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Outlook.lnk",
+                        "c:\\program files\\windowsapps\\claude_18.35363.2.0_x64__pzs8sxrjxfjjc\\app\\claude.exe",
+                        "c:\\program files\\google\\chrome\\application\\chrome.exe"],
+            "trayPinned":["c:\\program files\\windowsapps\\microsoft.windowsterminal_1.25.3131.0_x64__8wekyb3d8bbwe\\windowsterminal.exe","name:Discord"]}"#;
+        let (s, migrated) = Settings::parse(json);
+        assert!(migrated, "rewritten ids are saved back");
+        assert_eq!(s.schema, super::SCHEMA);
+        assert_eq!(s.app_order, ["taskbar:outlook.lnk", r"package:claude_pzs8sxrjxfjjc\app\claude.exe", r"c:\program files\google\chrome\application\chrome.exe"]);
+        assert_eq!(s.tray_pinned, [r"package:microsoft.windowsterminal_8wekyb3d8bbwe\windowsterminal.exe", "name:Discord"]);
+        // Loading what was saved changes nothing more.
+        let (again, migrated) = Settings::parse(&serde_json::to_string(&s).unwrap());
+        assert!(!migrated);
+        assert_eq!((again.app_order, again.tray_pinned), (s.app_order, s.tray_pinned));
     }
 
     #[test]
@@ -758,7 +782,7 @@ mod tests {
         let (s, _) = Settings::parse(r#"{"schema":5,"glassFrostLevel":0.45}"#);
         assert_eq!(s.glass_frost_level, 0.45);
         // A current document keeps its level (clamped) and theme.
-        let (s, changed) = Settings::parse(r#"{"schema":8,"theme":"white","glassFrostLevel":3.0}"#);
+        let (s, changed) = Settings::parse(r#"{"schema":9,"theme":"white","glassFrostLevel":3.0}"#);
         assert!(!changed);
         assert_eq!((s.theme.as_str(), s.glass_frost_level), ("white", 1.0));
         // The removed Midnight Obsidian theme loads as Obsidian Black.

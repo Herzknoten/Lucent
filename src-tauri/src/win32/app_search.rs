@@ -696,6 +696,46 @@ pub fn package_family(path: &str) -> Option<String> {
     (parts.len() == 5 && !parts[0].is_empty() && !parts[4].is_empty()).then(|| format!("{}_{}", parts[0], parts[4]))
 }
 
+/// Pure. The id an app is remembered under (`settings.appOrder`, `settings.trayPinned`, the dock's `AppEntry.id`), the
+/// same across Store updates and machines (2026-12-19: after the move to the XPS the Dell's versioned paths no longer
+/// matched and the icons went missing):
+/// - an exe inside a package, `C:\Program Files\WindowsApps\Name_1.2.3.0_x64__Pub\app\x.exe`, becomes
+///   `package:name_pub\app\x.exe`: version, architecture and drive left out;
+/// - a taskbar pin, `…\Quick Launch\User Pinned\TaskBar\Outlook.lnk`, becomes `taskbar:outlook.lnk`: no user folder;
+/// - `name:` / `hwnd:` keys are kept as they are (a tray icon's name is case-sensitive);
+/// - anything else (`shell:AppsFolder\…`, other paths) is lower-cased.
+///
+/// Idempotent, so stored ids can be passed through it again at every load.
+pub fn stable_key(id: &str) -> String {
+    if id.starts_with("name:") || id.starts_with("hwnd:") {
+        return id.to_string();
+    }
+    let lower = id.to_ascii_lowercase();
+    if let Some(family) = package_family(&lower) {
+        const ROOT: &str = "\\program files\\windowsapps\\";
+        let at = lower.find(ROOT).map_or(0, |i| i + ROOT.len());
+        let rest = lower[at..].split_once('\\').map_or("", |(_, rest)| rest);
+        return if rest.is_empty() { format!("package:{family}") } else { format!("package:{family}\\{rest}") };
+    }
+    const PINS: &str = "\\microsoft\\internet explorer\\quick launch\\user pinned\\taskbar\\";
+    if let Some(at) = lower.find(PINS) {
+        let file = &lower[at + PINS.len()..];
+        if !file.is_empty() && !file.contains('\\') {
+            return format!("taskbar:{file}");
+        }
+    }
+    lower
+}
+
+/// `stable_key` over a stored list: duplicates (two versions of one app) collapse onto the first. True when it changed.
+pub fn stabilise_keys(ids: &mut Vec<String>) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let next: Vec<String> = ids.iter().map(|k| stable_key(k)).filter(|k| seen.insert(k.clone())).collect();
+    let changed = next != *ids;
+    *ids = next;
+    changed
+}
+
 /// Build 147 (Richard, 2026-12-14: the Outlook pin did nothing). A pin made from a running Store app kept the exe
 /// path, and that path holds the version: after a Store update the folder is gone. Such a pin opens by its app id
 /// instead, which does not change: `shell:AppsFolder\<family>!<app>` from the index. None when `path` is not inside
@@ -729,6 +769,46 @@ mod tests {
         assert_eq!(package_family(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\wt.exe"), None);
         assert_eq!(package_family(r"C:\Program Files\WindowsApps\Calc\CalculatorApp.exe"), None);
         assert_eq!(package_family(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), None);
+    }
+
+    #[test]
+    fn a_packaged_app_keeps_its_key_across_updates_and_machines() {
+        let dell = r"c:\program files\windowsapps\claude_18.35363.2.0_x64__pzs8sxrjxfjjc\app\claude.exe";
+        let xps = r"D:\Program Files\WindowsApps\Claude_18.40001.0.0_arm64__pzs8sxrjxfjjc\app\Claude.exe";
+        assert_eq!(stable_key(dell), r"package:claude_pzs8sxrjxfjjc\app\claude.exe");
+        assert_eq!(stable_key(xps), stable_key(dell));
+        let olk = |v: &str| format!(r"C:\Program Files\WindowsApps\Microsoft.OutlookForWindows_{v}_x64__8wekyb3d8bbwe\olk.exe");
+        assert_eq!(stable_key(&olk("1.2026.1103.200")), stable_key(&olk("1.2026.1201.200")));
+        assert_eq!(stable_key(&olk("1.2026.1103.200")), r"package:microsoft.outlookforwindows_8wekyb3d8bbwe\olk.exe");
+        // Taskbar pins: the user folder is left out.
+        let pin = |user: &str| format!(r"C:\Users\{user}\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Outlook.lnk");
+        assert_eq!(stable_key(&pin("richa")), "taskbar:outlook.lnk");
+        assert_eq!(stable_key(&pin("richard")), stable_key(&pin("richa")));
+        // Ordinary programs and AUMIDs: only the case changes, as before.
+        assert_eq!(stable_key(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), r"c:\program files\google\chrome\application\chrome.exe");
+        assert_eq!(stable_key(r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), r"shell:appsfolder\microsoft.windowsterminal_8wekyb3d8bbwe!app");
+        assert_eq!(stable_key(r"C:\Program Files\WindowsApps\Calc\CalculatorApp.exe"), r"c:\program files\windowsapps\calc\calculatorapp.exe");
+        // Tray keys without an exe, and window keys, are untouched.
+        assert_eq!(stable_key("name:Riot Client"), "name:Riot Client");
+        assert_eq!(stable_key("hwnd:1234"), "hwnd:1234");
+        // Idempotent: a stored key passes through again unchanged.
+        for k in [dell, xps, &olk("1"), &pin("richa"), "name:X", r"C:\A\B.exe", r"shell:AppsFolder\A!B"] {
+            let once = stable_key(k);
+            assert_eq!(stable_key(&once), once, "{k}");
+        }
+    }
+
+    #[test]
+    fn stored_lists_are_rewritten_once_and_versions_collapse() {
+        let mut order = vec![
+            r"C:\Users\richa\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\File Explorer.lnk".to_string(),
+            r"c:\program files\windowsapps\claude_18.35363.2.0_x64__pzs8sxrjxfjjc\app\claude.exe".to_string(),
+            r"c:\program files\windowsapps\claude_18.40001.0.0_x64__pzs8sxrjxfjjc\app\claude.exe".to_string(),
+            "name:Discord".to_string(),
+        ];
+        assert!(stabilise_keys(&mut order));
+        assert_eq!(order, ["taskbar:file explorer.lnk", r"package:claude_pzs8sxrjxfjjc\app\claude.exe", "name:Discord"]);
+        assert!(!stabilise_keys(&mut order), "a second pass changes nothing");
     }
 
     #[test]

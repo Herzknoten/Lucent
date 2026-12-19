@@ -53,9 +53,10 @@ const DRAG_SLOP = 5;
 /** Last list, so reopening the card is instant. */
 let lastIcons: TrayIcon[] = [];
 
-/** The key an icon is pinned under: its exe path survives restarts, ids do not. */
+/** The key an icon is pinned under: its exe (without a Store app's version folder, so a pin survives the app's
+ * updates) outlives restarts, ids do not. The backend computes it (`key`); a bare lower-cased exe is the fallback. */
 export function trayKey(icon: TrayIcon): string {
-  return icon.exe ? icon.exe.toLowerCase() : `name:${icon.name}`;
+  return icon.exe ? icon.key || icon.exe.toLowerCase() : `name:${icon.name}`;
 }
 
 /** `pinned` after dropping `key` at `index` (a move when it is already pinned). */

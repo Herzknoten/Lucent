@@ -574,6 +574,8 @@ export interface TrayIcon {
   id: string;
   name: string;
   exe: string;
+  /** `settings.trayPinned` key: the exe without a Store app's version folder (backend `stable_key`). */
+  key?: string;
   /** PNG data URL. */
   iconPng: string | null;
   isHiddenOverflow: boolean;
