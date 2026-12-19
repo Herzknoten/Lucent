@@ -144,7 +144,7 @@ pub fn release_all() {
     }
 }
 
-/// Guardian / next launch: remove the appbars a killed Lucent left behind.
+/// Guardian / next launch: remove the appbars a killed Herzbar left behind.
 pub fn repair_from_persisted() {
     let Some(path) = state_file() else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
@@ -155,7 +155,7 @@ pub fn repair_from_persisted() {
 }
 
 fn state_file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("lucent").join("appbars.json"))
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(crate::storage::db::APP_DIR).join("appbars.json"))
 }
 
 fn persist() {
@@ -216,6 +216,7 @@ fn create_window() -> Option<HWND> {
             None,
         )
         .ok()?;
+        crate::win32::dwm_guard::trace("appbar create", hwnd.0 as isize);
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         Some(hwnd)
@@ -268,6 +269,7 @@ pub(crate) fn sync() {
             unsafe {
                 SHAppBarMessage(ABM_SETPOS, &mut abd);
                 // Kept on its band's monitor: the shell may look up an appbar's monitor from its window.
+                crate::win32::dwm_guard::trace("appbar SetWindowPos", slot.hwnd.0 as isize);
                 let _ = SetWindowPos(slot.hwnd, None, rect.left, rect.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
             slot.applied = Some(rect);

@@ -3,10 +3,10 @@
 //! tao makes a transparent window see-through with a single `DwmEnableBlurBehindWindow` call when
 //! the window is created, and that state lives inside dwm.exe. A new dwm.exe forgets it: the dock's
 //! whole window (`POPOVER_SPACE` included) turned into an opaque black band at the bottom of every
-//! screen after dwm.exe crashed in udwm.dll on 2026-12-04, and stayed black until Lucent restarted.
+//! screen after dwm.exe crashed in udwm.dll on 2026-12-04, and stayed black until Herzbar restarted.
 //! Only the owning process may set it again (from another process DWM answers E_INVALIDARG).
 //! dwm.exe owns the "Dwm" class window (DWM Notification Window) and a new dwm.exe creates a new one,
-//! so the fullscreen watcher looks it up every 500 ms and re-applies the transparency of every Lucent
+//! so the fullscreen watcher looks it up every 500 ms and re-applies the transparency of every Herzbar
 //! window when it changes. DWM's timing counters are counted per caller and never showed the restart.
 
 use tauri::{AppHandle, Manager};
@@ -18,8 +18,10 @@ use windows::core::w;
 
 /// Housekeeping ticks (500 ms) after a new compositor shows up at which the transparency is re-applied.
 /// Right after the restart DWM can still answer DWM_E_COMPOSITIONDISABLED (seen live: +0 s failed,
-/// +0.5 s worked); the late ones cover a slow restart after a freeze.
-const REAPPLY_AT: [u8; 7] = [0, 1, 2, 3, 6, 12, 20];
+/// +0.5 s worked). Was 7 calls in 10 s; since 2026-12-10 (dwm.exe crashing in udwm.dll on Richard's laptop,
+/// bursts of 7 « re-applied » lines in exit.log) it waits for the new dwm.exe to settle: once at +2 s, and once
+/// more at +6 s for a slow restart after a freeze.
+const REAPPLY_AT: [u8; 2] = [4, 12];
 
 /// dwm.exe's own window, `None` while no compositor runs.
 pub fn compositor_window() -> Option<isize> {
@@ -54,6 +56,7 @@ fn restore_transparency(hwnd: HWND) -> bool {
     unsafe {
         let region = CreateRectRgn(0, 0, -1, -1);
         let bb = DWM_BLURBEHIND { dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION, fEnable: true.into(), hRgnBlur: region, fTransitionOnMaximized: false.into() };
+        crate::win32::dwm_guard::trace("DwmEnableBlurBehindWindow", hwnd.0 as isize);
         let ok = DwmEnableBlurBehindWindow(hwnd, &bb).is_ok();
         let _ = DeleteObject(region.into());
         let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
@@ -61,12 +64,21 @@ fn restore_transparency(hwnd: HWND) -> bool {
     }
 }
 
-/// Re-applies the transparency of every Lucent window (all of them are created transparent).
+static ALL_FIXED_AT: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+
+/// Re-applies the transparency of every Herzbar window (all of them are created transparent).
 pub fn recover(app: &AppHandle) {
+    super::dwm_guard::dump_recent("dwm restarted");
+    super::dwm_guard::hush("dwm restarted", super::dwm_guard::AFTER_DWM_RESTART_S);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        // The +6 s pass is only for a slow restart: skip it when the +2 s pass already fixed every window.
+        if ALL_FIXED_AT.lock().is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(10)) {
+            return;
+        }
         let windows = handle.webview_windows();
         let fixed = windows.values().filter_map(|w| w.hwnd().ok()).filter(|raw| restore_transparency(HWND(raw.0))).count();
+        *ALL_FIXED_AT.lock() = (fixed == windows.len()).then(std::time::Instant::now);
         eprintln!("[lucent] DWM restarted: transparency re-applied on {fixed} of {} windows", windows.len());
         super::exit_log(&format!("dwm restarted: transparency re-applied on {fixed} of {} windows", windows.len()));
     });

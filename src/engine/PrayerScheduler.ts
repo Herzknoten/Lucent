@@ -1,7 +1,8 @@
 // Prayer alerts (dock window, checked every second): optional reminder N minutes before the adhan,
-// then the adhan itself. Each goes to the Lucent toast stack and, if enabled, a native Windows
+// then the adhan itself. Each goes to the Herzbar toast stack and, if enabled, a native Windows
 // toast plus a short chime. `once` (AutomationEngine) makes every alert fire a single time.
 
+import { meetingQuiet } from "../lib/meeting";
 import { getHub } from "./DataHub";
 import { t } from "../i18n";
 import { formatTime } from "../lib/format";
@@ -38,6 +39,7 @@ function chime(): void {
 export function startPrayerScheduler(toast: (spec: ToastSpec) => void, once: (key: string) => boolean): () => void {
   const fire = (id: string, title: string, subtitle: string, adhan: boolean) => {
     const prefs = getHub().settings?.prayer;
+    if (meetingQuiet()) return;
     toast({ id, kind: "prayer", title, subtitle, durationMs: adhan ? 20_000 : 12_000 });
     if (!prefs || getHub().settings?.doNotDisturb) return;
     if (prefs.nativeToasts) void ipc.notifyNative(title, subtitle).catch((err) => console.warn("[lucent] native toast failed", err));
@@ -68,6 +70,7 @@ export function startPrayerScheduler(toast: (spec: ToastSpec) => void, once: (ke
     }
   };
 
-  const timer = window.setInterval(tick, 1000);
+  // 5 s is ample against the 60 s alert window; once a second cost a wake-up per second all day (perf, 2026-12-09).
+  const timer = window.setInterval(tick, 5000);
   return () => window.clearInterval(timer);
 }

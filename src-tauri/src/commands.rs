@@ -43,6 +43,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 #[tauri::command]
 pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings: Settings) -> Result<Settings, String> {
     settings.cap_custom_css();
+    settings.cap_tray_pinned();
     let previous = state.settings.read().clone();
     settings.save(&state.db)?;
     *state.settings.write() = settings.clone();
@@ -57,12 +58,19 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
         || previous.dock_all_monitors != settings.dock_all_monitors
         || previous.dock_offset != settings.dock_offset
         || previous.full_width != settings.full_width
+        || previous.bar_timeline != settings.bar_timeline
         || previous.reserves_space() != settings.reserves_space()
     {
         window_manager::relayout_and_broadcast(&app);
     }
     if previous.search_hotkey != settings.search_hotkey {
         crate::win32::sentinel::set_search_hotkey(settings.search_hotkey);
+    }
+    if previous.approve_hotkey != settings.approve_hotkey {
+        crate::win32::sentinel::set_approve_hotkey(&settings.approve_hotkey);
+    }
+    if previous.mic_hotkey != settings.mic_hotkey {
+        crate::win32::sentinel::set_mic_hotkey(&settings.mic_hotkey);
     }
     if previous.launch_at_login != settings.launch_at_login {
         crate::win32::set_launch_at_login(settings.launch_at_login)?;
@@ -76,7 +84,9 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
     crate::win32::genie::set_style(&settings.window_animation_style, &settings.window_animation_speed);
     crate::win32::genie::set_title_bar_hook(settings.macos_window_animation);
     if !settings.win_key_search && !settings.win_key_menu {
-        crate::win32::win_key::set_enabled(&app, None); // never wait on the dock to give Start back
+        crate::win32::win_key::set_lone_wanted(&app, false); // never wait on the dock to give Start back
+    } else if previous.win_key_digits != settings.win_key_digits {
+        crate::win32::win_key::apply(&app);
     }
     crate::win32::os::set_eco_setting(settings.eco_mode);
     if previous.theme != settings.theme || previous.clear_mode != settings.clear_mode || previous.capture_visible != settings.capture_visible
@@ -112,7 +122,36 @@ pub fn set_hit_regions(window: WebviewWindow, rects: Vec<HitRect>, capture_all: 
     window_manager::set_hit_regions(window, rects, capture_all, hold, css_width);
 }
 
-/// "off" | "on" | "taken": whether Alt+Space is Lucent's (`searchHotkey`), or another program holds it.
+/// The acrylic is held back for now (DWM settling): the bar draws its own dark surface.
+#[tauri::command]
+pub fn bar_backdrop_held() -> bool {
+    crate::win32::backdrop::held()
+}
+
+/// « Windows 11 dark »: the taskbar's acrylic under the bar (`rect` in CSS px of a page `css_width` wide), or none.
+#[tauri::command]
+pub fn set_bar_backdrop(app: AppHandle, window: WebviewWindow, rect: Option<[f64; 4]>, css_width: f64, radius: f64) -> bool {
+    // False: put off until Windows has settled (the page draws a plain dark bar and asks again).
+    let now = !crate::win32::dwm_guard::quiet();
+    let on = app.state::<AppState>().settings.read().acrylic_backdrop;
+    // Right after a resume / unlock DWM is fragile (udwm.dll crashes): acrylic waits for it to settle.
+    let key = format!("backdrop:{}", window.label());
+    crate::win32::dwm_guard::when_settled(&key, move || crate::win32::backdrop::set(&app, &window, rect.filter(|_| on), css_width, radius));
+    now
+}
+
+/// "off" | "on" | "taken": whether Alt+Space is Herzbar's (`searchHotkey`), or another program holds it.
+/// The microphone mute shortcut registered now, None when the wanted one is taken (build 162).
+#[tauri::command]
+pub fn mic_hotkey_status() -> Option<String> {
+    crate::win32::sentinel::mic_hotkey()
+}
+
+#[tauri::command]
+pub fn approve_hotkey_status() -> Option<String> {
+    crate::win32::sentinel::approve_hotkey()
+}
+
 #[tauri::command]
 pub fn search_hotkey_status() -> &'static str {
     crate::win32::sentinel::search_hotkey_status()
@@ -186,7 +225,7 @@ pub async fn close_window(app: AppHandle, label: String) -> Result<(), String> {
     window_manager::close_modal(&app, &label)
 }
 
-/// Show a Lucent toast; the toast window is created on demand (see `window_manager::push_toast`).
+/// Show a Herzbar toast; the toast window is created on demand (see `window_manager::push_toast`).
 /// Async on purpose: a sync command runs on the main thread, and building the window there (inside
 /// the IPC handler) deadlocks WebView2.
 #[tauri::command]
@@ -204,6 +243,12 @@ pub fn toast_take_pending() -> Vec<serde_json::Value> {
 #[tauri::command]
 pub fn set_telemetry_demand(window: WebviewWindow, wanted: bool) {
     telemetry::set_demand(window.label(), wanted);
+}
+
+/// The calling window shows a GPU reading (GPU tile, system monitor), or stopped showing one.
+#[tauri::command]
+pub fn set_gpu_demand(window: WebviewWindow, wanted: bool) {
+    telemetry::set_gpu_demand(window.label(), wanted);
 }
 
 /// The last toast faded: the toast window and its renderer go away.
@@ -296,15 +341,16 @@ fn save_pins(state: &AppState, pins: Vec<apps_enum::Pin>) -> Result<(), String> 
     Ok(())
 }
 
-/// Appends to the Lucent pin list (dock order = list order); no-op if already pinned.
+/// Appends to the Herzbar pin list (dock order = list order); no-op if already pinned.
 #[tauri::command]
 pub async fn pin_app(state: State<'_, AppState>, target: String, name: String, icon_key: String) -> Result<(), String> {
     let lookup = target.clone();
     let exe = blocking(move || Ok(apps_enum::target_exe(&lookup))).await?;
     let mut pins = apps_enum::pins();
+    // Compared by stable key: an older version of the same Store app is the same app.
+    let key = app_search::stable_key;
     let same = |p: &apps_enum::Pin| {
-        p.target.eq_ignore_ascii_case(&target)
-            || matches!((&p.exe, &exe), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+        key(&p.target) == key(&target) || matches!((&p.exe, &exe), (Some(a), Some(b)) if key(a) == key(b))
     };
     if !pins.iter().any(same) {
         pins.push(apps_enum::Pin { target, name, icon_key, exe });
@@ -354,8 +400,8 @@ pub fn unpin_app(state: State<'_, AppState>, target: String) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub async fn get_app_icon(key: String) -> Result<Option<String>, String> {
-    blocking(move || Ok(apps_enum::icon_data_url(&key))).await
+pub async fn get_app_icon(key: String, px: Option<u32>) -> Result<Option<String>, String> {
+    blocking(move || Ok(apps_enum::icon_data_url_at(&key, px.unwrap_or(64)))).await
 }
 
 /// The dock's app icons on screen, one entry per listed window (title-bar minimize genie target).
@@ -406,7 +452,15 @@ pub fn preview_window_animation(window: tauri::WebviewWindow, app: AppHandle) ->
 
 #[tauri::command]
 pub async fn launch_app(path: String) -> Result<(), String> {
-    blocking(move || launch_checked(&path)).await
+    blocking(move || {
+        let out = launch_checked(&path);
+        // Build 147: a pin that does nothing left no trace (the Outlook pin, 2026-12-14).
+        if let Err(err) = &out {
+            crate::win32::exit_log(&format!("launch failed: {path}: {err}"));
+        }
+        out
+    })
+    .await
 }
 
 /// Files dragged from Explorer onto a dock app icon: open them with that app.
@@ -433,6 +487,7 @@ pub async fn open_files_with(path: String, files: Vec<String>) -> Result<(), Str
 #[tauri::command]
 pub async fn launch_new_window(path: String) -> Result<(), String> {
     blocking(move || {
+        let path = app_search::packaged_target(&path).unwrap_or(path);
         check_target(&path)?;
         if path.to_ascii_lowercase().ends_with(".url") {
             return apps_enum::launch(&path);
@@ -443,6 +498,9 @@ pub async fn launch_new_window(path: String) -> Result<(), String> {
 }
 
 fn launch_checked(path: &str) -> Result<(), String> {
+    // An exe inside a Store package opens by its app id: the path changes with every update of the app.
+    let by_id = app_search::packaged_target(path);
+    let path = by_id.as_deref().unwrap_or(path);
     check_target(path)?;
     apps_enum::launch(path)
 }
@@ -468,6 +526,61 @@ fn check_target(path: &str) -> Result<(), String> {
 }
 
 /// Quick folders, https links and a small allow-list of Windows URI schemes.
+/// A URL scheme some installed app handles (HKEY_CLASSES_ROOT\<scheme> with « URL Protocol »).
+fn protocol_registered(scheme: &str) -> bool {
+    use windows::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW};
+    use windows::core::PCWSTR;
+    let name = crate::win32::wide(scheme);
+    let value = crate::win32::wide("URL Protocol");
+    let mut key = HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(HKEY_CLASSES_ROOT, PCWSTR(name.as_ptr()), None, KEY_READ, &mut key).is_err() {
+            return false;
+        }
+        let ok = RegQueryValueExW(key, PCWSTR(value.as_ptr()), None, None, None, None).is_ok();
+        let _ = RegCloseKey(key);
+        ok
+    }
+}
+
+/// Pure: a Zoom web link (`https://<host>.zoom.us/j/<id>?pwd=…`) as the Zoom app's own link, which joins without the
+/// browser page in between. None for anything else.
+pub fn zoom_app_link(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    let host = host.to_ascii_lowercase();
+    if !(host == "zoom.us" || host.ends_with(".zoom.us")) || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return None;
+    }
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let id = path.strip_prefix("j/").or_else(|| path.strip_prefix("w/"))?.trim_end_matches('/');
+    if id.is_empty() || id.len() > 12 || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let pwd = query
+        .split(['&', '#'])
+        .find_map(|p| p.strip_prefix("pwd="))
+        .filter(|p| !p.is_empty() && p.len() <= 128 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'));
+    Some(match pwd {
+        Some(p) => format!("zoommtg://{host}/join?action=join&confno={id}&pwd={p}"),
+        None => format!("zoommtg://{host}/join?action=join&confno={id}"),
+    })
+}
+
+/// Build 131, « Join from Now »: a Zoom link opens in the Zoom app directly (when it is installed), any other meeting
+/// link in the browser. Meeting mode follows by itself once the app takes the microphone.
+#[tauri::command]
+pub fn join_meeting(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") || url.len() > 2048 || url.chars().any(|c| c.is_control() || c == '"') {
+        return Err("not a meeting link".into());
+    }
+    if let Some(app_link) = zoom_app_link(&url).filter(|_| protocol_registered("zoommtg")) {
+        crate::win32::exit_log("join: Zoom app link");
+        return apps_enum::shell_open(&app_link, None);
+    }
+    apps_enum::shell_open(&url, None)
+}
+
 #[tauri::command]
 pub fn open_target(target: String) -> Result<(), String> {
     let shell = |arg: &str| apps_enum::shell_open("explorer.exe", Some(arg));
@@ -479,10 +592,38 @@ pub fn open_target(target: String) -> Result<(), String> {
         "documents" => shell("shell:Personal"),
         "desktop" => shell("shell:Desktop"),
         "calendar-app" => apps_enum::shell_open("outlookcal:", None),
+        // The Tasks flyout's « Todoist » (Richard, 2026-12-09: open the app, not the website). Only when the desktop
+        // app registered its todoist:// scheme: an unknown scheme makes Windows offer the Store instead.
+        "todoist-app" => {
+            if protocol_registered("todoist") {
+                apps_enum::shell_open("todoist://today", None)
+            } else {
+                apps_enum::shell_open("https://app.todoist.com/app/today", None)
+            }
+        }
         t if t.starts_with("https://") || t.starts_with("http://") => apps_enum::shell_open(t, None),
         t if t.starts_with("ms-settings:") => apps_enum::shell_open(t, None),
+        // Windows' own network controls (Wi-Fi list, password entry, its captive-portal prompt). With the
+        // taskbar hidden, Windows 11 does not show the taskbar-anchored network flyout
+        // (ms-availablenetworks:), so it opens Quick Settings on its Wi-Fi page instead.
+        "native-wifi" => {
+            if crate::win32::os::version().build >= 22000 {
+                apps_enum::shell_open("ms-actioncenter:controlcenter/&showFooter=true&allowPageNavigation=true", None)
+            } else {
+                apps_enum::shell_open("ms-availablenetworks:", None)
+            }
+        }
+        // The clock flyout's « Notifications » (Win+N): Windows' notification center, as the native clock opens it.
+        "notification-center" => apps_enum::shell_open("ms-actioncenter:", None),
         _ => Err(format!("target '{target}' is not allowed")),
     }
+}
+
+/// Win+Alt+C (and a session row): bring up the window showing that Claude session.
+#[tauri::command]
+pub async fn focus_claude_session(state: tauri::State<'_, AppState>, title: String, desktop: Option<String>, needs_input: bool) -> Result<String, String> {
+    let ring = state.settings.read().highlight_after_jump;
+    blocking(move || apps_enum::focus_claude_session(&title, desktop.as_deref(), needs_input, ring).map(String::from)).await
 }
 
 /// Integrated launcher: fuzzy/prefix search over Start Menu, Desktop and App Paths.
@@ -523,7 +664,21 @@ pub async fn set_brightness(id: String, percent: u32) -> Result<Display, String>
 
 #[tauri::command]
 pub fn audio_state() -> AudioState {
+    // Asked when a panel opens: also re-read the device list, so a device plugged in meanwhile is there.
+    audio::refresh();
     audio::latest()
+}
+
+/// Build 154 (Richard, 2026-12-15): the sound Windows' own volume flyout plays when its slider is let go, so the new
+/// level can be heard. It is the « Default Beep » of his sound scheme, on the default output, at the current volume;
+/// nothing plays when that scheme entry is set to none.
+#[tauri::command]
+pub fn audio_feedback() {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+    let alias = crate::win32::wide(".Default");
+    unsafe {
+        let _ = PlaySoundW(windows::core::PCWSTR(alias.as_ptr()), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+    }
 }
 
 #[tauri::command]
@@ -573,12 +728,99 @@ pub async fn get_tray_icons() -> Result<Vec<TrayIcon>, String> {
     blocking(|| Ok(tray_icons::list())).await
 }
 
-/// `action`: "open" | "settings" | "quit": acts on the app itself; the Windows tray and its
-/// overflow are never shown or clicked.
+/// `action`: "open" | "settings" | "quit" act on the app itself; "menu" posts the app's own right
+/// click to its tray host window (Err "menu-unavailable" when it has none or did not answer). The
+/// Windows tray and its overflow are never shown or clicked.
+/// The app's own tray menu. Resolves once the menu is open; `tray:menu-closed` follows when it is
+/// dismissed, so the dock keeps the ^ card open under it meanwhile.
+#[tauri::command]
+pub async fn tray_icon_menu(app: AppHandle, id: String) -> Result<(), String> {
+    let shown = blocking(move || tray_icons::open_menu(&id)).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        tray_icons::wait_closed(&shown, std::time::Duration::from_secs(120));
+        let _ = app.emit("tray:menu-closed", ());
+    });
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn tray_icon_action(id: String, action: String) -> Result<tray_icons::Outcome, String> {
     let action = tray_icons::Action::parse(&action).ok_or_else(|| format!("unknown action '{action}'"))?;
     blocking(move || tray_icons::act(&id, action)).await
+}
+
+/// The Network panel's details (default-route adapter, IPv4, gateway, link speed).
+#[tauri::command]
+pub async fn network_details() -> Result<crate::win32::telemetry::NetworkDetails, String> {
+    blocking(|| Ok(crate::win32::telemetry::network_details())).await
+}
+
+/// The Battery panel's details (driver capacity, cycles, rate), read when the panel opens.
+#[tauri::command]
+pub async fn battery_details() -> Result<crate::win32::battery::BatteryDetails, String> {
+    blocking(|| Ok(crate::win32::battery::details())).await
+}
+
+/// A Windows update waits for a restart.
+#[tauri::command]
+pub async fn update_pending() -> Result<bool, String> {
+    blocking(|| Ok(crate::win32::power::update_pending())).await
+}
+
+/// Windows' power mode for mains and battery, and whether Dell Optimizer is installed (Battery panel).
+#[tauri::command]
+pub async fn power_mode() -> Result<crate::win32::power_mode::PowerMode, String> {
+    blocking(|| Ok(crate::win32::power_mode::read())).await
+}
+
+/// Set the power mode ("efficiency" | "balanced" | "performance") for the source the PC is on now.
+#[tauri::command]
+pub async fn set_power_mode(mode: String) -> Result<crate::win32::power_mode::PowerMode, String> {
+    blocking(move || crate::win32::power_mode::set(&mode)).await
+}
+
+/// Dell Optimizer's power settings: one elevated `do-cli /get` (UAC prompt) per call, never polled.
+#[tauri::command]
+pub async fn dell_settings() -> Result<crate::win32::dell::DellSettings, String> {
+    blocking(crate::win32::dell::read).await
+}
+
+/// Change one Dell Optimizer setting (one UAC prompt), then read them back is left to the page.
+#[tauri::command]
+pub async fn set_dell_setting(name: String, value: String) -> Result<(), String> {
+    blocking(move || crate::win32::dell::set(&name, &value)).await
+}
+
+/// Whether the « Herzbar Dell helper » task exists (Dell changes without a UAC prompt each time).
+#[tauri::command]
+pub async fn dell_helper() -> Result<bool, String> {
+    blocking(|| Ok(crate::win32::dell::helper_enabled())).await
+}
+
+/// Register (one UAC prompt, copies the exe into Program Files) or remove (one prompt) the helper task.
+#[tauri::command]
+pub async fn set_dell_helper(on: bool) -> Result<bool, String> {
+    blocking(move || {
+        if on { crate::win32::dell::enable_helper()? } else { crate::win32::dell::disable_helper()? }
+        Ok(crate::win32::dell::helper_enabled())
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn dell_installed() -> bool {
+    crate::win32::dell::installed()
+}
+
+#[tauri::command]
+pub fn keep_awake_state() -> crate::win32::keep_awake::KeepAwake {
+    crate::win32::keep_awake::current()
+}
+
+/// `minutes`: 0 turns it off, absent keeps awake until turned off, otherwise a timer (max a day).
+#[tauri::command]
+pub fn keep_awake_set(app: AppHandle, minutes: Option<u32>, display: bool) -> Result<crate::win32::keep_awake::KeepAwake, String> {
+    crate::win32::keep_awake::set(&app, minutes, display)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -588,6 +830,12 @@ pub async fn tray_icon_action(id: String, action: String) -> Result<tray_icons::
 #[tauri::command]
 pub fn media_state() -> MediaState {
     media_smtc::latest()
+}
+
+/// A window shows the music visualizer (`on`, repeated every few seconds while it does) or stopped (win32/audio_viz.rs).
+#[tauri::command]
+pub fn audio_viz_subscribe(app: AppHandle, window: tauri::WebviewWindow, on: bool) {
+    crate::win32::audio_viz::subscribe(&app, window.label(), on);
 }
 
 #[tauri::command]
@@ -629,6 +877,35 @@ pub async fn media_open_source() -> Result<String, String> {
 // ---------------------------------------------------------------------------------------------
 // Screen time & telemetry controls
 // ---------------------------------------------------------------------------------------------
+
+/// Build 150: today's focus score and what is behind it (`focus.rs`).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusView {
+    score: Option<u32>,
+    switches_per_hour: Option<u32>,
+    longest_s: i64,
+    deep_s: i64,
+    active_s: i64,
+    interrupter: Option<String>,
+    interrupter_glances: i64,
+}
+
+#[tauri::command]
+pub fn get_focus_day(app: AppHandle, day: Option<String>) -> FocusView {
+    let day = day.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+    let d = crate::win32::screen_time::focus_day(&app, &day);
+    let top = d.top_interrupter();
+    FocusView {
+        score: d.score(),
+        switches_per_hour: d.switches_per_hour(),
+        longest_s: d.longest_s,
+        deep_s: d.deep_s,
+        active_s: d.active_s,
+        interrupter: top.as_ref().map(|(a, _)| a.clone()),
+        interrupter_glances: top.map_or(0, |(_, n)| n),
+    }
+}
 
 #[tauri::command]
 pub fn get_screen_time(state: State<'_, AppState>, day: Option<String>) -> Result<ScreenTimeDay, String> {
@@ -722,8 +999,7 @@ pub fn set_win_key_search(app: AppHandle, window: WebviewWindow, enabled: bool) 
     if window.label() != "dock" {
         return Err("only the main dock owns the Windows key".into());
     }
-    let hwnd = if enabled { Some(window.hwnd().map_err(|e| e.to_string())?) } else { None };
-    crate::win32::win_key::set_enabled(&app, hwnd);
+    crate::win32::win_key::set_lone_wanted(&app, enabled);
     Ok(())
 }
 
@@ -734,10 +1010,20 @@ pub fn winkey_ack(press: u64) {
 }
 
 /// Settings' « Check for updates »: `None` when this is the latest version, else the version now downloading
-/// (the installer then replaces and relaunches Lucent; a dev build only reports it).
+/// (the installer then replaces and relaunches Herzbar; a dev build only reports it).
 #[tauri::command]
 pub async fn check_for_update(app: AppHandle) -> Result<Option<String>, String> {
     crate::updater::check(&app).await
+}
+
+#[tauri::command]
+pub fn set_keyboard_watch(window: WebviewWindow, on: bool) {
+    crate::win32::sentinel::set_keyboard_watch(window.label(), on);
+}
+
+#[tauri::command]
+pub fn keyboard_label() -> String {
+    crate::win32::sentinel::keyboard_label()
 }
 
 #[tauri::command]
@@ -789,6 +1075,386 @@ pub fn account_login(app: AppHandle, provider: String) -> Result<(), String> {
     accounts::start_login(&app, &provider)
 }
 
+/// Claude sessions widget: this PC's own Claude Code sessions plus the configured status endpoint's (rec-dev),
+/// polled by the tile. Either source alone is enough; the endpoint's error is passed on only when it is the only one.
+#[tauri::command]
+pub async fn claude_sessions(app: AppHandle) -> Result<serde_json::Value, String> {
+    let url = app.state::<AppState>().settings.read().providers.claude_sessions_url.clone();
+    let local = tauri::async_runtime::spawn_blocking(crate::providers::claude_local::sessions).await.unwrap_or_default();
+    let remote = if url.trim().is_empty() { Err("unconfigured".to_string()) } else { crate::providers::stack::claude_sessions(&url).await };
+    if let Err(e) = &remote
+        && local.is_empty()
+    {
+        return Err(e.clone());
+    }
+    let remote_error = remote.as_ref().err().filter(|e| e.as_str() != "unconfigured").cloned();
+    let sessions = crate::providers::claude_local::merge(remote.as_ref().ok(), local);
+    Ok(serde_json::json!({ "sessions": sessions, "generatedAt": chrono::Utc::now().to_rfc3339(), "remoteError": remote_error }))
+}
+
+/// Answers a Claude session's permission prompt from the bar (build 158).
+#[tauri::command]
+pub async fn claude_approval_decide(app: AppHandle, id: String, allow: bool) -> Result<(), String> {
+    let url = app.state::<AppState>().settings.read().providers.claude_sessions_url.clone();
+    let key = crate::providers::claude_local::approve_key().ok_or("this bar is not paired with claude-status")?;
+    let out = crate::providers::stack::claude_decide(&url, &key, &id, allow).await;
+    crate::win32::exit_log(&format!("claude approvals: {} -> {}", if allow { "allow" } else { "deny" }, if out.is_ok() { "sent" } else { "failed" }));
+    out
+}
+
+/// Drop verbs: copy the dropped paths as text.
+#[tauri::command]
+pub async fn drop_copy_paths(paths: Vec<String>) -> Result<(), String> {
+    blocking(move || crate::win32::clipboard::copy_text(&crate::win32::drop_verbs::paths_text(&paths))).await
+}
+
+/// Drop verbs: copy the dropped files into the configured folder; returns how many.
+#[tauri::command]
+pub async fn drop_send_folder(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
+    let folder = app.state::<AppState>().settings.read().providers.drop_folder.clone();
+    blocking(move || crate::win32::drop_verbs::send_to_folder(&paths, &folder)).await
+}
+
+/// Drop verbs: Taildrop the dropped files to one of the configured devices (Settings: names, comma-separated);
+/// returns how many. Only a configured name is accepted.
+#[tauri::command]
+pub async fn drop_taildrop(app: AppHandle, paths: Vec<String>, device: Option<String>) -> Result<usize, String> {
+    let configured = crate::win32::drop_verbs::devices(&app.state::<AppState>().settings.read().providers.taildrop_device);
+    let device = match device {
+        Some(d) => configured.into_iter().find(|c| c.eq_ignore_ascii_case(d.trim())).ok_or("That device is not in Settings")?,
+        None => configured.into_iter().next().unwrap_or_default(),
+    };
+    blocking(move || crate::win32::drop_verbs::taildrop(&paths, &device)).await
+}
+
+// Syncthing folders (win32/syncthing.rs): the local REST API, syncfit's folders refused in the backend.
+use crate::win32::syncthing;
+
+#[tauri::command]
+pub async fn syncthing_overview(app: AppHandle) -> Result<syncthing::Overview, String> {
+    syncthing::overview(&app).await
+}
+
+#[tauri::command]
+pub async fn syncthing_set_paused(app: AppHandle, id: String, paused: bool) -> Result<(), String> {
+    syncthing::set_paused(&app, &id, paused).await
+}
+
+#[tauri::command]
+pub async fn syncthing_rescan(id: String) -> Result<(), String> {
+    syncthing::rescan(&id).await
+}
+
+#[tauri::command]
+pub async fn syncthing_set_auto_pause(app: AppHandle, id: String, on: bool) -> Result<(), String> {
+    syncthing::set_auto_pause(&app, &id, on).await
+}
+
+#[tauri::command]
+pub async fn syncthing_add_folder(app: AppHandle, label: String, path: String, kind: String, devices: Vec<String>) -> Result<String, String> {
+    syncthing::add_folder(&app, &label, &path, &kind, &devices).await
+}
+
+#[tauri::command]
+pub async fn syncthing_remove_folder(app: AppHandle, id: String) -> Result<(), String> {
+    syncthing::remove_folder(&app, &id).await
+}
+
+#[tauri::command]
+pub async fn syncthing_edit_folder(id: String, label: Option<String>, kind: Option<String>, devices: Option<Vec<String>>) -> Result<(), String> {
+    syncthing::edit_folder(&id, label, kind, devices).await
+}
+
+#[tauri::command]
+pub async fn syncthing_edits() -> Vec<syncthing::Edit> {
+    syncthing::edits()
+}
+
+#[tauri::command]
+pub async fn syncthing_start() -> Result<(), String> {
+    blocking(syncthing::start_syncthing).await
+}
+
+#[tauri::command]
+pub async fn pick_folder() -> Result<Option<String>, String> {
+    blocking(crate::win32::file_drag::pick_folder).await
+}
+
+/// syncfit: the last read of its widget.json.
+#[tauri::command]
+pub async fn syncfit_status() -> Result<crate::win32::syncfit::Status, String> {
+    blocking(|| Ok(crate::win32::syncfit::current())).await
+}
+
+/// syncfit: send files (dropped, or `None` for the files on the clipboard) through its headless enqueue.
+#[tauri::command]
+pub async fn syncfit_send(paths: Option<Vec<String>>) -> Result<crate::win32::syncfit::Send, String> {
+    blocking(move || {
+        let paths = match paths {
+            Some(p) => p,
+            None => crate::win32::clipboard::copied_files()?,
+        };
+        if paths.is_empty() {
+            return Err("No copied files on the clipboard (copy them in Explorer first)".into());
+        }
+        crate::win32::syncfit::send(&paths)
+    })
+    .await
+}
+
+// Presenting mode: while on, every bar blanks what others should not see on a shared screen (mail counts, revenue,
+// tasks, meeting titles, AI usage). Never saved: a restart always comes back with it off.
+static PRESENTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn broadcast_presenting(app: &AppHandle, on: bool) {
+    PRESENTING.store(on, std::sync::atomic::Ordering::SeqCst);
+    let _ = app.emit("presenting:changed", on);
+}
+
+pub fn toggle_presenting(app: &AppHandle) {
+    let on = !PRESENTING.load(std::sync::atomic::Ordering::SeqCst);
+    broadcast_presenting(app, on);
+}
+
+/// Meeting mode, build 119 (Richard, 2026-12-13: « only when sharing a screen that specific monitor's tiles should be
+/// hidden »): a call alone no longer blanks anything. While Zoom shares a screen in meeting mode, only the bars on the
+/// shared monitor go private (`presenting:auto`, per window). Settings: « Private while sharing ».
+pub fn on_call_changed(app: &AppHandle, active: bool) {
+    if !active {
+        on_share(app, None);
+    }
+    call_devices(app, active);
+}
+
+/// What a call switched away from: (previous default id, the call device it switched to), per direction.
+static CALL_DEVICES_BEFORE: parking_lot::Mutex<(Option<(String, String)>, Option<(String, String)>)> = parking_lot::Mutex::new((None, None));
+
+/// Pure: the switch a call start makes for one direction. `(id, is_default)` endpoints; `wanted` from Settings.
+/// None when nothing is chosen, the device is not connected, or it is the default already.
+pub fn call_switch(endpoints: &[(String, bool)], wanted: &str) -> Option<(String, String)> {
+    if wanted.is_empty() || !endpoints.iter().any(|(id, _)| id == wanted) {
+        return None;
+    }
+    let current = endpoints.iter().find(|(_, d)| *d).map(|(id, _)| id.clone())?;
+    (current != wanted).then(|| (current, wanted.to_string()))
+}
+
+/// Pure: what a call end restores. Only when the call's device is still the default (he did not pick another one
+/// during the call) and the previous one is still connected.
+pub fn call_restore(endpoints: &[(String, bool)], before: &(String, String)) -> Option<String> {
+    let (previous, call_device) = before;
+    let still = endpoints.iter().any(|(id, d)| *d && id == call_device);
+    (still && endpoints.iter().any(|(id, _)| id == previous)).then(|| previous.clone())
+}
+
+/// Build 133 (Richard picked « call device profile », 2026-12-13): a call switches to the microphone and output
+/// chosen in Settings, and its end puts the previous ones back.
+fn call_devices(app: &AppHandle, active: bool) {
+    use crate::win32::av_mixer;
+    let (want_in, want_out) = {
+        let state = app.state::<AppState>();
+        let s = state.settings.read();
+        (s.call_input.clone(), s.call_output.clone())
+    };
+    let had = { let g = CALL_DEVICES_BEFORE.lock(); g.0.is_some() || g.1.is_some() };
+    if (active && want_in.is_empty() && want_out.is_empty()) || (!active && !had) {
+        return;
+    }
+    let Ok(st) = av_mixer::state() else { return };
+    let ids = |list: &[av_mixer::Endpoint]| list.iter().map(|e| (e.id.clone(), e.is_default)).collect::<Vec<_>>();
+    let (inputs, outputs) = (ids(&st.inputs), ids(&st.outputs));
+    let mut before = CALL_DEVICES_BEFORE.lock();
+    if active {
+        if let Some(sw) = call_switch(&inputs, &want_in) {
+            if av_mixer::set_input_device(&sw.1).is_ok() {
+                before.0 = Some(sw);
+            }
+        }
+        if let Some(sw) = call_switch(&outputs, &want_out) {
+            if crate::win32::audio::set_default_device(sw.1.clone()).is_ok() {
+                before.1 = Some(sw);
+            }
+        }
+        crate::win32::exit_log(&format!("call devices: switched input {} output {}", before.0.is_some(), before.1.is_some()));
+    } else {
+        if let Some(prev) = before.0.take().and_then(|b| call_restore(&inputs, &b)) {
+            let _ = av_mixer::set_input_device(&prev);
+        }
+        if let Some(prev) = before.1.take().and_then(|b| call_restore(&outputs, &b)) {
+            let _ = crate::win32::audio::set_default_device(prev);
+        }
+        crate::win32::exit_log("call devices: previous devices back");
+    }
+}
+
+/// The bars that are private because their monitor is being shared.
+static SHARE_DOCKS: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
+/// Fed by the calls watcher on every read: the monitor Zoom shares, if any.
+pub fn on_share(app: &AppHandle, monitor: Option<windows::Win32::Foundation::RECT>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if monitor.is_none() {
+        SHARE_DISMISSED.store(false, SeqCst);
+    }
+    let wanted = app.state::<AppState>().settings.read().private_in_calls && crate::meeting::state().on && !SHARE_DISMISSED.load(SeqCst);
+    let mut labels = match monitor.filter(|_| wanted) {
+        Some(m) => crate::win32::window_manager::docks_on_monitor(app, m),
+        None => Vec::new(),
+    };
+    labels.sort();
+    let mut g = SHARE_DOCKS.lock();
+    if *g == labels {
+        return;
+    }
+    crate::win32::exit_log(&match monitor {
+        Some(m) if !labels.is_empty() => format!("screen share: private bars {labels:?} on monitor {},{},{},{}", m.left, m.top, m.right, m.bottom),
+        _ => "screen share: bars back".to_string(),
+    });
+    for label in app.webview_windows().into_keys().filter(|l| crate::win32::window_manager::is_dock_label(l)) {
+        let _ = app.emit_to(label.as_str(), "presenting:auto", labels.contains(&label));
+    }
+    *g = labels;
+}
+
+#[tauri::command]
+pub fn presenting_auto(window: WebviewWindow) -> bool {
+    SHARE_DOCKS.lock().contains(&window.label().to_string())
+}
+
+/// The « Presenting » badge clicked while a share made it private: back for the rest of this share.
+static SHARE_DISMISSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+pub fn presenting_off(app: AppHandle) {
+    SHARE_DISMISSED.store(true, std::sync::atomic::Ordering::SeqCst);
+    broadcast_presenting(&app, false);
+    on_share(&app, None);
+    SHARE_DISMISSED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Meeting mode now (`meeting:changed` afterwards).
+#[tauri::command]
+pub fn meeting_state() -> crate::meeting::MeetingState {
+    crate::meeting::state()
+}
+
+/// The capsule's override: `Some(true)` on, `Some(false)` off for this meeting, `None` automatic.
+#[tauri::command]
+pub fn meeting_set(app: AppHandle, manual: Option<bool>) -> crate::meeting::MeetingState {
+    crate::meeting::set_manual(&app, manual)
+}
+
+#[tauri::command]
+pub fn get_presenting() -> bool {
+    PRESENTING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tauri::command]
+pub fn set_presenting(app: AppHandle, on: bool) {
+    broadcast_presenting(&app, on);
+}
+
+/// Now slot: add a Todoist task with quick-add syntax, then refresh the list.
+#[tauri::command]
+pub async fn todoist_quick_add(app: AppHandle, text: String) -> Result<ProviderResult, String> {
+    if app.state::<AppState>().settings.read().simulation {
+        return Ok(api_poller::refresh(&app, "todoist").await);
+    }
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    crate::providers::stack::todoist_quick_add(&token, &text).await?;
+    Ok(api_poller::refresh(&app, "todoist").await)
+}
+
+/// Tasks flyout: the filter chips, (key, label). Read-only.
+#[tauri::command]
+pub async fn todoist_views(app: AppHandle) -> Result<Vec<(String, String)>, String> {
+    if app.state::<AppState>().settings.read().simulation {
+        return Ok(crate::providers::stack::view_list(&[("Ahead".into(), String::new()), ("Cleanup".into(), String::new())]));
+    }
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    crate::providers::stack::todoist_views(&token).await
+}
+
+/// Tasks flyout: one chip's tasks, fetched when it is picked (the tile itself stays on the Now filter).
+#[tauri::command]
+pub async fn todoist_view(app: AppHandle, key: String) -> Result<serde_json::Value, String> {
+    let (simulation, filter) = {
+        let state = app.state::<AppState>();
+        let s = state.settings.read();
+        (s.simulation, s.providers.todoist_filter.clone())
+    };
+    if simulation {
+        return Err("Filters need a Todoist token (simulation is on)".into());
+    }
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    crate::providers::stack::fetch_todoist_view(&token, &key, &filter, &today).await
+}
+
+/// Tasks widget: complete a Todoist task, then refresh the list.
+#[tauri::command]
+pub async fn todoist_close(app: AppHandle, id: String) -> Result<ProviderResult, String> {
+    // Simulation: sample tasks are never sent to Todoist (the tile hides the ticked one itself).
+    if app.state::<AppState>().settings.read().simulation {
+        return Ok(api_poller::refresh(&app, "todoist").await);
+    }
+    let token = secrets::get(&app.state::<AppState>().db, "todoist_token").ok_or("no Todoist token")?;
+    crate::providers::stack::todoist_close(&token, &id).await?;
+    Ok(api_poller::refresh(&app, "todoist").await)
+}
+
+/// « Web panel »: open (or close) one of the user's web apps beside the tile at `anchor`
+/// (CSS pixels in the calling dock window). Async on purpose: it may create a window.
+#[tauri::command]
+pub async fn toggle_web_panel(app: AppHandle, window: tauri::WebviewWindow, url: String, anchor: [f64; 4], width: f64, height: f64) -> Result<bool, String> {
+    let rect = crate::web_panel::Rect { x: anchor[0], y: anchor[1], w: anchor[2], h: anchor[3] };
+    crate::web_panel::toggle(&app, &window, &url, rect, width, height)
+}
+
+// Google Calendar (clock flyout schedule): sign-in, the calendar list and per-calendar show/hide. Changes refresh
+// the calendar feed so the bar's timeline follows at once.
+#[tauri::command]
+pub fn google_calendar_status(state: State<'_, AppState>) -> crate::providers::google_calendar::GoogleStatus {
+    crate::providers::google_calendar::status(&state.db)
+}
+
+#[tauri::command]
+pub async fn google_calendar_login(app: AppHandle) -> Result<(), String> {
+    crate::providers::google_calendar::login(&app.state::<AppState>().db).await?;
+    api_poller::refresh(&app, "calendar").await;
+    Ok(())
+}
+
+/// The Daily Dashboard's client file, when that app is installed (Settings offers to reuse it).
+#[tauri::command]
+pub fn google_dashboard_client() -> Option<String> {
+    crate::providers::google_calendar::dashboard_client_file().map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn import_google_client(state: State<'_, AppState>, path: Option<String>) -> Result<(), String> {
+    crate::providers::google_calendar::import_client(&state.db, path.as_deref())
+}
+
+#[tauri::command]
+pub async fn google_calendar_logout(app: AppHandle) -> Result<(), String> {
+    crate::providers::google_calendar::logout(&app.state::<AppState>().db)?;
+    api_poller::refresh(&app, "calendar").await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn google_calendars(app: AppHandle) -> Result<Vec<crate::providers::google_calendar::GoogleCalendar>, String> {
+    crate::providers::google_calendar::calendars(&app.state::<AppState>().db).await
+}
+
+#[tauri::command]
+pub async fn set_google_calendar_shown(app: AppHandle, id: String, shown: bool) -> Result<(), String> {
+    crate::providers::google_calendar::set_shown(&app.state::<AppState>().db, &id, shown)?;
+    api_poller::refresh(&app, "calendar").await;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn get_secret_names(state: State<'_, AppState>) -> Vec<String> {
     secrets::names(&state.db)
@@ -816,7 +1482,7 @@ pub async fn fetch_mawaqit_timings(mosque_slug: String) -> Result<Value, String>
 #[tauri::command]
 pub fn notify_native(app: AppHandle, state: State<'_, AppState>, title: String, body: String) -> Result<(), String> {
     use tauri_plugin_notification::NotificationExt;
-    if state.settings.read().do_not_disturb {
+    if state.settings.read().do_not_disturb || crate::meeting::quiet() {
         return Ok(());
     }
     app.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
@@ -845,7 +1511,7 @@ pub async fn add_local_event(app: AppHandle, title: String, start: String, end: 
             "allDay": false,
             "location": null,
             "url": null,
-            "calendar": "Lucent",
+            "calendar": "Herzbar",
         }));
         // Past events are pruned so the list stays small.
         let cutoff = chrono::Utc::now() - chrono::Duration::days(30);
@@ -877,11 +1543,49 @@ pub async fn delete_local_event(app: AppHandle, uid: String) -> Result<(), Strin
 const LAYOUT_MIGRATIONS: &[(&str, &str, &str, &[&str])] = &[
     ("layout_migration_volume", "volume", "1x1", &["clock"]),
     ("layout_migration_hidden_tray", "hidden-tray", "auto", &["clock"]),
+    // Tiles Richard asked for (2026-12-09): on his bar once, by default (removing one afterwards sticks).
+    ("layout_migration_todoist", "todoist", "2x1", &["hidden-tray", "status", "clock"]),
+    ("layout_migration_claude_sessions", "claude-sessions", "1x1", &["hidden-tray", "status", "clock"]),
+    ("layout_migration_syncfit", "syncfit", "1x1", &["hidden-tray", "status", "clock"]),
+    // Richard, 2026-12-13: « i still don't see a meeting widget or now widget ». Back once (it no longer repeats the
+    // top task while the Tasks tile is on the bar), left of the Tasks tile.
+    ("layout_migration_now_back", "now", "2x1", &["todoist", "claude-sessions", "syncfit", "hidden-tray", "status", "clock"]),
+    // Build 132, picked by Richard 2026-12-13: the health tile, in the right zone.
+    ("layout_migration_health", "health", "1x1", &["hidden-tray", "status", "clock"]),
+    // Richard, 2026-12-13: he removed Weather, then « changed my mind … weather stays on ». Back once.
+    // Build 150 (Richard picked the focus score, 2026-12-14): the screen-time tile carries it. On his bar once.
+    ("layout_migration_focus_score", "screen-time", "1x1", &["hidden-tray", "status", "clock"]),
+    ("layout_migration_weather_back", "weather", "1x1", &["now", "todoist", "claude-sessions", "syncfit", "hidden-tray", "status", "clock"]),
 ];
 
 /// Widgets removed once from existing layouts (re-adding them from the picker sticks).
 /// Wi-Fi / Bluetooth / Focus now live in the Windows-button system menu.
-const LAYOUT_REMOVALS: &[(&str, &str)] = &[("layout_remove_quick_toggles", "quick-toggles")];
+/// One-time removals: once each, so a tile Richard adds back later stays. The Now slot (2.1.5-48 default) showed the
+/// first task as a long line next to the Tasks tile; he wants only Tasks (2026-12-09).
+/// The Codex tile build 169 added: its numbers ride on the Claude usage tile since 170.
+const LAYOUT_REMOVALS: &[(&str, &str)] = &[("layout_remove_quick_toggles", "quick-toggles"), ("layout_remove_now_slot", "now"), ("layout_remove_codex_tile", "chatgpt")];
+
+/// Tiles that make sense once per bar: a second copy is dropped on load, the first kept (Richard, 2026-12-09: « two
+/// tasks widget showing, just show one »).
+const SINGLE_INSTANCE: &[&str] = &["todoist", "now", "claude-sessions", "syncfit", "hidden-tray", "status", "clock", "keyboard", "apps", "start-button"];
+
+/// Drop later copies of single-instance tiles; true when the layout changed.
+pub fn dedupe_single(layout: &mut Vec<Value>) -> bool {
+    let before = layout.len();
+    let mut seen: Vec<String> = Vec::new();
+    layout.retain(|i| {
+        let Some(w) = i.get("widgetId").and_then(|w| w.as_str()) else { return true };
+        if !SINGLE_INSTANCE.contains(&w) {
+            return true;
+        }
+        if seen.iter().any(|s| s == w) {
+            return false;
+        }
+        seen.push(w.to_string());
+        true
+    });
+    layout.len() != before
+}
 
 /// Remove every instance of `widget_id`; true when the layout changed.
 pub fn remove_widget(layout: &mut Vec<Value>, widget_id: &str) -> bool {
@@ -941,6 +1645,7 @@ pub fn get_layout(state: State<'_, AppState>) -> Option<Value> {
     let mut layout: Value = state.db.kv_get("layout").and_then(|json| serde_json::from_str(&json).ok())?;
     if let Some(items) = layout.as_array_mut() {
         let mut changed = drop_retired(items);
+        changed |= dedupe_single(items);
         for (flag, widget) in LAYOUT_REMOVALS {
             if state.db.kv_get(flag).is_none() {
                 changed |= remove_widget(items, widget);
@@ -1024,7 +1729,49 @@ pub fn clear_done_todos(state: State<'_, AppState>, list: String) -> Result<Vec<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_call_switches_devices_and_puts_them_back() {
+        let e = |v: &[(&str, bool)]| v.iter().map(|(i, d)| (i.to_string(), *d)).collect::<Vec<_>>();
+        let at_desk = e(&[("laptop", true), ("headset", false)]);
+        assert_eq!(call_switch(&at_desk, "headset"), Some(("laptop".into(), "headset".into())));
+        assert_eq!(call_switch(&at_desk, ""), None);
+        assert_eq!(call_switch(&at_desk, "laptop"), None);
+        assert_eq!(call_switch(&e(&[("laptop", true)]), "headset"), None);
+        let before = ("laptop".to_string(), "headset".to_string());
+        let in_call = e(&[("laptop", false), ("headset", true)]);
+        assert_eq!(call_restore(&in_call, &before), Some("laptop".into()));
+        // He picked another device during the call: leave it.
+        assert_eq!(call_restore(&e(&[("laptop", false), ("headset", false), ("airpods", true)]), &before), None);
+        // The previous one is gone.
+        assert_eq!(call_restore(&e(&[("headset", true)]), &before), None);
+    }
+
+    #[test]
+    fn zoom_links_become_app_links_and_nothing_else_does() {
+        assert_eq!(zoom_app_link("https://upenn.zoom.us/j/91234567890?pwd=AbC.123_x-y"), Some("zoommtg://upenn.zoom.us/join?action=join&confno=91234567890&pwd=AbC.123_x-y".into()));
+        assert_eq!(zoom_app_link("https://zoom.us/j/123456789"), Some("zoommtg://zoom.us/join?action=join&confno=123456789".into()));
+        // A password with anything odd is dropped, never passed on.
+        assert_eq!(zoom_app_link("https://zoom.us/j/123456789?pwd=a%22b"), Some("zoommtg://zoom.us/join?action=join&confno=123456789".into()));
+        assert_eq!(zoom_app_link("https://evilzoom.us/j/123456789"), None);
+        assert_eq!(zoom_app_link("https://zoom.us.evil.com/j/123456789"), None);
+        assert_eq!(zoom_app_link("https://zoom.us/my/richard"), None);
+        assert_eq!(zoom_app_link("https://meet.google.com/abc-defg-hij"), None);
+        assert_eq!(zoom_app_link("http://zoom.us/j/123456789"), None);
+    }
+
     use super::*;
+
+    #[test]
+    fn a_second_tasks_tile_is_dropped_and_the_first_kept() {
+        let mut layout: Vec<Value> = serde_json::from_str(
+            r#"[{"instanceId":"t1","widgetId":"todoist","span":"2x1"},{"instanceId":"n1","widgetId":"notes","span":"1x1"},{"instanceId":"n2","widgetId":"notes","span":"1x1"},{"instanceId":"todoist-default","widgetId":"todoist","span":"2x1"},{"instanceId":"c","widgetId":"clock","span":"1x1"}]"#,
+        )
+        .unwrap();
+        assert!(dedupe_single(&mut layout));
+        let ids: Vec<&str> = layout.iter().map(|i| i["instanceId"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["t1", "n1", "n2", "c"]);
+        assert!(!dedupe_single(&mut layout));
+    }
 
     #[test]
     fn volume_widget_is_added_once_before_the_clock() {
@@ -1134,6 +1881,47 @@ pub async fn mic_set_mute(muted: bool) -> Result<crate::win32::microphone::MicSt
     blocking(move || crate::win32::microphone::set_mute(muted)).await
 }
 
+/// Contexts: how many screens are connected (two or more = at the desk).
+#[tauri::command]
+pub fn display_count(app: AppHandle) -> usize {
+    app.available_monitors().map(|m| m.len()).unwrap_or(1)
+}
+
+/// Meeting mode: who holds the microphone and camera (the watcher's last read, else a fresh one).
+#[tauri::command]
+pub async fn call_state() -> Result<crate::win32::calls::CallState, String> {
+    blocking(|| Ok(crate::win32::calls::current())).await
+}
+
+/// Build 118: press Zoom's own Mute/Unmute ("audio") or Start/Stop Video ("video") during a Zoom call. Unmuting in
+/// Zoom also lifts Windows' mute, or Zoom would say « unmuted » while nobody hears him.
+#[tauri::command]
+pub async fn zoom_toggle(app: tauri::AppHandle, what: String) -> Result<crate::win32::calls::CallState, String> {
+    blocking(move || {
+        use crate::win32::zoom_ctl::{self, Kind};
+        let kind = match what.as_str() {
+            "audio" => Kind::Audio,
+            "video" => Kind::Video,
+            // Build 130: Share opens Zoom's picker, Leave opens Zoom's own confirmation.
+            "share" | "leave" => {
+                zoom_ctl::press(&what).inspect_err(|e| crate::win32::exit_log(&format!("zoom: {what} failed: {e}")))?;
+                crate::win32::exit_log(&format!("zoom: pressed {what}"));
+                return Ok(crate::win32::calls::current());
+            }
+            _ => return Err(format!("unknown Zoom control: {what}")),
+        };
+        let z = zoom_ctl::toggle(kind).inspect_err(|e| crate::win32::exit_log(&format!("zoom: toggle {what} failed: {e}")))?;
+        crate::win32::exit_log(&format!("zoom: pressed {what}, now muted {:?} video {:?}", z.muted, z.video));
+        if kind == Kind::Audio && z.muted == Some(false) && crate::win32::microphone::state().muted {
+            let _ = crate::win32::microphone::set_mute(false);
+            let _ = crate::win32::av_mixer::set_input_mute(false);
+            let _ = app.emit("mic:muted", false);
+        }
+        Ok(crate::win32::calls::publish_zoom(&app, z))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn top_processes() -> Result<telemetry::TopProcesses, String> {
     blocking(|| Ok(telemetry::top_processes(5))).await
@@ -1149,14 +1937,20 @@ pub async fn open_recent(path: String) -> Result<(), String> {
     blocking(move || crate::win32::recent::open(&path)).await
 }
 
-/// From the weather location in Settings.
+/// One metric's history over a range (« minute », « hour », « day », « week », « month »): [ms, average] oldest first.
 #[tauri::command]
-pub fn sun_times(state: State<'_, AppState>) -> crate::providers::sun::SunTimes {
-    let (lat, lon) = {
-        let s = state.settings.read();
-        (s.providers.weather_latitude, s.providers.weather_longitude)
-    };
-    crate::providers::sun::sun_times(lat, lon, chrono::Local::now().date_naive())
+pub fn metric_history(metric: String, range: String) -> Result<Vec<(i64, f64)>, String> {
+    let range = crate::history::Range::parse(&range).ok_or_else(|| format!("unknown range '{range}'"))?;
+    Ok(crate::history::query(&metric, range))
+}
+
+/// From the weather's place (the PC's location when that is on, else the city in Settings).
+#[tauri::command]
+pub async fn sun_times(state: State<'_, AppState>) -> Result<crate::providers::sun::SunTimes, String> {
+    let providers = state.settings.read().providers.clone();
+    let place = crate::providers::api_poller::weather_place(&providers).await;
+    let (lat, lon) = (place.latitude, place.longitude);
+    Ok(crate::providers::sun::sun_times(lat, lon, chrono::Local::now().date_naive()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1208,9 +2002,27 @@ pub async fn wifi_connect(ssid: String) -> Result<(), String> {
     blocking(move || crate::win32::wifi::connect(&ssid)).await
 }
 
+/// A secured network's password typed in Herzbar's Wi-Fi list (Windows saves the profile, as its own menu does).
+#[tauri::command]
+pub async fn wifi_connect_with_key(ssid: String, key: String) -> Result<(), String> {
+    blocking(move || crate::win32::wifi::connect_with_key(&ssid, &key)).await
+}
+
+/// Captive-portal check (net_probe): "online" | "portal" | "offline".
+#[tauri::command]
+pub async fn network_reach() -> crate::net_probe::Reach {
+    crate::net_probe::check().await
+}
+
 #[tauri::command]
 pub async fn wifi_disconnect() -> Result<(), String> {
     blocking(crate::win32::wifi::disconnect).await
+}
+
+/// Connected accessories at or under 20% (build 160), as [name, percent].
+#[tauri::command]
+pub fn accessories_low() -> Vec<(String, u8)> {
+    crate::win32::bluetooth::low_now()
 }
 
 #[tauri::command]
@@ -1228,6 +2040,12 @@ pub async fn bluetooth_nearby() -> Result<Vec<crate::win32::bluetooth::BtDevice>
 #[tauri::command]
 pub async fn bluetooth_pair(id: String) -> Result<(), String> {
     blocking(move || crate::win32::bluetooth::pair(&id)).await
+}
+
+/// Connect (`true`) or disconnect a paired Bluetooth audio device; `Err("not-audio")` for other kinds.
+#[tauri::command]
+pub async fn bluetooth_audio_connect(id: String, connect: bool) -> Result<u32, String> {
+    blocking(move || crate::win32::bluetooth::set_audio_connected(&id, connect)).await
 }
 
 #[tauri::command]
@@ -1254,9 +2072,12 @@ pub async fn app_window_command(hwnd: i64, action: String) -> Result<(), String>
 
 /// Live DWM thumbnails in the dock for the open preview card (`items`: window + CSS rect); [] removes them.
 #[tauri::command]
-pub fn set_live_thumbnails(window: WebviewWindow, items: Vec<(i64, [f64; 4])>, css_width: f64) -> Result<(), String> {
+pub fn set_live_thumbnails(app: AppHandle, window: WebviewWindow, items: Vec<(i64, [f64; 4])>, css_width: f64) -> Result<(), String> {
     let dest = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-    crate::win32::window_previews::set_live(dest, css_width, items)
+    let on = app.state::<AppState>().settings.read().live_thumbnails;
+    // While DWM settles after a resume / unlock, the still image shows instead of a live thumbnail.
+    let live = on && !crate::win32::dwm_guard::quiet();
+    crate::win32::window_previews::set_live(dest, css_width, if live { items } else { Vec::new() })
 }
 
 #[tauri::command]
@@ -1313,6 +2134,122 @@ pub fn report_action(window: WebviewWindow, what: String) {
 #[tauri::command]
 pub async fn end_app_task(hwnds: Vec<i64>) -> Result<(), String> {
     blocking(move || crate::win32::tasks::end_app(&hwnds)).await
+}
+
+/// One screen of the « Arrange windows » popup: its work area (above the bar) in physical pixels.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrangeScreen {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub primary: bool,
+    /// 1.0 = 100 %.
+    pub scale: f64,
+}
+
+fn arrange_screen_list(app: &AppHandle) -> Vec<ArrangeScreen> {
+    let primary = app.primary_monitor().ok().flatten().map(|m| (m.position().x, m.position().y));
+    let mut list: Vec<ArrangeScreen> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let work = m.work_area();
+            ArrangeScreen {
+                name: m.name().cloned().unwrap_or_else(|| format!("screen-{i}")),
+                x: work.position.x,
+                y: work.position.y,
+                width: work.size.width as i32,
+                height: work.size.height as i32,
+                primary: primary == Some((m.position().x, m.position().y)),
+                scale: m.scale_factor(),
+            }
+        })
+        .collect();
+    list.sort_by_key(|s| (s.x, s.y));
+    list
+}
+
+#[tauri::command]
+pub async fn arrange_screens(app: AppHandle) -> Vec<ArrangeScreen> {
+    arrange_screen_list(&app)
+}
+
+/// The bar's Start button, when it stands for Windows' own Start menu (`nativeStart`).
+#[tauri::command]
+pub async fn open_native_start() -> Result<(), String> {
+    blocking(crate::win32::desktops::open_start).await
+}
+
+/// The arranged group for the popup and the bar's menu: its windows and the key that summons it.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrangeGroup {
+    pub hwnds: Vec<i64>,
+    pub hotkey: String,
+}
+
+#[tauri::command]
+pub async fn arrange_group() -> Result<ArrangeGroup, String> {
+    blocking(|| Ok(ArrangeGroup { hwnds: crate::win32::tile::group().into_iter().map(|h| h as i64).collect(), hotkey: crate::win32::sentinel::group_hotkey().to_string() })).await
+}
+
+/// Bring the arranged group to the front; resolves to how many windows came up.
+#[tauri::command]
+pub async fn arrange_group_summon() -> Result<usize, String> {
+    blocking(crate::win32::tile::summon).await
+}
+
+/// The smallest visible size each window accepts (`[hwnd, width, height, scale]`), so the popup can say which
+/// frames are too narrow before anything moves. Windows that do not answer are left out.
+#[tauri::command]
+pub async fn arrange_min_sizes(hwnds: Vec<i64>) -> Result<Vec<(i64, i32, i32, f64)>, String> {
+    blocking(move || Ok(hwnds.into_iter().take(64).filter_map(|h| crate::win32::tile::min_size(h as isize).map(|(w, ht, s)| (h, w, ht, s))).collect())).await
+}
+
+/// One window onto one frame: a cell (or a span of cells) of a grid over a screen's work area.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrangePlacement {
+    pub hwnd: i64,
+    pub screen: String,
+    pub cols: i32,
+    pub rows: i32,
+    pub col: i32,
+    pub row: i32,
+    pub col_span: i32,
+    pub row_span: i32,
+}
+
+/// « Arrange windows » → Apply: every chosen window moves onto its frame. Returns how many were placed.
+#[tauri::command]
+pub async fn arrange_apply(app: AppHandle, state: State<'_, AppState>, placements: Vec<ArrangePlacement>, together: Option<bool>) -> Result<usize, String> {
+    let screens = arrange_screen_list(&app);
+    let mut targets = Vec::new();
+    for p in &placements {
+        let screen = screens.iter().find(|s| s.name == p.screen).ok_or("a screen in this layout is no longer connected")?;
+        let work = (screen.x, screen.y, screen.x + screen.width, screen.y + screen.height);
+        let rect = crate::win32::tile::cell(work, (p.cols, p.rows), (p.col, p.row), (p.col_span, p.row_span)).ok_or("a frame lies outside its grid")?;
+        targets.push((p.hwnd as isize, rect, rect == work));
+    }
+    if targets.is_empty() {
+        return Err("no window is on a frame yet".into());
+    }
+    // The arranged windows are a group from now on: Alt+Tab to one brings the others up behind it. Kept across
+    // Herzbar updates (the windows outlive it); `together: false` turns it off.
+    let group: Vec<isize> = if together.unwrap_or(true) { targets.iter().map(|t| t.0).collect() } else { Vec::new() };
+    let _ = state.db.kv_set("arrange_group", &serde_json::to_string(&group.iter().map(|h| *h as i64).collect::<Vec<i64>>()).unwrap_or_default());
+    crate::win32::tile::set_group(group);
+    blocking(move || {
+        let placed = crate::win32::tile::place(&targets);
+        crate::win32::exit_log(&format!("arrange: {placed} of {} windows placed", targets.len()));
+        Ok(placed)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1511,4 +2448,375 @@ mod upgrade_tests {
         assert_eq!(recipe_file_name("   "), "recipe");
         assert_eq!(recipe_file_name(&"x".repeat(80)).chars().count(), 60);
     }
+}
+
+// ---------------------------------------------------------------- « Audio & Video » page, Audio tab
+
+#[tauri::command]
+pub async fn av_mixer_state() -> Result<crate::win32::av_mixer::MixerState, String> {
+    blocking(crate::win32::av_mixer::state).await
+}
+
+#[tauri::command]
+pub async fn av_set_balance(balance: i32) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_balance(balance)).await
+}
+
+#[tauri::command]
+pub async fn av_set_input_device(id: String) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_input_device(&id)).await
+}
+
+#[tauri::command]
+pub async fn av_set_input_volume(volume: u32) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_input_volume(volume)).await
+}
+
+#[tauri::command]
+pub async fn av_set_input_mute(muted: bool) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_input_mute(muted)).await
+}
+
+#[tauri::command]
+pub async fn av_set_listen(on: bool) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_listen(on)).await
+}
+
+/// `device`: an output id, or null for Windows' default.
+#[tauri::command]
+pub async fn av_set_app_route(pids: Vec<u32>, device: Option<String>) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_app_route(&pids, device.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn av_set_ducking(mode: u32) -> Result<(), String> {
+    blocking(move || crate::win32::av_mixer::set_ducking(mode)).await
+}
+
+/// The Audio tab is open (heartbeat every few seconds) or closed: live meters on `av:levels`.
+#[tauri::command]
+pub fn av_levels_subscribe(app: AppHandle, window: WebviewWindow, on: bool) {
+    crate::win32::av_mixer::subscribe(&app, window.label(), on);
+}
+
+// ---------------------------------------------------------------- « Audio & Video » page, Video tab (displays)
+
+#[tauri::command]
+pub async fn displays_state() -> Result<crate::win32::displays::DisplaysState, String> {
+    blocking(|| Ok(crate::win32::displays::state())).await
+}
+
+/// Resolution + refresh (0 keeps the driver's choice). Undone after 15 s unless `display_confirm`.
+#[tauri::command]
+pub async fn display_set_mode(device: String, width: u32, height: u32, refresh: u32) -> Result<(), String> {
+    blocking(move || crate::win32::displays::set_mode(&device, width, height, refresh)).await
+}
+
+#[tauri::command]
+pub async fn display_set_orientation(device: String, orientation: u32) -> Result<(), String> {
+    blocking(move || crate::win32::displays::set_orientation(&device, orientation)).await
+}
+
+/// "extend" | "clone" | "internal" | "external" (Win+P).
+#[tauri::command]
+pub async fn display_set_topology(topology: String) -> Result<(), String> {
+    blocking(move || crate::win32::displays::set_topology(&topology)).await
+}
+
+/// Slide display `b` along the edge it shares with `a` until the two marked pixels meet (undoes itself unless confirmed).
+#[tauri::command]
+pub async fn display_align(a: String, b: String, mark_a: i32, mark_b: i32) -> Result<(), String> {
+    blocking(move || crate::win32::displays::align(&a, &b, mark_a, mark_b)).await
+}
+
+#[tauri::command]
+pub async fn display_set_primary(device: String) -> Result<(), String> {
+    blocking(move || crate::win32::displays::set_primary(&device)).await
+}
+
+#[tauri::command]
+pub async fn display_set_hdr(device: String, on: bool) -> Result<(), String> {
+    blocking(move || crate::win32::displays::set_hdr(&device, on)).await
+}
+
+/// Turns one monitor off as a display (undone in 15 s unless kept).
+#[tauri::command]
+pub async fn display_detach(device: String) -> Result<(), String> {
+    blocking(move || crate::win32::displays::detach(&device)).await
+}
+
+/// Keeps the last display change, and remembers the layout for this set of displays.
+#[tauri::command]
+pub async fn display_confirm(state: State<'_, AppState>) -> Result<(), String> {
+    crate::win32::displays::confirm();
+    let now = blocking(|| Ok(crate::win32::displays::layout_snapshot())).await?;
+    let displays: Vec<crate::win32::displays::SavedDisplay> = now.into_iter().map(|(_, d)| d).collect();
+    if displays.len() > 1 {
+        let mut all: serde_json::Map<String, Value> = state.db.kv_get("display_layouts").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+        all.insert(crate::win32::displays::layout_key(&displays), serde_json::to_value(&displays).map_err(|e| e.to_string())?);
+        let _ = state.db.kv_set("display_layouts", &Value::Object(all).to_string());
+    }
+    Ok(())
+}
+
+fn saved_layout(state: &State<'_, AppState>, now: &[(String, crate::win32::displays::SavedDisplay)]) -> Option<Vec<crate::win32::displays::SavedDisplay>> {
+    let all: serde_json::Map<String, Value> = state.db.kv_get("display_layouts").and_then(|j| serde_json::from_str(&j).ok())?;
+    let displays: Vec<crate::win32::displays::SavedDisplay> = now.iter().map(|(_, d)| d.clone()).collect();
+    serde_json::from_value(all.get(&crate::win32::displays::layout_key(&displays))?.clone()).ok()
+}
+
+/// True when a layout is remembered for the displays connected now and it differs from how they sit.
+#[tauri::command]
+pub async fn display_layout_saved(state: State<'_, AppState>) -> Result<bool, String> {
+    let now = blocking(|| Ok(crate::win32::displays::layout_snapshot())).await?;
+    Ok(saved_layout(&state, &now).is_some_and(|saved| crate::win32::displays::restore_plan(&now, &saved).is_some()))
+}
+
+/// Puts the remembered layout back (undoes itself unless confirmed).
+#[tauri::command]
+pub async fn display_layout_restore(state: State<'_, AppState>) -> Result<(), String> {
+    let now = blocking(|| Ok(crate::win32::displays::layout_snapshot())).await?;
+    let saved = saved_layout(&state, &now).ok_or("no layout is saved for these displays")?;
+    blocking(move || crate::win32::displays::restore(&saved)).await
+}
+
+/// The guide lines for lining `b` up with `a`, shown at these marks (none: the middle of the shared edge).
+#[tauri::command]
+pub async fn display_align_guides(app: AppHandle, a: String, b: String, mark_a: Option<i32>, mark_b: Option<i32>) -> Result<crate::win32::displays::AlignPair, String> {
+    let pair = blocking(move || crate::win32::displays::align_pair(&a, &b, mark_a.zip(mark_b))).await?;
+    let lines = pair.lines.map(|[x, y, w, h]| crate::win32::display_align::Rect { x, y, w, h });
+    app.run_on_main_thread(move || crate::win32::align_guides::show(lines)).map_err(|e| e.to_string())?;
+    Ok(pair)
+}
+
+#[tauri::command]
+pub fn display_align_guides_hide(app: AppHandle) {
+    let _ = app.run_on_main_thread(crate::win32::align_guides::hide);
+}
+
+#[tauri::command]
+pub async fn display_revert() -> Result<(), String> {
+    blocking(|| {
+        crate::win32::displays::revert();
+        Ok(())
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- portable settings (export / import)
+
+#[tauri::command]
+pub fn web_state_get(state: State<'_, AppState>) -> crate::storage::portable::WebState {
+    crate::storage::portable::web_state(&state.db)
+}
+
+#[tauri::command]
+pub fn web_state_set(state: State<'_, AppState>, items: serde_json::Map<String, Value>) -> Result<(), String> {
+    crate::storage::portable::set_web_state(&state.db, items)
+}
+
+#[tauri::command]
+pub fn web_state_ack(state: State<'_, AppState>) {
+    crate::storage::portable::ack_web_state(&state.db);
+}
+
+/// Writes « Herzbar settings <date>.json » into Documents\Herzbar (OneDrive carries it to the next PC) and shows it.
+#[tauri::command]
+pub fn settings_export(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let now = chrono::Local::now();
+    let doc = crate::storage::portable::bundle(&state.db, &app.package_info().version.to_string(), &now.to_rfc3339());
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    let dir = documents_dir().join("Herzbar");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("Herzbar settings {}.json", now.format("%Y-%m-%d %H%M")));
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    let shown = path.to_string_lossy().to_string();
+    let _ = apps_enum::shell_open("explorer.exe", Some(&format!("/select,\"{shown}\"")));
+    Ok(shown)
+}
+
+/// Loads an exported file (its text, read by the page), then restarts Herzbar so every window and setting reloads.
+#[tauri::command]
+pub fn settings_import(app: AppHandle, state: State<'_, AppState>, text: String) -> Result<(), String> {
+    if text.len() > 8 * 1024 * 1024 {
+        return Err("this file is too large to be a Herzbar settings file".into());
+    }
+    crate::storage::portable::import(&state.db, &text)?;
+    crate::win32::exit_log("settings imported: restarting");
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        handle.restart();
+    });
+    Ok(())
+}
+
+fn documents_dir() -> std::path::PathBuf {
+    use windows::Win32::UI::Shell::{FOLDERID_Documents, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None) {
+            let s = p.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+            if !s.is_empty() {
+                return std::path::PathBuf::from(s);
+            }
+        }
+    }
+    std::env::var_os("USERPROFILE").map(|u| std::path::PathBuf::from(u).join("Documents")).unwrap_or_else(crate::storage::db::data_dir)
+}
+
+// ------------------------------------------------------------------ quiet updates (self_update)
+
+#[tauri::command]
+pub fn updates_state() -> crate::self_update::UpdateState {
+    crate::self_update::state()
+}
+
+#[tauri::command]
+pub fn updates_install(app: AppHandle) -> Result<(), String> {
+    crate::self_update::install(&app)
+}
+
+#[tauri::command]
+pub fn updates_check() {
+    crate::self_update::request();
+}
+
+#[tauri::command]
+pub fn updates_set_quiet(app: AppHandle, on: bool) -> Result<bool, String> {
+    crate::self_update::set_quiet(&app, on)?;
+    Ok(crate::self_update::quiet(&app))
+}
+
+// ------------------------------------------------------------------ monitor controls (DDC/CI, build 104)
+
+#[tauri::command]
+pub async fn monitor_details(id: String) -> Result<crate::win32::monitor_controls::Details, String> {
+    blocking(move || crate::win32::monitor_controls::details(&id)).await
+}
+
+#[tauri::command]
+pub async fn monitor_set_contrast(id: String, percent: u32) -> Result<(), String> {
+    blocking(move || crate::win32::monitor_controls::set_contrast(&id, percent)).await
+}
+
+#[tauri::command]
+pub async fn monitor_set_input(id: String, code: u8) -> Result<(), String> {
+    blocking(move || crate::win32::monitor_controls::set_input(&id, code)).await
+}
+
+#[tauri::command]
+pub fn brightness_schedule_get(app: AppHandle) -> crate::win32::monitor_controls::Schedule {
+    crate::win32::monitor_controls::schedule(&app)
+}
+
+#[tauri::command]
+pub fn brightness_schedule_set(app: AppHandle, schedule: crate::win32::monitor_controls::Schedule) -> Result<crate::win32::monitor_controls::Schedule, String> {
+    crate::win32::monitor_controls::set_schedule(&app, schedule)
+}
+
+// ---------------------------------------------------------------------------------------------- sticky notes
+
+#[tauri::command]
+pub fn sticky_list(app: AppHandle) -> Vec<crate::stickies::Sticky> {
+    crate::stickies::load(&app)
+}
+
+#[tauri::command]
+pub async fn sticky_save(app: AppHandle, note: crate::stickies::Sticky) -> Result<Vec<crate::stickies::Sticky>, String> {
+    blocking(move || crate::stickies::save(&app, note)).await
+}
+
+#[tauri::command]
+pub async fn sticky_delete(app: AppHandle, id: String) -> Result<Vec<crate::stickies::Sticky>, String> {
+    crate::stickies::delete(&app, &id)
+}
+
+#[tauri::command]
+pub async fn sticky_set_pinned(app: AppHandle, id: String, pinned: bool) -> Result<Vec<crate::stickies::Sticky>, String> {
+    crate::stickies::set_pinned(&app, &id, pinned)
+}
+
+/// Notes deleted in the last 7 days.
+#[tauri::command]
+pub async fn sticky_trash(app: AppHandle) -> Vec<crate::stickies::Trashed> {
+    crate::stickies::trash(&app)
+}
+
+#[tauri::command]
+pub async fn sticky_untrash(app: AppHandle, id: String) -> Result<Vec<crate::stickies::Sticky>, String> {
+    crate::stickies::untrash(&app, &id)
+}
+
+/// Lines the desktop notes up along the right edge of the main screen.
+#[tauri::command]
+pub async fn sticky_stack(app: AppHandle) -> usize {
+    crate::stickies::stack(&app)
+}
+
+/// On the desktop in its own window (`out`), or back in the bar only.
+#[tauri::command]
+pub async fn sticky_set_out(app: AppHandle, id: String, out: bool) -> Result<Vec<crate::stickies::Sticky>, String> {
+    crate::stickies::set_out(&app, &id, out)
+}
+
+/// Health tile: free and total GB of the system drive (one call, no sampling).
+#[tauri::command]
+pub fn health_note(kinds: Vec<String>) {
+    // Kinds only (« sync », « disk », …): no folder names or paths reach the log.
+    let kinds: Vec<String> = kinds.into_iter().take(8).map(|k| k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(24).collect()).collect();
+    let line = if kinds.is_empty() { "health: ok".to_string() } else { format!("health: {} items ({})", kinds.len(), kinds.join(", ")) };
+    // Every bar window runs its own health tile: one line per change for the whole app.
+    static LAST: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+    let mut last = LAST.lock();
+    if *last != line {
+        crate::win32::exit_log(&line);
+        *last = line;
+    }
+}
+
+/// Window layouts (build 135): `slot` is "desk" or "away". Returns how many windows were saved.
+#[tauri::command]
+pub async fn window_layout_save(app: AppHandle, slot: String) -> Result<usize, String> {
+    crate::win32::win_layouts::save(&app.state::<AppState>().db, &slot)
+}
+
+/// Returns (windows moved, windows open).
+#[tauri::command]
+pub async fn window_layout_restore(app: AppHandle, slot: String) -> Result<(usize, usize), String> {
+    crate::win32::win_layouts::restore(&app.state::<AppState>().db, &slot)
+}
+
+/// Monitor profiles (build 152): `slot` is "desk" or "away". Returns how many screens were remembered.
+#[tauri::command]
+pub async fn monitor_profile_save(app: AppHandle, slot: String) -> Result<usize, String> {
+    blocking(move || crate::win32::monitor_controls::profile_save(&app.state::<AppState>().db, &slot)).await
+}
+
+/// Returns (screens set, screens saved).
+#[tauri::command]
+pub async fn monitor_profile_apply(app: AppHandle, slot: String, auto: bool) -> Result<(usize, usize), String> {
+    blocking(move || crate::win32::monitor_controls::profile_apply(&app.state::<AppState>().db, &slot, auto)).await
+}
+
+#[tauri::command]
+pub async fn disk_free() -> Result<serde_json::Value, String> {
+    let (free, total) = telemetry::disk();
+    Ok(serde_json::json!({ "freeGb": free, "totalGb": total }))
+}
+
+/// Every note on the desktop comes to the front.
+#[tauri::command]
+pub async fn sticky_show_all(app: AppHandle) -> Result<usize, String> {
+    Ok(crate::stickies::show_all(&app))
+}
+
+#[tauri::command]
+pub async fn sticky_set_on_top(app: AppHandle, id: String, on_top: bool) -> Result<Vec<crate::stickies::Sticky>, String> {
+    crate::stickies::set_on_top(&app, &id, on_top)
+}
+
+#[tauri::command]
+pub async fn sticky_restore(app: AppHandle) {
+    crate::stickies::restore(&app);
 }

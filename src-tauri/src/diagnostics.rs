@@ -1,4 +1,4 @@
-//! « Signaler un bug »: a snapshot of Lucent's state and of the PC, taken the moment it is asked for. Ctrl+Alt+Shift+B
+//! « Signaler un bug »: a snapshot of Herzbar's state and of the PC, taken the moment it is asked for. Ctrl+Alt+Shift+B
 //! takes it before Settings opens, so a stuck auto-hide or a window eating clicks is caught as it is. Nothing is ever
 //! sent: the user previews it, then copies it into a GitHub issue or saves it. The user-profile path, the user name and
 //! anything that looks like a key or a token are masked here (`sanitize`), before the UI or a file sees it.
@@ -42,7 +42,7 @@ pub fn note(source: &str, level: &str, message: &str) {
     ring.push_back(json!({ "at": chrono::Local::now().format("%H:%M:%S").to_string(), "source": source, "level": level, "message": message }));
 }
 
-/// One of Lucent's own actions, for the report's « what happened before » trail (memory only, the last 50; a repeat of
+/// One of Herzbar's own actions, for the report's « what happened before » trail (memory only, the last 50; a repeat of
 /// the last one counts up). Only code names: never keystrokes, window titles or other apps' content.
 /// `source`: a window label for clicks / menus, "settings", "winkey", "hotkey", or "system" for state changes.
 pub fn action(source: &str, what: &str) {
@@ -226,7 +226,7 @@ fn monitors() -> Vec<Value> {
 
 /// Last lines of `%APPDATA%\lucent\exit.log` (quits, panics, DXGI failures, watchdog notes).
 fn exit_log_tail(lines: usize) -> Vec<String> {
-    let Some(path) = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("lucent").join("exit.log")) else { return Vec::new() };
+    let Some(path) = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join(crate::storage::db::APP_DIR).join("exit.log")) else { return Vec::new() };
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let all: Vec<&str> = text.lines().collect();
     all[all.len().saturating_sub(lines)..].iter().map(|l| l.to_string()).collect()

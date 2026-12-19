@@ -4,6 +4,7 @@
 // automations and advanced. With « Ambiance Musique » on, the window takes the playing cover's
 // colours like the dock does.
 
+import { GoogleCalendarToggles } from "../widgets/ClockSchedule";
 import {
   AlertTriangle,
   ArrowDown,
@@ -27,6 +28,7 @@ import {
   Puzzle,
   RefreshCw,
   Search,
+  Sparkles,
   Settings2,
   SlidersHorizontal,
   Download,
@@ -36,12 +38,13 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
+import { buildNumber, useUpdateState } from "../lib/updates";
 import { availableMonitors, primaryMonitor } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { BrandGlyph } from "./ui";
 import { AppIcon } from "./AppIcon";
 import { LiquidGlassToggle } from "./LiquidGlassToggle";
-import { PanelBackdrop, type BackdropState } from "./PanelBackdrop";
+import type { BackdropState } from "./PanelBackdrop";
 import { MotionPresets, TintDrop } from "./SetupWizard";
 import { LANGUAGES, useI18n, type TranslationKey } from "../i18n";
 import { TRANSLATIONS } from "../i18n/translations";
@@ -52,17 +55,25 @@ import { AI_PROVIDERS, useHub } from "../engine/DataHub";
 import { appIconUrl, DEFAULT_FROST_LEVEL, GLASS_STYLE_ORDER, GLASS_STYLES, GLASS_TINT_ORDER, GLASS_TINTS, SIZE_ORDER, SIZES, THEMES, THEME_ORDER, activeGlassStyle } from "../engine/ThemeEngine";
 import { patchSettings, useSettings } from "../lib/hooks";
 import { clamp, formatPercent } from "../lib/format";
-import { broadcast, errorMessage, ipc, subscribe } from "../lib/ipc";
+import { broadcast, errorMessage, ipc, subscribe, type AvEndpoint, type AvMixerState } from "../lib/ipc";
 import { useAmbientColors } from "../lib/useAmbient";
+import { usePresenting } from "../lib/presenting";
+import { useBarContext } from "../lib/barContext";
 import { APP_VOLUME_STEPS, moveId, orderApps } from "../lib/dockApps";
 import { CitySearch } from "../widgets/WeatherWidget";
 import { PRAYER_METHODS, PrayerAlertControls, PrayerPlacePicker } from "../widgets/PrayerTimesWidget";
-import type { AccountStatus, AppEntry, AutomationSettings, Capability, Language, ProviderId, Settings, TaskbarMode } from "../types/lucent";
+import type { AccountStatus, AppEntry, AutomationSettings, Capability, Language, ProviderId, Settings, StackLink, TaskbarMode } from "../types/lucent";
 
-type Tab = "general" | "appearance" | "widgets" | "modules" | "calendar" | "accounts" | "integrations" | "automations" | "advanced" | "report";
+type Tab = "general" | "bar" | "appearance" | "widgets" | "modules" | "calendar" | "accounts" | "integrations" | "automations" | "advanced" | "report";
 
 const NAV: Array<{ group: TranslationKey; items: Array<{ id: Tab; label: TranslationKey; icon: LucideIcon }> }> = [
-  { group: "settings.group.general", items: [{ id: "general", label: "settings.tab.general", icon: Settings2 }] },
+  {
+    group: "settings.group.general",
+    items: [
+      { id: "general", label: "settings.tab.general", icon: Settings2 },
+      { id: "bar", label: "settings.tab.bar", icon: Sparkles },
+    ],
+  },
   { group: "settings.group.appearance", items: [{ id: "appearance", label: "settings.tab.appearance", icon: Palette }] },
   {
     group: "settings.group.widgets",
@@ -91,7 +102,35 @@ const NAV: Array<{ group: TranslationKey; items: Array<{ id: Tab; label: Transla
 const TABS = NAV.flatMap((g) => g.items);
 
 /** Every setting the sidebar search can jump to (its row is found by its label, `data-setting`). */
-const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey; hint?: TranslationKey }> = [
+/** Labels are translation keys, or plain English for the fork's own rows (not translated yet). */
+const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: TranslationKey | string }> = [
+  { tab: "bar", label: "Day timeline", hint: "Today's meetings as a hairline along the bar's inner edge" },
+  { tab: "bar", label: "Edge glow", hint: "One soft colour for the most urgent signal" },
+  { tab: "bar", label: "Quiet bar", hint: "One text size, one-colour icons" },
+  { tab: "bar", label: "Call devices", hint: "Microphone and output a call switches to" },
+  { tab: "bar", label: "Presenting mode", hint: "Ctrl+Alt+Shift+P" },
+  { tab: "bar", label: "Private on the shared screen" },
+  { tab: "bar", label: "Where you are", hint: "At the desk or away" },
+  { tab: "bar", label: "Send-to folder" },
+  { tab: "bar", label: "Send-to folder name" },
+  { tab: "bar", label: "Taildrop devices" },
+  // Build 162: the rows the search could not find.
+  { tab: "general", label: "Microphone mute shortcut", hint: "Mute key, mic hotkey, shortcut" },
+  { tab: "general", label: "Approve shortcut", hint: "Claude permission, hotkey" },
+  { tab: "general", label: "settings.screen" },
+  { tab: "general", label: "settings.glassAllMonitors" },
+  { tab: "general", label: "settings.desktopOnly" },
+  { tab: "general", label: "settings.fullscreenDwell" },
+  { tab: "general", label: "Highlight the session window after jumping", hint: "Claude sessions, Win+Alt+C" },
+  { tab: "general", label: "Sync my edits notices", hint: "Syncthing toast" },
+  { tab: "general", label: "Music visualizer", hint: "Live bars in the music tile" },
+  { tab: "general", label: "Live window previews", hint: "Hover previews, thumbnails" },
+  { tab: "general", label: "Acrylic behind the bar", hint: "Blur, transparency" },
+  { tab: "integrations", label: "Todoist filter" },
+  { tab: "integrations", label: "Claude sessions URL", hint: "claude-status, approvals" },
+  { tab: "integrations", label: "ntfy server", hint: "Alerts" },
+  { tab: "advanced", label: "portable.export", hint: "Back up settings" },
+  { tab: "advanced", label: "portable.import", hint: "Restore settings" },
   { tab: "general", label: "settings.position" },
   { tab: "general", label: "settings.visibility", hint: "settings.autoHideDockHint" },
   { tab: "general", label: "settings.windowOverlap", hint: "settings.windowOverlapHint" },
@@ -104,6 +143,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey; hint?: Translation
   { tab: "general", label: "settings.launchAtLogin" },
   { tab: "general", label: "settings.ecoMode", hint: "settings.ecoModeHint" },
   { tab: "general", label: "settings.winKeyMenu", hint: "settings.winKeyMenuHint" },
+  { tab: "general", label: "Win+1 … Win+0 open the bar's apps" },
   { tab: "general", label: "settings.winKeySearch", hint: "settings.winKeySearchHint" },
   { tab: "general", label: "settings.searchHotkey", hint: "settings.searchHotkeyHint" },
   { tab: "widgets", label: "settings.addWidgets", hint: "settings.addWidgetsDesc" },
@@ -129,23 +169,14 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey; hint?: Translation
   { tab: "modules", label: "modules.title", hint: "modules.desc" },
   { tab: "widgets", label: "settings.pomodoroMinutes" },
   { tab: "accounts", label: "settings.localCli", hint: "settings.localCliHint" },
-  { tab: "integrations", label: "settings.leetcodeUser" },
   { tab: "integrations", label: "settings.githubUser", hint: "settings.githubUserHint" },
-  { tab: "integrations", label: "settings.xHandle" },
-  { tab: "integrations", label: "settings.youtubeChannel", hint: "settings.youtubeChannelHint" },
-  { tab: "integrations", label: "settings.instagramId", hint: "settings.instagramIdHint" },
-  { tab: "integrations", label: "settings.tiktokHandle", hint: "settings.tiktokHandleHint" },
   { tab: "integrations", label: "settings.gmailAddress", hint: "settings.gmailAddressHint" },
-  { tab: "integrations", label: "settings.endpointUrl" },
-  { tab: "integrations", label: "settings.jsonPath" },
-  { tab: "integrations", label: "settings.revenueGoal", hint: "settings.revenueGoalHint" },
   { tab: "integrations", label: "settings.deepseekBudget", hint: "settings.deepseekBudgetHint" },
   { tab: "integrations", label: "settings.grokBudget" },
   { tab: "automations", label: "settings.minutesBefore" },
   { tab: "automations", label: "settings.threshold" },
   { tab: "automations", label: "settings.critical" },
   { tab: "automations", label: "settings.horizon" },
-  { tab: "automations", label: "settings.milestones", hint: "settings.milestonesHint" },
   { tab: "automations", label: "settings.lookAhead" },
   { tab: "automations", label: "settings.keywords" },
   { tab: "automations", label: "settings.resetHistory", hint: "settings.resetHistoryHint" },
@@ -154,13 +185,17 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey; hint?: Translation
   { tab: "advanced", label: "settings.dnd", hint: "settings.dndHint" },
   { tab: "advanced", label: "settings.pollMinutes" },
   { tab: "advanced", label: "settings.storage", hint: "settings.storageHint" },
+  { tab: "advanced", label: "portable.title", hint: "portable.desc" },
+  { tab: "advanced", label: "quiet.title", hint: "quiet.desc" },
   { tab: "advanced", label: "settings.glassCapture", hint: "settings.glassCaptureHint" },
   { tab: "advanced", label: "settings.restoreNow", hint: "settings.restoreNowHint" },
   { tab: "advanced", label: "settings.restoreQuit" },
   { tab: "general", label: "report.title", hint: "report.rowHint" },
 ];
 /** Current language + English, so either finds a setting. */
-const both = (t: (k: TranslationKey) => string, key: TranslationKey) => [t(key), TRANSLATIONS.en[key]];
+const isKey = (k: string): k is TranslationKey => k in TRANSLATIONS.en;
+const tr = (t: (k: TranslationKey) => string, k: string) => (isKey(k) ? t(k) : k);
+const both = (t: (k: TranslationKey) => string, key: string) => (isKey(key) ? [t(key), TRANSLATIONS.en[key]] : [key]);
 
 /** Dark obsidian tokens: the canvas stays dark whatever the dock theme is. */
 /** Settings switches: the gel variant of the Liquid Glass toggle. */
@@ -182,7 +217,7 @@ function Section(props: { title: string; description?: string; children: ReactNo
           <h3 className="m-0 text-[13px] font-semibold">{props.title}</h3>
           {props.description && <p className="m-0 mt-0.5 text-[11.5px] lb-muted">{props.description}</p>}
         </div>
-        {props.aside ?? <span className="lgs-orb" aria-hidden="true" />}
+        {props.aside}
       </div>
       <div className="flex flex-col gap-1.5">{props.children}</div>
     </section>
@@ -398,8 +433,8 @@ function ScreenPicker({ s }: { s: Settings }) {
         })),
       );
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- labels follow the language only
-  }, [lang]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- labels follow the language (and its lazy chunk arriving: `t`)
+  }, [lang, t]);
   if (screens.length < 2) return null;
   const value = s.monitorPinned ? (s.monitor ?? screens[0].name) : "";
   return (
@@ -423,6 +458,45 @@ function ScreenPicker({ s }: { s: Settings }) {
   );
 }
 
+/** Build 162: the microphone mute shortcut. Click, press the keys; Backspace goes back to the default. Build 165: the same row for the approve shortcut. */
+function HotkeyRow({ value, field, fallback, label, what, status }: { value: string; field: "micHotkey" | "approveHotkey"; fallback: string; label: string; what: string; status: () => Promise<string | null> }) {
+  const [recording, setRecording] = useState(false);
+  const [live, setLive] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    const timer = window.setTimeout(() => void status().then(setLive).catch(() => setLive(undefined)), 300);
+    return () => window.clearTimeout(timer);
+  }, [value]);
+  const wanted = value || fallback;
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!recording) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") return setRecording(false);
+    if (e.key === "Backspace" || e.key === "Delete") {
+      setRecording(false);
+      return update((x) => ({ ...x, [field]: "" }));
+    }
+    const key = /^[a-z0-9]$/i.test(e.key) ? e.key.toUpperCase() : /^F([1-9]|1[0-9]|2[0-4])$/.test(e.key) ? e.key : null;
+    if (!key) return; // a modifier alone, or a key that cannot be used
+    const mods = [e.ctrlKey && "Ctrl", e.metaKey && "Win", e.altKey && "Alt", e.shiftKey && "Shift"].filter(Boolean) as string[];
+    if (!mods.some((m) => m !== "Shift") && !/^F(1[3-9]|2[0-4])$/.test(key)) return;
+    setRecording(false);
+    update((x) => ({ ...x, [field]: [...mods, key].join("+") }));
+  };
+  const hint = recording
+    ? "Press the keys: Ctrl, Alt or Win plus a letter, digit or F key. Backspace: back to the default. Esc: cancel"
+    : live === null
+      ? `${wanted} is taken by another app: pick another`
+      : what;
+  return (
+    <Row label={label} hint={hint}>
+      <button type="button" data-testid={`hotkey-${field}`} className="lb-ghost lb-focus" data-tone={recording ? "accent" : undefined} onClick={() => setRecording((r) => !r)} onKeyDown={onKeyDown} onBlur={() => setRecording(false)}>
+        {recording ? "Press keys…" : wanted}
+      </button>
+    </Row>
+  );
+}
+
 /** Alt+Space search, with a warning when another app (PowerToys Run…) already owns the shortcut. */
 function SearchHotkeyRow({ on }: { on: boolean }) {
   const { t } = useI18n();
@@ -436,6 +510,89 @@ function SearchHotkeyRow({ on }: { on: boolean }) {
     <Row label={t("settings.searchHotkey")} hint={taken ? t("settings.searchHotkeyTaken") : t("settings.searchHotkeyHint")}>
       <Toggle label={t("settings.searchHotkey")} checked={on} onChange={(v) => update((x) => ({ ...x, searchHotkey: v }))} />
     </Row>
+  );
+}
+
+/** Every switch for what the bar does on its own (Richard, 2026-12-09): the edge, privacy, where you are, drop verbs.
+ * The bar's right-click menu (« Bar extras ») flips the same settings. */
+/** Build 133: the microphone and output a call switches to; the previous ones come back when it ends. */
+function CallDevices({ s }: { s: Settings }) {
+  const [mixer, setMixer] = useState<AvMixerState | null>(null);
+  useEffect(() => {
+    void ipc.avMixerState().then(setMixer).catch(() => undefined);
+  }, []);
+  const pick = (label: string, list: AvEndpoint[], value: string, set: (id: string) => void) => (
+    <Row label={label}>
+      <select
+        className="lb-focus max-w-[210px] rounded-full border-none px-3 py-1.5 text-[12px]"
+        style={{ colorScheme: "light" }}
+        aria-label={label}
+        value={value}
+        onChange={(e) => set(e.target.value)}
+      >
+        <option value="">Leave as it is</option>
+        {/* A chosen device that is unplugged right now stays chosen. */}
+        {value && !list.some((d) => d.id === value) && <option value={value}>Not connected now</option>}
+        {list.map((d) => (
+          <option key={d.id} value={d.id}>{d.name}</option>
+        ))}
+      </select>
+    </Row>
+  );
+  return (
+    <Section title="Call devices" description="When a call starts, Herzbar switches to these. When it ends, the ones you had before come back.">
+      {pick("Microphone", mixer?.inputs ?? [], s.callInput ?? "", (id) => update((x) => ({ ...x, callInput: id })))}
+      {pick("Speakers or headset", mixer?.outputs ?? [], s.callOutput ?? "", (id) => update((x) => ({ ...x, callOutput: id })))}
+    </Section>
+  );
+}
+
+function BarFeaturesTab({ s }: { s: Settings }) {
+  const presenting = usePresenting();
+  const context = useBarContext(s.barContext);
+  const p = s.providers ?? ({} as Settings["providers"]);
+  const setP = (patch: Partial<Settings["providers"]>) => update((x) => ({ ...x, providers: { ...x.providers, ...patch } }));
+  return (
+    <Bento>
+      <Section title="Along the bar" description="The timeline on the bar's inner edge, the glow on its screen-side edge. Both blank their text while presenting.">
+        <Row label="Day timeline" hint="Today's meetings as a hairline along the bar's inner edge, free stretches of 90 min or more lit faintly">
+          <Toggle label="Day timeline" checked={s.barTimeline !== false} onChange={(v) => update((x) => ({ ...x, barTimeline: v }))} />
+        </Row>
+        <Row label="Edge glow" hint="One soft colour for the most urgent signal: a meeting in 5 min, a Claude session waiting on you, a failing check, a focus session">
+          <Toggle label="Edge glow" checked={s.edgeGlow !== false} onChange={(v) => update((x) => ({ ...x, edgeGlow: v }))} />
+        </Row>
+        <Row label="Quiet bar" hint="One text size, icons in one colour at rest. Colour is kept for what needs you: warnings, overdue, muted">
+          <Toggle label="Quiet bar" checked={s.quietBar !== false} onChange={(v) => update((x) => ({ ...x, quietBar: v }))} />
+        </Row>
+      </Section>
+      <CallDevices s={s} />
+      <Section title="Privacy" description="Presenting hides the content of private tiles (tasks, mail, sessions…) and keeps their shape.">
+        <Row label="Presenting mode" hint="Ctrl+Alt+Shift+P from anywhere">
+          <Toggle label="Presenting mode" checked={presenting} onChange={(v) => void ipc.setPresenting(v)} />
+        </Row>
+        <Row label="Private on the shared screen" hint="In meeting mode, while Zoom shares a screen, the bar on that screen hides its private tiles. Other screens stay as they are">
+          <Toggle label="Private on the shared screen" checked={s.privateInCalls !== false} onChange={(v) => update((x) => ({ ...x, privateInCalls: v }))} />
+        </Row>
+      </Section>
+      <Section title="At the desk or away" description="Right-click any tile › Show to keep it at the desk only or away only. Automatic means: a second screen is the desk.">
+        <Row label="Where you are" hint={s.barContext === "auto" || !s.barContext ? `Automatic, now ${context === "desk" ? "at the desk" : "away"}` : undefined}>
+          <Segmented
+            value={s.barContext ?? "auto"}
+            options={[
+              { value: "auto", label: "Automatic" },
+              { value: "desk", label: "At the desk" },
+              { value: "away", label: "Away" },
+            ]}
+            onChange={(v) => update((x) => ({ ...x, barContext: v }))}
+          />
+        </Row>
+      </Section>
+      <Section title="Drop verbs" description="Drag files onto the bar: Shelf, Copy path and Task are always there; these two appear once set.">
+        <Row label="Send-to folder" hint="A local or network folder files are copied to"><CommitInput width={240} value={p.dropFolder ?? ""} onCommit={(v) => setP({ dropFolder: v.trim() })} /></Row>
+        <Row label="Send-to folder name" hint="Shown on the verb, e.g. NAS"><CommitInput width={140} value={p.dropFolderLabel ?? ""} onCommit={(v) => setP({ dropFolderLabel: v.trim() })} /></Row>
+        <Row label="Taildrop devices" hint="Tailscale device names to send files to, comma-separated (e.g. iphone, rec-dev): one drop button each"><CommitInput width={200} value={p.taildropDevice ?? ""} onCommit={(v) => setP({ taildropDevice: v.trim() })} /></Row>
+      </Section>
+    </Bento>
   );
 }
 
@@ -521,6 +678,23 @@ function GeneralTab({ s }: { s: Settings }) {
         <div className="pb-2.5">
           <MotionPresets s={s} withNone />
         </div>
+        <Row label="Highlight the session window after jumping" hint="Win+Alt+C or a session click: an amber ring around that window until you type, click or scroll in it.">
+          <Toggle label="Highlight the session window after jumping" checked={s.highlightAfterJump !== false} onChange={(v) => update((x) => ({ ...x, highlightAfterJump: v }))} />
+        </Row>
+        <Row label="Sync my edits notices" hint="A short toast when Herzbar sends a deck's edits through Syncthing (« Sync my edits »), and when they are synced.">
+          <Toggle label="Sync my edits notices" checked={s.syncPauseToasts !== false} onChange={(v) => update((x) => ({ ...x, syncPauseToasts: v }))} />
+        </Row>
+        <Row label="Music visualizer" hint="Live bars from what is playing in the music tile, its flyout and the floating player, and a pulse with the bass. Off in Mode économie.">
+          <Toggle label="Music visualizer" checked={s.musicVisualizer !== false} onChange={(v) => update((x) => ({ ...x, musicVisualizer: v }))} />
+        </Row>
+        <Row label="Live window previews" hint="Hover previews show the window live (a DWM thumbnail). Off: a still picture.">
+          <Toggle label="Live window previews" checked={s.liveThumbnails !== false} onChange={(v) => update((x) => ({ ...x, liveThumbnails: v }))} />
+        </Row>
+        {s.theme === "windows-dark" && (
+          <Row label="Acrylic behind the bar" hint="Windows 11 dark: the real blurred backdrop. Off: a flat dark surface.">
+            <Toggle label="Acrylic behind the bar" checked={s.acrylicBackdrop !== false} onChange={(v) => update((x) => ({ ...x, acrylicBackdrop: v }))} />
+          </Row>
+        )}
         {s.macosWindowAnimation && s.windowAnimationStyle !== "none" && (
           <Row label={t("settings.animSpeed")} hint={t("settings.animSpeedHint")}>
             <div className="flex items-center gap-2">
@@ -547,7 +721,12 @@ function GeneralTab({ s }: { s: Settings }) {
         <Row label={t("settings.winKeySearch")} hint={t("settings.winKeySearchHint")}>
           <Toggle label={t("settings.winKeySearch")} checked={s.winKeySearch === true} onChange={(v) => update((x) => ({ ...x, winKeySearch: v, winKeyMenu: v ? false : x.winKeyMenu }))} />
         </Row>
+        <Row label="Win+1 … Win+0 open the bar's apps" hint="Like the Windows taskbar, whether or not the Windows key opens the Herzbar menu">
+          <Toggle label="Win+number opens the bar's apps" checked={s.winKeyDigits !== false} onChange={(v) => update((x) => ({ ...x, winKeyDigits: v }))} />
+        </Row>
         <SearchHotkeyRow on={s.searchHotkey === true} />
+        <HotkeyRow value={s.micHotkey ?? ""} field="micHotkey" fallback="Win+Alt+M" label="Microphone mute shortcut" what="Mutes and unmutes the microphone from anywhere" status={ipc.micHotkeyStatus} />
+        <HotkeyRow value={s.approveHotkey ?? ""} field="approveHotkey" fallback="Win+Alt+Y" label="Approve shortcut" what="Approves the Claude request whose notice is showing" status={ipc.approveHotkeyStatus} />
       </Section>
       <Section span={1} title={t("settings.taskbar")} description={t("settings.taskbarDesc")}>
         <div className="pt-1">
@@ -651,6 +830,8 @@ function AppearanceTab({ s }: { s: Settings }) {
                   style={{
                     background: id === "transparent"
                       ? "repeating-conic-gradient(rgb(255 255 255 / 0.22) 0 25%, transparent 0 50%) 0 0 / 11px 11px"
+                      : id === "windows-dark"
+                      ? "linear-gradient(rgb(28 28 28 / 0.72), rgb(28 28 28 / 0.72)), linear-gradient(135deg in oklch, rgb(70 110 200), rgb(150 90 160))"
                       : tokens.usesGlassShader
                       ? `radial-gradient(circle at 32% 28%, rgb(255 255 255 / 0.55), transparent 42%), linear-gradient(${tokens.surface}, ${tokens.surface}), linear-gradient(135deg in oklch, rgb(120 160 255), rgb(255 140 190))`
                       : `radial-gradient(circle at 32% 28%, rgb(255 255 255 / 0.35), transparent 45%), ${tokens.surface}`,
@@ -870,7 +1051,13 @@ function WidgetsTab({ s }: { s: Settings }) {
           <CitySearch onDone={() => setWeatherSearch(false)} />
         ) : (
           <>
-            <Row label={p.weatherCity || "–"} hint={`${p.weatherLatitude.toFixed(2)}, ${p.weatherLongitude.toFixed(2)}`}>
+            <Toggle
+              // City-level, from the internet connection; only the weather uses it, no Windows location permission.
+              label="Use my approximate location"
+              checked={p.weatherAutoLocation ?? true}
+              onChange={(v) => update((x) => ({ ...x, providers: { ...x.providers, weatherAutoLocation: v } }))}
+            />
+            <Row label={p.weatherCity || "–"} hint={`${(p.weatherAutoLocation ?? true) ? "When the location is unavailable · " : ""}${p.weatherLatitude.toFixed(2)}, ${p.weatherLongitude.toFixed(2)}`}>
               <span />
             </Row>
             <Row label={t("settings.units")}>
@@ -913,6 +1100,8 @@ interface SecretField {
   name: string;
   label: TranslationKey;
   hint?: string;
+  /** Untranslated label (fork-only fields): shown instead of `label`. */
+  text?: string;
 }
 
 interface AccountSpec {
@@ -960,14 +1149,7 @@ const AI_ACCOUNTS: AccountSpec[] = [
 ];
 
 const OTHER_ACCOUNTS: AccountSpec[] = [
-  { id: "stripe", name: "Stripe", fields: [{ name: "stripe_api_key", label: "account.stripe.key", hint: "rk_live_…" }] },
-  { id: "polar", name: "Polar", fields: [{ name: "polar_access_token", label: "account.polar.token" }] },
-  { id: "dodo", name: "Dodo Payments", fields: [{ name: "dodo_api_key", label: "account.apiKey" }] },
-  { id: "datafast", name: "DataFast", fields: [{ name: "datafast_api_key", label: "account.datafast.key", hint: "df_…" }] },
   { id: "gmail", name: "Gmail", fields: [{ name: "gmail_oauth_token", label: "account.gmail.oauth" }, { name: "gmail_app_password", label: "account.gmail.appPassword" }] },
-  { id: "x", name: "X", fields: [{ name: "x_bearer_token", label: "account.x.token" }] },
-  { id: "youtube", name: "YouTube", fields: [{ name: "youtube_api_key", label: "account.youtube.key" }] },
-  { id: "instagram", name: "Instagram", fields: [{ name: "instagram_access_token", label: "account.instagram.token" }] },
   { id: "github", name: "GitHub", fields: [{ name: "github_token", label: "account.github.token" }] },
 ];
 
@@ -1175,7 +1357,7 @@ function SecretInput({ field, isSet, onSaved }: { field: SecretField; isSet: boo
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-2">
-        <span className="w-[230px] shrink-0 truncate text-[12px] lb-muted" title={t(field.label)}>{t(field.label)}</span>
+        <span className="w-[230px] shrink-0 truncate text-[12px] lb-muted" title={field.text ?? t(field.label)}>{field.text ?? t(field.label)}</span>
         <input
           type="password"
           value={value}
@@ -1360,6 +1542,118 @@ function AccountsTab({ s }: { s: Settings }) {
   );
 }
 
+/** Google Calendar: Richard's own « Desktop app » OAuth client, the browser sign-in, then which calendars show. */
+function GoogleCalendarSection() {
+  const [status, setStatus] = useState<{ hasClient: boolean; signedIn: boolean } | null>(null);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [dashboard, setDashboard] = useState<string | null>(null);
+  const [clientPath, setClientPath] = useState("");
+  const load = () => void ipc.googleCalendarStatus().then(setStatus).catch((e) => setError(errorMessage(e)));
+  useEffect(load, []);
+  useEffect(() => void ipc.googleDashboardClient().then(setDashboard).catch(() => undefined), []);
+  const run = async (f: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await f();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+      load();
+    }
+  };
+  const saveClient = () =>
+    run(async () => {
+      await ipc.setSecret("google_client_id", clientId);
+      await ipc.setSecret("google_client_secret", clientSecret);
+      setClientId("");
+      setClientSecret("");
+      setEditing(false);
+    });
+  const field = "lb-focus w-full rounded-lg border-none px-3 py-2 text-[12px] outline-none";
+  return (
+    <Section
+      title="Google Calendar"
+      description="Your schedule in the clock's flyout and on the bar's timeline, read-only. Sign-in happens in your browser; Herzbar keeps only an encrypted sign-in token."
+    >
+      {status && (!status.hasClient || editing) ? (
+        <div className="flex flex-col gap-2">
+          {dashboard && (
+            <div className="flex items-center gap-2 rounded-lg p-2.5 text-[12px]" style={{ background: "var(--lb-card)" }}>
+              <span className="min-w-0 flex-1">
+                <span className="block font-semibold">Use the Daily Dashboard's Google client</span>
+                <span className="block truncate lb-muted" title={dashboard}>
+                  Same client, your own sign-in (pick your Penn account). Herzbar keeps a separate token.
+                </span>
+              </span>
+              <button className="lgs-primary lb-focus shrink-0 rounded-lg border-none px-3 py-1.5 text-[12px] font-semibold" disabled={busy} onClick={() => void run(async () => { await ipc.importGoogleClient(null); setEditing(false); })}>
+                Use it
+              </button>
+            </div>
+          )}
+          <div className="flex gap-2">
+            <input
+              className={field}
+              style={{ background: "var(--lb-card)" }}
+              placeholder="Or a client JSON file's path (Google's « Download JSON »)"
+              value={clientPath}
+              onChange={(e) => setClientPath(e.target.value)}
+            />
+            <button className="lgs-btn lb-focus shrink-0 rounded-lg border-none px-3 py-1.5 text-[12px]" disabled={busy || !clientPath.trim()} onClick={() => void run(async () => { await ipc.importGoogleClient(clientPath); setClientPath(""); setEditing(false); })}>
+              Import file
+            </button>
+          </div>
+          <div className="text-[11px] lb-faint">Or create one and paste its ID and secret:</div>
+          <ol className="m-0 list-decimal ps-5 text-[12px] lb-muted">
+            <li>In Google Cloud Console, create a project and enable the « Google Calendar API ».</li>
+            <li>Set up the OAuth consent screen (External) and add your Google address as a test user.</li>
+            <li>Create an OAuth client ID of type « Desktop app », then paste its ID and secret here.</li>
+          </ol>
+          <input className={field} style={{ background: "var(--lb-card)" }} placeholder="Client ID (….apps.googleusercontent.com)" value={clientId} onChange={(e) => setClientId(e.target.value)} />
+          <input className={field} style={{ background: "var(--lb-card)" }} placeholder="Client secret" type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} />
+          <div className="flex gap-2">
+            <button className="lgs-primary lb-focus rounded-lg border-none px-3 py-1.5 text-[12px] font-semibold" disabled={busy || !clientId.trim() || !clientSecret.trim()} onClick={() => void saveClient()}>
+              Save client
+            </button>
+            {editing && (
+              <button className="lgs-btn lb-focus rounded-lg border-none px-3 py-1.5 text-[12px]" onClick={() => setEditing(false)}>
+                Cancel
+              </button>
+            )}
+          </div>
+        </div>
+      ) : status && !status.signedIn ? (
+        <div className="flex items-center gap-2">
+          <button className="lgs-primary lb-focus rounded-lg border-none px-3 py-1.5 text-[12px] font-semibold" disabled={busy} onClick={() => void run(ipc.googleCalendarLogin)}>
+            {busy ? "Waiting for the browser…" : "Sign in with Google"}
+          </button>
+          <button className="lgs-btn lb-focus rounded-lg border-none px-3 py-1.5 text-[12px]" disabled={busy} onClick={() => setEditing(true)}>
+            Change client
+          </button>
+        </div>
+      ) : status?.signedIn ? (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center gap-2 text-[12px]">
+            <span style={{ color: "var(--lb-green)" }}>● Connected</span>
+            <span className="ms-auto" />
+            <button className="lgs-btn lb-focus rounded-lg border-none px-3 py-1.5 text-[12px]" disabled={busy} onClick={() => void run(ipc.googleCalendarLogout)}>
+              Sign out
+            </button>
+          </div>
+          <div className="text-[12px] font-semibold">Calendars to show</div>
+          <GoogleCalendarToggles />
+        </div>
+      ) : null}
+      {error && <div className="text-[11px]" style={{ color: "var(--lb-red)" }}>{error}</div>}
+    </Section>
+  );
+}
+
 function CalendarTab() {
   const { t } = useI18n();
   const [names, setNames] = useState<string[]>([]);
@@ -1383,6 +1677,7 @@ function CalendarTab() {
   const count = (result?.data as { events?: unknown[] } | null)?.events?.length ?? 0;
   return (
     <Bento>
+    <GoogleCalendarSection />
     <Section
       title={t("settings.ics")}
       description={t("settings.icsDesc")}
@@ -1416,6 +1711,73 @@ function CalendarTab() {
   );
 }
 
+/** « My stack »: Todoist, ntfy, Stack feeds and web panels (widgets/StackWidgets.tsx). */
+function LinkListEditor(props: { links: StackLink[]; onChange: (links: StackLink[]) => void; urlPlaceholder: string; namePlaceholder: string }) {
+  const { links, onChange } = props;
+  const patch = (i: number, p: Partial<StackLink>) => onChange(links.map((l, j) => (j === i ? { ...l, ...p } : l)));
+  return (
+    <div className="flex flex-col gap-1.5">
+      {links.map((l, i) => (
+        <div key={l.id} className="flex items-center gap-2">
+          <CommitInput width={130} value={l.name} placeholder={props.namePlaceholder} onCommit={(v) => patch(i, { name: v.trim() })} />
+          <div className="min-w-0 flex-1">
+            <CommitInput width={300} value={l.url} placeholder={props.urlPlaceholder} onCommit={(v) => patch(i, { url: v.trim() })} />
+          </div>
+          <span className="shrink-0 font-mono text-[10.5px] lb-muted" title="id (used in the headers JSON)">{l.id}</span>
+          <button className="lb-icon-btn h-7 w-7" title="Remove" onClick={() => onChange(links.filter((_, j) => j !== i))}>
+            <X size={13} />
+          </button>
+        </div>
+      ))}
+      <button
+        className="lgs-btn lb-focus self-start rounded-lg border-none px-3 py-1.5 text-[12px]"
+        onClick={() => onChange([...links, { id: Math.random().toString(36).slice(2, 8), name: "", url: "" }])}
+      >
+        + Add
+      </button>
+    </div>
+  );
+}
+
+function StackSection(props: {
+  s: Settings;
+  p: Settings["providers"];
+  setP: (patch: Partial<Settings["providers"]>) => void;
+  names: string[];
+  setNames: (names: string[]) => void;
+}) {
+  const { s, p, setP, names, setNames } = props;
+  const secret = (name: string, text: string, hint?: string) => (
+    <SecretInput field={{ name, label: "settings.bearerToken", text, hint }} isSet={names.includes(name)} onSaved={setNames} />
+  );
+  return (
+    <>
+      <Section title="My stack: tasks, PRs and alerts" description="Tasks uses a Todoist API token (Todoist › Settings › Integrations › Developer). Pull Requests reuses the GitHub token above (repo scope for private repositories). Alerts polls ntfy every minute.">
+        <Row label="Todoist filter" hint="A saved filter by name (Now: its sections show as headings) or any filter query"><CommitInput width={200} value={p.todoistFilter ?? "Now"} onCommit={(v) => setP({ todoistFilter: v.trim() || "Now" })} /></Row>
+        <Row label="Claude sessions URL" hint="The claude-status endpoint, e.g. https://<host>.ts.net:8444/sessions"><CommitInput width={240} value={p.claudeSessionsUrl ?? ""} onCommit={(v) => setP({ claudeSessionsUrl: v.trim() })} /></Row>
+        <Row label="ntfy server"><CommitInput width={240} value={p.ntfyServer ?? "https://ntfy.sh"} onCommit={(v) => setP({ ntfyServer: v.trim() || "https://ntfy.sh" })} /></Row>
+        <div className="flex flex-col gap-2 rounded-lg p-3" style={{ background: "var(--lb-card)" }}>
+          {secret("todoist_token", "Todoist API token")}
+          {secret("ntfy_topic", "ntfy topic(s)", "alerts, builds")}
+          {secret("ntfy_token", "ntfy access token (private servers)")}
+        </div>
+      </Section>
+      <Section
+        title="Stack feeds"
+        description='Any https JSON endpoint returning { "title", "value", "unit", "status": "ok|warn|alert", "detail", "url", "items": [{ "title", "detail", "status", "url" }] }. Every field is optional.'
+      >
+        <LinkListEditor links={p.stackFeeds ?? []} onChange={(stackFeeds) => setP({ stackFeeds })} namePlaceholder="Backlog" urlPlaceholder="https://example.com/api/feed" />
+        <div className="rounded-lg p-3" style={{ background: "var(--lb-card)" }}>
+          {secret("stack_feed_headers", "Request headers (JSON, kept encrypted)", '{"<feed id>": {"Authorization": "Bearer …"}}')}
+        </div>
+      </Section>
+      <Section title="Web panels" description="Your own web apps (dashboards, Todoist, a PWA), opened in a pop-out window above the Web Panel tile. Sign-ins are kept between openings. Shift+click a tile to switch panels.">
+        <LinkListEditor links={s.webPanels ?? []} onChange={(webPanels) => update((x) => ({ ...x, webPanels }))} namePlaceholder="Todoist" urlPlaceholder="https://app.todoist.com" />
+      </Section>
+    </>
+  );
+}
+
 function IntegrationsTab({ s }: { s: Settings }) {
   const { t } = useI18n();
   const p = s.providers;
@@ -1426,24 +1788,11 @@ function IntegrationsTab({ s }: { s: Settings }) {
   return (
     <Bento>
       <Section title={t("settings.handles")}>
-        <Row label={t("settings.leetcodeUser")}><CommitInput value={p.leetcodeUsername} onCommit={(v) => setP({ leetcodeUsername: v.trim() })} /></Row>
         <Row label={t("settings.githubUser")} hint={t("settings.githubUserHint")}><CommitInput value={p.githubUsername} onCommit={(v) => setP({ githubUsername: v.trim() })} /></Row>
-        <Row label={t("settings.xHandle")}><CommitInput value={p.xUsername} placeholder="@handle" onCommit={(v) => setP({ xUsername: v.trim() })} /></Row>
-        <Row label={t("settings.youtubeChannel")} hint={t("settings.youtubeChannelHint")}><CommitInput value={p.youtubeChannelId} onCommit={(v) => setP({ youtubeChannelId: v.trim() })} /></Row>
-        <Row label={t("settings.instagramId")} hint={t("settings.instagramIdHint")}><CommitInput value={p.instagramUserId} onCommit={(v) => setP({ instagramUserId: v.trim() })} /></Row>
-        <Row label={t("settings.tiktokHandle")} hint={t("settings.tiktokHandleHint")}><CommitInput value={p.tiktokUsername ?? ""} placeholder="@handle" onCommit={(v) => setP({ tiktokUsername: v.trim() })} /></Row>
         <Row label={t("settings.gmailAddress")} hint={t("settings.gmailAddressHint")}><CommitInput value={p.gmailAddress} onCommit={(v) => setP({ gmailAddress: v.trim() })} /></Row>
       </Section>
-      <Section title={t("settings.apiCounter")} description={t("settings.apiCounterDesc")}>
-        <Row label={t("settings.endpointUrl")}><CommitInput width={280} value={p.apiCounterUrl} placeholder="https://api.example.com/stats" onCommit={(v) => setP({ apiCounterUrl: v.trim() })} /></Row>
-        <Row label={t("settings.jsonPath")}><CommitInput value={p.apiCounterJsonPath} placeholder="data.count" onCommit={(v) => setP({ apiCounterJsonPath: v.trim() })} /></Row>
-        <Row label={t("settings.label")}><CommitInput value={p.apiCounterLabel} onCommit={(v) => setP({ apiCounterLabel: v })} /></Row>
-        <div className="rounded-lg p-3" style={{ background: "var(--lb-card)" }}>
-          <SecretInput field={{ name: "api_counter_token", label: "settings.bearerToken" }} isSet={names.includes("api_counter_token")} onSaved={setNames} />
-        </div>
-      </Section>
+      <StackSection p={p} setP={setP} names={names} setNames={setNames} s={s} />
       <Section title={t("settings.goals")}>
-        <Row label={t("settings.revenueGoal")} hint={t("settings.revenueGoalHint")}><CommitInput type="number" width={110} value={p.revenueGoal} onCommit={(v) => setP({ revenueGoal: num(v, p.revenueGoal) })} /></Row>
         <Row label={t("settings.deepseekBudget")} hint={t("settings.deepseekBudgetHint")}><CommitInput type="number" width={110} value={p.deepseekBudget} onCommit={(v) => setP({ deepseekBudget: num(v, p.deepseekBudget) })} /></Row>
         <Row label={t("settings.grokBudget")}><CommitInput type="number" width={110} value={p.grokBudget} onCommit={(v) => setP({ grokBudget: num(v, p.grokBudget) })} /></Row>
       </Section>
@@ -1518,30 +1867,6 @@ function AutomationsTab({ s }: { s: Settings }) {
           <CommitInput type="number" width={70} value={a.aiLimitWarning.horizonHours} onCommit={(v) => setA({ aiLimitWarning: { ...a.aiLimitWarning, horizonHours: Math.max(1, Number(v) || 24) } })} />
         </Row>
       </Section>
-      <Section title={t("settings.rule3")} description={t("settings.rule3Desc")}>
-        <Row label={t("common.enabled")}>
-          <TestButton rule="revenueMilestone" />
-          <Toggle label={t("common.enabled")} checked={a.revenueMilestone.enabled} onChange={(v) => setA({ revenueMilestone: { ...a.revenueMilestone, enabled: v } })} />
-        </Row>
-        <Row label={t("settings.milestones")} hint={t("settings.milestonesHint")}>
-          <CommitInput
-            width={240}
-            value={a.revenueMilestone.milestones.join(", ")}
-            onCommit={(v) =>
-              setA({
-                revenueMilestone: {
-                  ...a.revenueMilestone,
-                  milestones: v
-                    .split(",")
-                    .map((x) => Number(x.replace(/[^0-9.]/g, "")))
-                    .filter((n) => Number.isFinite(n) && n > 0)
-                    .sort((x, y) => x - y),
-                },
-              })
-            }
-          />
-        </Row>
-      </Section>
       <Section title={t("settings.rule4")} description={t("settings.rule4Desc")}>
         <Row label={t("common.enabled")}>
           <TestButton rule="renewalReminder" />
@@ -1595,7 +1920,7 @@ function CustomCss({ value }: { value: string }) {
   );
 }
 
-const ISSUES_URL = "https://github.com/Ayoub-Yone/Lucent/issues/new";
+const ISSUES_URL = "https://github.com/Herzknoten/Lucent/issues/new";
 /** GitHub refuses an issue body over 65 536 characters. */
 const ISSUE_BODY_MAX = 60_000;
 
@@ -1603,7 +1928,7 @@ const ISSUE_BODY_MAX = 60_000;
 function reportMarkdown(what: string, steps: string, snapshot: Record<string, unknown>): string {
   const pretty = JSON.stringify(snapshot, null, 2);
   const head = ["### What happened", what.trim() || "_(not filled in)_", "", "### Steps to reproduce", steps.trim() || "_(not filled in)_", ""];
-  const tail = (json: string) => ["<details><summary>System & Lucent State Snapshot</summary>", "", "```json", json, "```", "", "</details>"];
+  const tail = (json: string) => ["<details><summary>System & Herzbar State Snapshot</summary>", "", "```json", json, "```", "", "</details>"];
   const full = [...head, ...tail(pretty)].join("\n");
   return full.length <= ISSUE_BODY_MAX ? full : [...head, ...tail(JSON.stringify(snapshot))].join("\n");
 }
@@ -1766,6 +2091,8 @@ function AdvancedTab({ s }: { s: Settings }) {
           <span className="max-w-[260px] truncate text-[11.5px] lb-muted" title={glass}>{glass || "–"}</span>
         </Row>
       </Section>
+      <PortableSection />
+      <QuietUpdatesSection />
       <CustomCss value={s.customCss ?? ""} />
       <Section title={t("settings.safety")}>
         <Row label={t("settings.restoreNow")} hint={t("settings.restoreNowHint")}>
@@ -1783,6 +2110,95 @@ function AdvancedTab({ s }: { s: Settings }) {
   );
 }
 
+/** Quiet updates (build 98): Herzbar builds each push itself and waits for a click on the bar's chip. */
+function QuietUpdatesSection() {
+  const { t } = useI18n();
+  const state = useUpdateState();
+  const [quiet, setQuiet] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (state && quiet === null) setQuiet(state.state !== "off");
+  }, [state, quiet]);
+  const on = quiet ?? false;
+  const status = !state
+    ? ""
+    : state.state === "idle"
+      ? t("quiet.idle", { time: state.checkedAt })
+      : state.state === "building"
+        ? t("quiet.building", { build: buildNumber(state.version) })
+        : state.state === "ready"
+          ? t("quiet.ready", { build: buildNumber(state.version) })
+          : state.state === "installing"
+            ? t("quiet.installing", { build: buildNumber(state.version) })
+            : state.state === "failed" || state.state === "unavailable"
+              ? state.reason
+              : "";
+  return (
+    <Section title={t("quiet.title")} description={t("quiet.desc")}>
+      <Row label={t("quiet.title")} hint={status || undefined}>
+        <button
+          className="lgs-btn lb-focus flex items-center gap-1 rounded-lg border-none px-2.5 py-1 text-[12px]"
+          disabled={!on}
+          onClick={() => void ipc.updatesCheck().catch(() => undefined)}
+        >
+          <RefreshCw size={12} /> {t("quiet.check")}
+        </button>
+        <Toggle label={t("quiet.title")} checked={on} onChange={(v) => void ipc.updatesSetQuiet(v).then(setQuiet).catch(() => undefined)} />
+      </Row>
+    </Section>
+  );
+}
+
+/** Moving to another PC (build 95): one file with the settings, layout, pins, notes, to-dos and page state. */
+function PortableSection() {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  const doExport = async () => {
+    setBusy(true);
+    try {
+      const path = await ipc.settingsExport();
+      setStatus({ ok: true, text: t("portable.saved").replace("{path}", path) });
+    } catch (e) {
+      setStatus({ ok: false, text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const doImport = async (f: File | undefined) => {
+    if (!f) return;
+    if (!window.confirm(t("portable.confirm"))) return;
+    setBusy(true);
+    try {
+      await ipc.settingsImport(await f.text());
+      setStatus({ ok: true, text: t("portable.restarting") });
+    } catch (e) {
+      setStatus({ ok: false, text: String(e) });
+      setBusy(false);
+    }
+  };
+  return (
+    <Section title={t("portable.title")} description={t("portable.desc")}>
+      <Row label={t("portable.export")} hint={t("portable.exportHint")}>
+        <button className="lgs-btn lb-focus flex items-center gap-1 rounded-lg border-none px-2.5 py-1 text-[12px]" disabled={busy} onClick={() => void doExport()}>
+          <Download size={12} /> {t("portable.export")}
+        </button>
+      </Row>
+      <Row label={t("portable.import")} hint={t("portable.importHint")}>
+        <input ref={file} type="file" accept=".json,application/json" className="hidden" onChange={(e) => { void doImport(e.target.files?.[0]); e.target.value = ""; }} />
+        <button className="lgs-btn lb-focus flex items-center gap-1 rounded-lg border-none px-2.5 py-1 text-[12px]" disabled={busy} onClick={() => file.current?.click()}>
+          <Upload size={12} /> {t("portable.import")}
+        </button>
+      </Row>
+      {status && (
+        <p className="m-0 mt-1 text-[11.5px]" style={{ color: status.ok ? undefined : "var(--lb-danger, #ff6b6b)", overflowWrap: "anywhere" }}>
+          {status.text}
+        </p>
+      )}
+    </Section>
+  );
+}
+
 /** Case- and accent-insensitive ("apparence" finds "Apparence", "meteo" finds "Météo"). */
 const APPEARANCE_DEFAULTS: Partial<Settings> = {
   theme: "beige",
@@ -1794,6 +2210,11 @@ const APPEARANCE_DEFAULTS: Partial<Settings> = {
   glassBulge: true,
   captureVisible: false,
   barOutline: true,
+  barTimeline: true,
+  edgeGlow: true,
+  barContext: "auto",
+  privateInCalls: true,
+  quietBar: true,
   dockRadius: 22,
   glassRefraction: 1,
 };
@@ -1834,7 +2255,9 @@ export function SettingsModal() {
   const ambient = useAmbientColors(settings?.musicAmbiance ?? false);
   // Dark clear glass over the live desktop behind the window (tokens: `.lgs` in index.css). White text
   // everywhere: PanelBackdrop smokes the glass more over bright desktops (`--g-dim` / `--g-veil`).
-  const [backdrop, setBackdrop] = useState<BackdropState>("pending");
+  // Richard, 2026-12-09: Settings must show in screenshots, so it no longer takes the live desktop (which needs the
+  // window excluded from capture); it is the solid smoked glass throughout.
+  const backdrop: BackdropState = "none";
   const badges = useNavBadges(settings);
 
   useEffect(() => {
@@ -1881,7 +2304,7 @@ export function SettingsModal() {
     return () => window.clearTimeout(timer);
   }, [settings]);
 
-  // An answer stays a few seconds; « Installing… » stays until the installer closes Lucent.
+  // An answer stays a few seconds; « Installing… » stays until the installer closes Herzbar.
   useEffect(() => {
     if (!updateCheck || updateCheck.checking || updateCheck.installing) return;
     const timer = window.setTimeout(() => setUpdateCheck(null), 5000);
@@ -1914,7 +2337,7 @@ export function SettingsModal() {
   const widgetHits = q ? searchWidgets(q, "All", i18n).slice(0, 5) : [];
   const jumpTo = (hit: (typeof SETTING_INDEX)[number]) => {
     setTab(hit.tab);
-    setFocusSetting(t(hit.label));
+    setFocusSetting(tr(t, hit.label));
   };
   const current = TABS.find((x) => x.id === tab);
 
@@ -1929,8 +2352,7 @@ export function SettingsModal() {
 
   return (
     <div className="flex h-full w-full">
-      <div className="lgs relative flex h-full w-full overflow-hidden rounded-[20px]" style={rootStyle} data-ambient={ambient.length > 0 ? "on" : "off"} data-backdrop={backdrop}>
-        <PanelBackdrop onState={setBackdrop} />
+      <div className="lgs hz relative flex h-full w-full overflow-hidden rounded-[20px]" style={rootStyle} data-ambient={ambient.length > 0 ? "on" : "off"} data-backdrop={backdrop}>
         {/* Smoke over the whole window (stronger over bright desktops), music colours from the top edge. */}
         <div
           aria-hidden
@@ -1948,7 +2370,7 @@ export function SettingsModal() {
         >
           <div data-tauri-drag-region className="flex items-center gap-2 px-1 pt-0.5">
             <img src={appIconUrl(settings?.theme)} alt="" width={26} height={26} className="rounded-[7px]" draggable={false} />
-            <span data-tauri-drag-region className="text-[15px] font-bold tracking-tight">Lucent</span>
+            <span data-tauri-drag-region className="text-[15px] font-bold tracking-tight">Herzbar</span>
             <button
               type="button"
               onClick={checkUpdate}
@@ -2006,7 +2428,7 @@ export function SettingsModal() {
                     style={{ background: "transparent", color: "var(--lb-text)" }}
                     onClick={() => jumpTo(hit)}
                   >
-                    <span className="w-full truncate text-[12.5px] font-semibold">{t(hit.label)}</span>
+                    <span className="w-full truncate text-[12.5px] font-semibold">{tr(t, hit.label)}</span>
                     <span className="w-full truncate text-[10.5px] lb-muted">{t(TABS.find((x) => x.id === hit.tab)?.label ?? "settings.title")}</span>
                   </button>
                 ))}
@@ -2037,7 +2459,7 @@ export function SettingsModal() {
                     <button
                       key={id}
                       aria-current={active ? "page" : undefined}
-                      className={`lb-focus flex items-center gap-2.5 rounded-full border-none px-3 py-[7px] text-start text-[12.5px]${active ? " lb-glass-capsule" : ""}`}
+                      className={`hz-nav lb-focus relative flex items-center gap-2.5 rounded-full border-none px-3 py-[7px] text-start text-[12.5px]${active ? " lb-glass-capsule" : ""}`}
                       style={active ? { color: "var(--lb-text)", fontWeight: 650 } : { background: "transparent", color: "var(--lb-text)", fontWeight: 450 }}
                       onClick={() => setTab(id)}
                     >
@@ -2062,7 +2484,7 @@ export function SettingsModal() {
 
         {/* ------------------------------------------------ bento canvas */}
         <div className="lgs-main relative flex min-w-0 flex-1 flex-col">
-          <div data-tauri-drag-region className="flex items-center gap-3 pb-3 ps-2 pe-4 pt-5">
+          <div data-tauri-drag-region className="flex items-center gap-3 pb-3 ps-7 pe-4 pt-5">
             <h2 data-tauri-drag-region className="m-0 min-w-0 flex-1 truncate text-[20px] font-bold tracking-tight" style={{ textShadow: "var(--g-title-shadow)" }}>
               {t(current?.label ?? "settings.title")}
             </h2>
@@ -2070,11 +2492,13 @@ export function SettingsModal() {
               <X size={16} />
             </button>
           </div>
-          <div className="lb-thin-scroll flex-1 overflow-y-auto pb-20 ps-2 pe-4">
+          <div className="lb-thin-scroll flex-1 overflow-y-auto pb-4 ps-2 pe-4">
             {!settings ? (
               <div className="py-10 text-center lb-muted">{t("common.loading")}</div>
             ) : tab === "general" ? (
               <GeneralTab s={settings} />
+            ) : tab === "bar" ? (
+              <BarFeaturesTab s={settings} />
             ) : tab === "appearance" ? (
               <AppearanceTab s={settings} />
             ) : tab === "widgets" ? (
@@ -2096,10 +2520,8 @@ export function SettingsModal() {
             )}
           </div>
 
-          {/* floating action / status bar */}
-          <div
-            className="lgs-glass absolute bottom-3 start-2 end-4 flex items-center gap-3 rounded-full py-1.5 ps-1.5 pe-4"
-          >
+          {/* Build 145: a plain status bar under the page (it floated over the last row before). */}
+          <div className="hz-foot flex shrink-0 items-center gap-3 py-2 ps-5 pe-5">
             <button
               className={`${confirmReset ? "lgs-danger" : "lgs-btn"} lb-focus rounded-full border-none px-3 py-1.5 text-[12px] font-semibold`}
               disabled={!settings}

@@ -109,17 +109,17 @@ export function SearchWidget({ span, preview, palette }: WidgetProps & { palette
   /** 1x1: the flyout (with the input) is open. */
   const [expanded, setExpanded] = useState(isPalette);
   const settings = useSettings();
-  // The Lucent menu takes the Windows key when both are on.
+  // The Herzbar menu takes the Windows key when both are on.
   const winKey = settings?.winKeySearch === true && settings.winKeyMenu !== true;
 
   useEffect(() => (preview || isPalette || isExtraDock || !winKey ? undefined : acquireWinKey()), [preview, isPalette, winKey]);
   // Lone Windows key: take the keyboard (the backend already brought the dock to the front).
   useEffect(
     () =>
-      preview || isPalette || isExtraDock
+      preview || isPalette
         ? undefined
-        : subscribe("winkey:press", () => {
-            if (!winKey) return;
+        : subscribe("winkey:press", ({ target }) => {
+            if (!winKey || target !== getCurrentWindow().label) return;
             if (compact) setExpanded(true);
             requestAnimationFrame(() => input.current?.focus());
           }),

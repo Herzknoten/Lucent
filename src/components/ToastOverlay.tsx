@@ -63,6 +63,7 @@ function ToastCard(props: { toast: LiveToast; fromBelow: boolean; onDismiss: (ke
   const runAction = (action: ToastSpec["action"]) => {
     if (action?.kind === "open") void ipc.openTarget(action.target).catch(() => undefined);
     if (action?.kind === "window") void ipc.openWindow(action.label);
+    if (action?.kind === "approve") void ipc.claudeApprovalDecide(action.id, action.allow).catch(() => undefined);
     onDismiss(toast.key);
   };
 

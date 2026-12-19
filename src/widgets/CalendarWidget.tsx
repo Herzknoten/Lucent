@@ -59,7 +59,7 @@ function monthGrid(month: Date): Date[] {
 }
 
 /** Badge colour per calendar: iCloud red, Outlook / Google blue, quick-added green, others hashed. */
-function calendarColor(name: string | null): string {
+export function calendarColor(name: string | null): string {
   const n = (name ?? "").toLowerCase();
   if (n.includes("icloud")) return "#FF453A";
   if (n.includes("outlook") || n.includes("office")) return "#0A84FF";

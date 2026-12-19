@@ -43,10 +43,10 @@ pub struct HungApp {
     pub icon_key: String,
 }
 
-/// Executables never ended from Lucent (the shell itself: ending it would take the desktop with it).
+/// Executables never ended from Herzbar (the shell itself: ending it would take the desktop with it).
 fn protected(exe: Option<&str>) -> bool {
     exe.and_then(|e| std::path::Path::new(e).file_name()?.to_str().map(str::to_ascii_lowercase))
-        .is_some_and(|n| matches!(n.as_str(), "explorer.exe" | "dwm.exe" | "winlogon.exe" | "csrss.exe" | "lucent.exe"))
+        .is_some_and(|n| matches!(n.as_str(), "explorer.exe" | "dwm.exe" | "winlogon.exe" | "csrss.exe" | "lucent.exe" | "herzbar.exe"))
 }
 
 /// Dock apps with a window Windows reports as not responding (IsHungAppWindow: no message pumped for 5 s).
@@ -81,7 +81,7 @@ pub fn end_task(pid: u32) -> Result<(), String> {
 }
 
 /// « Fin de tâche » on a dock icon (#33, confirmed in the UI): ends the processes that own `hwnds`, like Windows 11's
-/// taskbar. Every window must be one the dock lists; the shell and Lucent itself are refused.
+/// taskbar. Every window must be one the dock lists; the shell and Herzbar itself are refused.
 pub fn end_app(hwnds: &[i64]) -> Result<(), String> {
     let mut pids = Vec::new();
     for &hwnd in hwnds {
@@ -91,7 +91,7 @@ pub fn end_app(hwnds: &[i64]) -> Result<(), String> {
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd_of(hwnd), Some(&mut pid)) };
         if pid == 0 || pid == std::process::id() || protected(apps_enum::process_image_path(pid).as_deref()) {
-            return Err("this app cannot be ended from Lucent".into());
+            return Err("this app cannot be ended from Herzbar".into());
         }
         if !pids.contains(&pid) {
             pids.push(pid);

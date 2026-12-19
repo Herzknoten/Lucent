@@ -55,7 +55,7 @@ static CURRENT_MODE: AtomicI64 = AtomicI64::new(0);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 fn state_file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("lucent").join("taskbar_state.json"))
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(crate::storage::db::APP_DIR).join("taskbar_state.json"))
 }
 
 fn persist_original(state: u32) {
@@ -256,18 +256,23 @@ pub fn enforce_hidden() {
 /// Restore for good: the process is exiting.
 pub fn restore_for_exit() {
     QUITTING.store(true, Ordering::SeqCst);
+    // Step marks: the 178 quit (2026-12-18) stalled somewhere in here for 8 s until the watchdog ended it.
     if MODIFIED.load(Ordering::SeqCst) {
         // A normal quit has time to keep the desktop icons in place; restore() below stays the plain, instant path.
         show_all();
+        super::exit_log("quit: taskbars shown");
         let original = ORIGINAL_STATE.load(Ordering::SeqCst);
         if original != u32::MAX {
             change_state(original, true);
         }
+        super::exit_log("quit: taskbar state and desktop icons settled");
     }
+    super::appbar::release_all();
+    super::exit_log("quit: reserved space released");
     restore();
 }
 
-/// Lucent is exiting: nothing may hide the taskbar or reserve screen space again.
+/// Herzbar is exiting: nothing may hide the taskbar or reserve screen space again.
 pub fn quitting() -> bool {
     QUITTING.load(Ordering::SeqCst)
 }

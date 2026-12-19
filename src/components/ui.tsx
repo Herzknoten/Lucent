@@ -1,12 +1,12 @@
 // Shared visual primitives for widgets.
 
-import { Component, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { Component, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Settings2 } from "lucide-react";
 import { useHitRegion } from "../lib/hitRegions";
 import { ipc } from "../lib/ipc";
 import { useI18n } from "../i18n";
-import { usePreview } from "../lib/hooks";
+import { GRAPH_RANGES, usePreview, type GraphRange } from "../lib/hooks";
 import { useHub } from "../engine/DataHub";
 import { clamp } from "../lib/format";
 import { noteAction } from "../lib/reportErrors";
@@ -44,6 +44,8 @@ export function WidgetCard(props: {
   alert?: "warn" | "critical" | null;
   /** 1x1 only: the capsule hugs its content (`icon` = 4px 7px, `value` = icon + value, 4px 8px) instead of a full unit. */
   fit?: "icon" | "value";
+  /** Any span: as wide as its content (the full bar's readouts), keeping the span's height. */
+  hug?: boolean;
 }) {
   const { span, children, onClick, onWheel, className = "", title, cardRef, padded = true, alert } = props;
   const fit = span === "1x1" ? props.fit : undefined;
@@ -55,8 +57,10 @@ export function WidgetCard(props: {
       onWheel={onWheel}
       data-alert={alert ?? undefined}
       data-fit={fit}
-      className={`lb-card relative flex shrink-0 items-center overflow-hidden ${padded && !fit ? "px-2.5" : ""} ${className}`}
-      style={fit ? { height: spanCss(span).height } : spanCss(span)}
+      data-hug={props.hug ? "" : undefined}
+      data-span={span}
+      className={`lb-card relative flex shrink-0 items-center overflow-hidden ${props.hug ? "px-2" : padded && !fit ? "px-2.5" : ""} ${className}`}
+      style={fit || props.hug ? { height: spanCss(span).height } : spanCss(span)}
     >
       {children}
     </div>
@@ -82,6 +86,63 @@ class Boundary extends Component<BoundaryProps, { error: Error | null }> {
       </WidgetCard>
     );
   }
+}
+
+/** The full-width bar's zone an item sits in (0 left, 2 middle, 4 right), or null on the floating dock. Widgets use it to
+ *  drop their tile chrome and read as one row of icon + value + label, like the Windows 11 taskbar. */
+const BarZone = createContext<number | null>(null);
+export const BarZoneProvider = BarZone.Provider;
+export function useBarZone(): number | null {
+  return useContext(BarZone);
+}
+
+/** Full bar too crowded (Richard, 2026-12-09): the right zone gives up only its extras (the Claude session dots, the
+ *  battery curve) before the left part of the bar starts to scroll. */
+const BarCompact = createContext(false);
+export const BarCompactProvider = BarCompact.Provider;
+export function useBarCompact(): boolean {
+  return useContext(BarCompact);
+}
+
+/** The 1m / 1h / 1d / 1w / 1mo switch above a popup's graphs (iStat Menus style). */
+export function RangePicker(props: { value: GraphRange; onChange: (r: GraphRange) => void; ranges?: GraphRange[]; labels?: Partial<Record<GraphRange, string>>; testId?: string }) {
+  const ranges = GRAPH_RANGES.filter((r) => !props.ranges || props.ranges.includes(r.value));
+  return (
+    <div className="lb-range flex shrink-0 items-center gap-[2px] rounded-[6px] p-[2px]" style={{ background: "var(--lb-track)" }} role="radiogroup" data-testid={props.testId ?? "range-picker"}>
+      {ranges.map((r) => {
+        const on = r.value === props.value;
+        return (
+          <button
+            key={r.value}
+            role="radio"
+            aria-checked={on}
+            title={`Show the ${r.caption}`}
+            className="lb-focus h-[18px] min-w-[26px] rounded-[4px] border-none px-1 text-[10.5px] font-semibold tabular-nums"
+            style={{ background: on ? "var(--lb-card)" : "transparent", color: on ? "var(--lb-text)" : "var(--lb-text-muted, inherit)", opacity: on ? 1 : 0.7, boxShadow: on ? "0 1px 2px rgb(0 0 0 / 0.15)" : undefined }}
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onChange(r.value);
+            }}
+          >
+            {props.labels?.[r.value] ?? r.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** One full-bar readout: a 16 px glyph, the value (12 px semibold) and a small muted label under it. */
+export function BarReadout(props: { icon: ReactNode; value: ReactNode; label?: ReactNode; testId?: string }) {
+  return (
+    <div className="lb-readout flex h-full min-w-0 items-center gap-2" data-testid={props.testId}>
+      <span className="lb-keep-size flex h-5 w-5 shrink-0 items-center justify-center">{props.icon}</span>
+      <div className="min-w-0 leading-[1.2]">
+        <div className="truncate text-[12px] font-semibold tabular-nums">{props.value}</div>
+        {props.label !== undefined && <div className="truncate text-[11px] lb-muted">{props.label}</div>}
+      </div>
+    </div>
+  );
 }
 
 export function WidgetBoundary(props: { span: Span; children: ReactNode }) {
@@ -125,17 +186,19 @@ export function usageColor(percent: number, base = "var(--lb-green)"): string {
   return base;
 }
 
-export function Sparkline(props: { values: number[]; width: number; height: number; color?: string; fill?: boolean; max?: number }) {
-  const { values, width, height, color = "var(--lb-accent)", fill = true, max } = props;
+export function Sparkline(props: { values: number[]; width: number; height: number; color?: string; fill?: boolean; max?: number; min?: number }) {
+  const { values, width, height, color = "var(--lb-accent)", fill = true, max, min } = props;
+  // A unique gradient id per curve: two curves of the same size and scale otherwise share the first one's colour.
+  const uid = useId();
   if (values.length < 2) return <svg width={width} height={height} aria-hidden />;
   const hi = max ?? Math.max(...values, 1e-9);
-  const lo = max !== undefined ? 0 : Math.min(...values, 0);
+  const lo = min ?? (max !== undefined ? 0 : Math.min(...values, 0));
   const span = hi - lo || 1;
   const step = width / (values.length - 1);
   const pts = values.map((v, i) => [i * step, height - 1 - ((v - lo) / span) * (height - 2)] as const);
   const line = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
   const area = `${line} L${width},${height} L0,${height} Z`;
-  const gid = `spark-${Math.abs(values.length * 31 + Math.round(hi * 7))}-${width}`;
+  const gid = `spark-${uid.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden style={{ overflow: "visible" }}>
       {fill && (
@@ -150,6 +213,66 @@ export function Sparkline(props: { values: number[]; width: number; height: numb
       <path d={line} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
     </svg>
   );
+}
+
+/** A curve with its scale: the top, middle and bottom values down the left, hairlines across, and the time it
+ *  covers underneath (Richard, 2026-12-18: « I don't even know what is 100% »). `what` says what the scale measures. */
+export function AxisGraph(props: {
+  values: number[];
+  width: number;
+  height: number;
+  color?: string;
+  max?: number;
+  min?: number;
+  /** Tick text; percent by default. */
+  format?: (v: number) => string;
+  /** Left end of the time axis, e.g. "24 h ago"; the right end is always now. */
+  from?: string;
+  /** What the scale measures, e.g. "% of battery charge". */
+  what?: string;
+}) {
+  const { values, width, height, color, format = (v: number) => `${Math.round(v)}%`, from, what } = props;
+  const hi = props.max ?? Math.max(...values, 1e-9);
+  const lo = props.min ?? 0;
+  const GUTTER = 30;
+  const ticks = height >= 44 ? [hi, (hi + lo) / 2, lo] : [hi, lo];
+  return (
+    <div style={{ width }} data-testid="axis-graph">
+      {what && <div className="mb-0.5 text-[9.5px] lb-faint" style={{ paddingInlineStart: GUTTER }}>{what}</div>}
+      <div className="flex" dir="ltr">
+        <div className="relative shrink-0 text-[9.5px] tabular-nums lb-faint" style={{ width: GUTTER, height }}>
+          {ticks.map((v, i) => (
+            <span
+              key={i}
+              className="absolute right-1.5 leading-none"
+              style={{ top: `${(i / (ticks.length - 1)) * 100}%`, transform: i === 0 ? "translateY(-1px)" : i === ticks.length - 1 ? "translateY(calc(-100% + 1px))" : "translateY(-50%)" }}
+            >
+              {format(v)}
+            </span>
+          ))}
+        </div>
+        <div className="relative" style={{ width: width - GUTTER, height }}>
+          {ticks.map((_, i) => (
+            <span key={i} className="absolute inset-x-0" style={{ top: `${(i / (ticks.length - 1)) * 100}%`, height: 1, marginTop: i === ticks.length - 1 ? -1 : 0, background: "var(--lb-track)" }} />
+          ))}
+          <div className="absolute inset-0">
+            <Sparkline values={values} width={width - GUTTER} height={height} color={color} max={hi} min={lo} />
+          </div>
+        </div>
+      </div>
+      {from && (
+        <div className="mt-0.5 flex justify-between text-[9.5px] lb-faint" style={{ paddingInlineStart: GUTTER }} dir="ltr">
+          <span>{from}</span>
+          <span>now</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "1 h ago" and the like for a graph range: the left end of its time axis. */
+export function rangeStart(range: GraphRange): string {
+  return { minute: "1 min ago", hour: "1 h ago", day: "24 h ago", week: "7 days ago", month: "30 days ago" }[range];
 }
 
 export function Ring(props: { value: number; size: number; stroke?: number; color?: string; children?: ReactNode }) {
@@ -424,14 +547,17 @@ export function BrandGlyph(props: { id: string; size?: number }) {
   switch (props.id) {
     case "claude":
       return (
-        <Tile bg="#D97757" size={s}>
-          <svg width={inner} height={inner} viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round">
+        // One SVG, badge and rays in the same coordinates: a separate inner SVG landed off centre at 125% scaling
+        // (18 px tile, 12 px glyph: fractional margins). Richard, 2026-12-13: « claude icon is not centered ».
+        <svg className="lb-brand shrink-0" width={s} height={s} viewBox="0 0 24 24" aria-hidden>
+          <rect width="24" height="24" rx="7.6" fill="#D97757" />
+          <g stroke="#fff" strokeWidth="1.5" strokeLinecap="round">
             {Array.from({ length: 8 }, (_, i) => {
               const a = (i * Math.PI) / 4;
-              return <line key={i} x1={12 + Math.cos(a) * 3} y1={12 + Math.sin(a) * 3} x2={12 + Math.cos(a) * 10} y2={12 + Math.sin(a) * 10} />;
+              return <line key={i} x1={12 + Math.cos(a) * 2} y1={12 + Math.sin(a) * 2} x2={12 + Math.cos(a) * 6.6} y2={12 + Math.sin(a) * 6.6} />;
             })}
-          </svg>
-        </Tile>
+          </g>
+        </svg>
       );
     case "gemini":
       return (
@@ -561,5 +687,98 @@ function Letter(props: { bg: string; letter: string; size: number; color?: strin
     <Tile bg={props.bg} size={props.size}>
       <span style={{ color: props.color ?? "#fff", fontWeight: 800, fontSize: props.size * 0.56, lineHeight: 1 }}>{props.letter}</span>
     </Tile>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Info panels: one shared look for every right-zone tile's popup (iStat Menus style). A header line,
+// sections divided by hairlines, a history graph of one fixed height, label / value rows (label in the
+// secondary colour, value right-aligned in tabular figures), then footer links.
+// ---------------------------------------------------------------------------------------------
+
+export const PANEL_WIDTH = 320;
+export const PANEL_GRAPH_HEIGHT = 56;
+
+export function PanelHeader(props: { title: ReactNode; value?: ReactNode; sub?: ReactNode; onBack?: () => void }) {
+  return (
+    <div className="px-1 pb-1.5">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="flex items-baseline gap-1 text-[13px] font-semibold">
+          {props.onBack && (
+            <button className="lb-icon-btn lb-focus -ms-1 h-6 w-6 self-center" aria-label="Back" onClick={props.onBack}>
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden>
+                <path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          )}
+          {props.title}
+        </span>
+        {props.value !== undefined && <span className="text-[13px] font-semibold tabular-nums">{props.value}</span>}
+      </div>
+      {props.sub && <div className="mt-0.5 text-[11.5px] lb-muted">{props.sub}</div>}
+    </div>
+  );
+}
+
+export function PanelSection(props: { title?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="border-t px-1 py-1.5" style={{ borderColor: "var(--lb-track)" }}>
+      {props.title && <div className="mb-0.5 text-[10.5px] font-semibold uppercase tracking-wide lb-faint">{props.title}</div>}
+      {props.children}
+    </div>
+  );
+}
+
+export function PanelRow(props: { label: ReactNode; value: ReactNode; title?: string }) {
+  return (
+    <div className="flex h-[20px] items-center justify-between gap-3 text-[12px]" title={props.title}>
+      <span className="truncate lb-muted">{props.label}</span>
+      <span className="shrink-0 text-end tabular-nums">{props.value}</span>
+    </div>
+  );
+}
+
+export function PanelGraph(props: { values: number[]; color?: string; max?: number; caption?: ReactNode; range?: GraphRange; what?: string }) {
+  return (
+    <div title={typeof props.caption === "string" ? props.caption : undefined}>
+      <AxisGraph values={props.values} width={PANEL_WIDTH - 32} height={PANEL_GRAPH_HEIGHT} color={props.color} max={props.max} from={props.range && rangeStart(props.range)} what={props.what} />
+    </div>
+  );
+}
+
+export function PanelLinks(props: { links: { label: ReactNode; onClick: () => void }[] }) {
+  return (
+    <div className="flex flex-wrap gap-1.5 border-t px-1 pt-1.5" style={{ borderColor: "var(--lb-track)" }}>
+      {props.links.map((l, i) => (
+        <button key={i} className="lb-icon-btn lb-focus h-7 px-2.5 text-[11.5px]" onClick={l.onClick}>
+          {l.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** iStat-style mirrored traffic graph: one series rises above a centre line, the other hangs below it,
+ *  both on one shared scale so their sizes compare. */
+export function PanelMirrorGraph(props: { up: number[]; down: number[]; upColor?: string; downColor?: string; title?: string }) {
+  const w = PANEL_WIDTH - 32;
+  const h = PANEL_GRAPH_HEIGHT + 12;
+  const mid = h / 2;
+  const n = Math.max(props.up.length, props.down.length, 2);
+  const peak = Math.max(1, ...props.up, ...props.down);
+  const path = (values: number[], dir: 1 | -1) => {
+    if (values.length < 2) return "";
+    const step = w / (n - 1);
+    const off = n - values.length;
+    const pts = values.map((v, i) => `${((i + off) * step).toFixed(1)},${(mid - dir * (v / peak) * (mid - 1)).toFixed(1)}`);
+    return `M${((off) * step).toFixed(1)},${mid} L${pts.join(" L")} L${w},${mid} Z`;
+  };
+  return (
+    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={props.title} style={{ display: "block" }}>
+      <title>{props.title}</title>
+      <path d={path(props.down, 1)} fill={props.downColor ?? "var(--lb-accent)"} opacity={0.75} />
+      <path d={path(props.up, -1)} fill={props.upColor ?? "var(--lb-muted)"} opacity={0.6} />
+      <line x1={0} x2={w} y1={mid} y2={mid} stroke="var(--lb-track)" strokeWidth={1} />
+    </svg>
   );
 }

@@ -5,11 +5,11 @@
 
 import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { BrandGlyph, Popover, ProgressBar, ProviderState, WidgetCard, usageColor } from "../components/ui";
+import { BrandGlyph, PanelGraph, Popover, ProgressBar, ProviderState, RangePicker, WidgetCard, usageColor, useBarZone } from "../components/ui";
 import { useI18n, type I18n } from "../i18n";
 import { formatMoney, formatPercent, formatResetIn, formatTime, formatWeekdayShort } from "../lib/format";
 import { ipc } from "../lib/ipc";
-import { useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
+import { GRAPH_RANGES, useGraphRange, useMetricSeries, useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
 import { aiAlertLevel } from "../engine/AutomationEngine";
 import type { AiUsageData, ProviderId, UsageTier, WidgetProps } from "../types/lucent";
 
@@ -115,7 +115,13 @@ function BurnChart({ id, tier, now }: { id: ProviderId; tier: UsageTier; now: nu
           </linearGradient>
         </defs>
         <line x1={0} x2={W} y1={y(100)} y2={y(100)} stroke="var(--lb-faint)" strokeWidth={1} strokeDasharray="2 4" />
-        <text x={W} y={y(100) - 3} textAnchor="end" fontSize={9} fill="var(--lb-faint)">100%</text>
+        <text x={W} y={y(100) - 3} textAnchor="end" fontSize={9} fill="var(--lb-faint)">100% = the whole limit</text>
+        <text x={0} y={y(100) - 3} fontSize={9} fill="var(--lb-faint)">{tier.label} limit, % used</text>
+        {/* The scale (build 181): half and nothing, so the curve's height reads as a number. */}
+        <line x1={0} x2={W} y1={y(50)} y2={y(50)} stroke="var(--lb-track)" strokeWidth={1} />
+        <text x={W} y={y(50) - 3} textAnchor="end" fontSize={9} fill="var(--lb-faint)">50%</text>
+        <line x1={0} x2={W} y1={y(0) - 0.5} y2={y(0) - 0.5} stroke="var(--lb-track)" strokeWidth={1} />
+        <text x={W} y={y(0) - 3} textAnchor="end" fontSize={9} fill="var(--lb-faint)">0%</text>
         <path d={area} fill={`url(#burn-${id})`} />
         <path d={line} fill="none" stroke={GREEN} strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
         <path d={`M${x(now).toFixed(1)},${y(tier.percent).toFixed(1)} L${endX.toFixed(1)},${y(endPct).toFixed(1)}`} fill="none" stroke={p.outAt ? CORAL : "var(--lb-muted)"} strokeWidth={2} strokeDasharray="4 4" strokeLinecap="round" />
@@ -132,24 +138,35 @@ function BurnChart({ id, tier, now }: { id: ProviderId; tier: UsageTier; now: nu
 
 // ------------------------------------------------------------ tile
 
-function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?: string }) {
-  const { tier, now, long, balance } = props;
+/** "1h 59m" → "2h", "2d 23h" → "3d": the reset time to one unit, for the tile that also carries Codex. */
+export function coarseReset(label: string): string {
+  const m = /^(\d+)([dh])\s+(\d+)([hm])$/.exec(label.trim());
+  if (!m) return label;
+  const up = m[2] === "d" ? Number(m[3]) >= 12 : Number(m[3]) >= 30;
+  return `${Number(m[1]) + (up ? 1 : 0)}${m[2]}`;
+}
+
+function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?: string; bare?: boolean }) {
+  const { tier, now, long, balance, bare } = props;
   const i18n = useI18n();
   // Tier labels arrive from the backend in English; known tiers are localized by key.
   const label = i18n.td(`tier.${tier.key}`, tier.label);
   const pace = aheadOfPace(tier, now);
-  const reset = balance ?? resetLabel(tier, now, long, i18n);
+  const full = balance ?? resetLabel(tier, now, long, i18n);
+  const reset = bare && full && !balance ? coarseReset(full) : full;
   return (
-    <div className="flex min-w-0 items-center gap-1.5" style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
-      <span className="w-[44px] shrink-0 truncate lb-muted">{label}</span>
-      <ProgressBar value={tier.percent} color={usageColor(tier.percent, GREEN)} height={4} className="min-w-[14px] flex-1" />
+    <div className={`flex min-w-0 items-center ${bare ? "gap-1" : "gap-1.5"}`} style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
+      {/* With Codex beside it (bare) nothing has a fixed width: on the compact bar the fixed columns pushed the
+          percentage into the Codex label (build 180). The label gives way first. */}
+      <span className={`truncate lb-muted ${bare ? "min-w-0 flex-1" : "w-[44px] shrink-0"}`}>{label}</span>
+      {bare ? null : <ProgressBar value={tier.percent} color={usageColor(tier.percent, `var(--lb-usage-ok, ${GREEN})`)} height={4} className="min-w-[14px] flex-1" />}
       {pace && (
         <span className="shrink-0" title={i18n.t("ai.pace")}>
           <AlertTriangle size={9} style={{ color: "var(--lb-amber)" }} />
         </span>
       )}
       {reset && <span className="shrink-0 tabular-nums lb-faint">{reset}</span>}
-      <span className="w-[32px] shrink-0 whitespace-nowrap text-end font-bold tabular-nums">{formatPercent(tier.percent)}</span>
+      <span className={`shrink-0 whitespace-nowrap text-end font-bold tabular-nums ${bare ? "" : "w-[32px]"}`}>{formatPercent(tier.percent)}</span>
     </div>
   );
 }
@@ -161,6 +178,8 @@ function UsageDetail({ id, name, data, now, onClose }: { id: ProviderId; name: s
   const { t, td } = i18n;
   const [busy, setBusy] = useState(false);
   const chart = chartTier(data.tiers);
+  const [range, setRange] = useGraphRange(`usage.${id}`);
+  const usageSeries = useMetricSeries(`usage.${id}.${chart?.key ?? ""}`, range === "minute" ? "minute" : range, []);
   const refresh = () => {
     setBusy(true);
     void ipc.refreshProvider(id).catch(() => undefined).finally(() => setBusy(false));
@@ -204,17 +223,32 @@ function UsageDetail({ id, name, data, now, onClose }: { id: ProviderId; name: s
 
       {chart && (
         <section className="flex flex-col gap-2 rounded-lg p-2.5" style={{ background: "var(--lb-card)" }}>
-          <h4 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-faint">
-            {chart.windowSeconds && chart.windowSeconds >= 6 * 86_400 ? t("ai.section.week") : t("ai.section.window")}
-          </h4>
-          <BurnChart id={id} tier={chart} now={now} />
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-faint">
+              {range === "minute" ? (chart.windowSeconds && chart.windowSeconds >= 6 * 86_400 ? t("ai.section.week") : t("ai.section.window")) : `${chart.label}, ${GRAPH_RANGES.find((r) => r.value === range)?.caption ?? ""}`}
+            </h4>
+            {/* « Now »: this limit's window and where it is heading; 1d / 1w / 1mo: its percent over that time (history.rs). */}
+            <RangePicker value={range} onChange={setRange} ranges={["minute", "day", "week", "month"]} labels={{ minute: "Now" }} testId="usage-range" />
+          </div>
+          {range === "minute" ? (
+            <BurnChart id={id} tier={chart} now={now} />
+          ) : usageSeries.length > 1 ? (
+            <PanelGraph values={usageSeries} max={100} color={usageColor(chart.percent, GREEN)} caption={`${chart.label} usage, ${GRAPH_RANGES.find((r) => r.value === range)?.caption ?? ""}`} range={range} what={`${chart.label} limit, % used`} />
+          ) : (
+            <div className="py-3 text-center text-[11.5px] lb-muted">Collecting: this fills in as Herzbar records usage.</div>
+          )}
         </section>
       )}
 
       <section className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
-          <h4 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-faint">{t("ai.section.subscription")}</h4>
-          <div className="truncate text-[12.5px] font-semibold capitalize">{data.plan ?? t("ai.planUnknown")}</div>
+          {/* Claude's usage endpoint does not name the plan: no « Plan not reported » line, just the source and Refresh. */}
+          {data.plan && (
+            <>
+              <h4 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-faint">{t("ai.section.subscription")}</h4>
+              <div className="truncate text-[12.5px] font-semibold capitalize">{data.plan}</div>
+            </>
+          )}
           <div className="text-[11px] lb-faint">{t("ai.sourceCaption", { name })}</div>
         </div>
         <button
@@ -240,8 +274,14 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   const now = useNow(60_000); // minute-level reset countdowns; aligned ticks
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
-  const glyph = <BrandGlyph id={providerId} size={span === "1x1" ? 26 : 24} />;
+  const zone = useBarZone();
+  // Full-bar middle zone: an 18 px mark, the size of every middle glyph (CPU, weather, music).
+  const glyph = <BrandGlyph id={providerId} size={zone === 2 ? 18 : span === "1x1" ? 26 : 24} />;
   const data = view.data;
+  // Codex's limits (from the dev host) ride on the Claude tile instead of taking a tile of their own
+  // (Richard, 2026-12-16: « combine that into the claude usage so it takes up less space »).
+  const codexView = useProvider<AiUsageData>("chatgpt");
+  const codex = providerId === "claude" && !codexView.isSample && codexView.data?.provider === "Codex" ? codexView.data : null;
 
   useEffect(() => {
     const tier = data && !view.isSample ? chartTier(data.tiers) : undefined;
@@ -251,7 +291,8 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   if (!data) {
     return <ProviderState span={span} providerId={providerId} glyph={glyph} name={name} status={view.status} error={view.error} />;
   }
-  const peak = Math.max(0, ...data.tiers.map((tier) => tier.percent));
+  const codexTop = codex ? [...codex.tiers].sort((a, b) => b.percent - a.percent)[0] : undefined;
+  const peak = Math.max(0, ...data.tiers.map((tier) => tier.percent), codexTop?.percent ?? 0);
   const alert = aiAlertLevel(peak, settings?.automations.aiLimitWarning);
   const balance =
     data.balance === undefined || data.budget === undefined
@@ -280,20 +321,35 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
     );
   } else {
     const tiers = data.tiers.slice(0, span === "3x1" ? 3 : 2);
+    // The 2-wide tile has no room for the mark, the bars and a Codex column: the mark and bars go.
+    const tight = !!codexTop && span !== "3x1";
     body = (
-      <div className="flex w-full min-w-0 items-center gap-2">
-        {glyph}
+      <div className={`flex w-full min-w-0 items-center ${tight ? "gap-1.5" : "gap-2"}`}>
+        {!tight && glyph}
         <div className="flex min-w-0 flex-1 flex-col justify-center gap-[3px]">
           {tiers.length < 2 && (
             <div className="flex items-baseline gap-1 truncate font-semibold" style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
-              {name}
+              {data.provider || name}
               {data.plan && <span className="lb-faint font-normal capitalize">{data.plan}</span>}
             </div>
           )}
           {tiers.map((tier) => (
-            <TierRow key={tier.key} tier={tier} now={now} long={span === "3x1"} balance={tier.key === "credits" ? balance : undefined} />
+            <TierRow key={tier.key} tier={tier} now={now} long={span === "3x1"} balance={tier.key === "credits" ? balance : undefined} bare={tight} />
           ))}
         </div>
+        {codexTop && (
+          <div
+            className="flex shrink-0 flex-col items-end justify-center gap-[3px] border-l pl-1.5"
+            style={{ borderColor: "rgba(128,128,128,0.35)", fontSize: "var(--lb-small)", lineHeight: 1.1 }}
+            title={`Codex ${codexTop.label}`}
+            data-testid="claude-codex"
+          >
+            <span className="lb-muted">Codex</span>
+            <span className="font-bold tabular-nums" style={{ color: usageColor(codexTop.percent, "var(--lb-text)") }}>
+              {formatPercent(codexTop.percent)}
+            </span>
+          </div>
+        )}
       </div>
     );
   }
@@ -304,7 +360,19 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
         {body}
       </WidgetCard>
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={340} testId={`ai-popover-${providerId}`}>
-        <UsageDetail id={providerId} name={name} data={data} now={now} onClose={() => setOpen(false)} />
+        <UsageDetail id={providerId} name={data.provider || name} data={data} now={now} onClose={() => setOpen(false)} />
+        {codex && (
+          <div className="mt-3 flex flex-col gap-2 border-t pt-3" style={{ borderColor: "var(--lb-card-border, rgba(255,255,255,0.16))" }}>
+            <div className="flex items-center gap-2">
+              <BrandGlyph id="chatgpt" size={18} />
+              <span className="text-[13px] font-bold">Codex</span>
+              {codex.plan && <span className="text-[11px] capitalize lb-faint">{codex.plan}</span>}
+            </div>
+            {codex.tiers.map((tier) => (
+              <TierRow key={tier.key} tier={tier} now={now} long />
+            ))}
+          </div>
+        )}
       </Popover>
     </>
   );

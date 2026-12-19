@@ -26,6 +26,9 @@ function PreviewStrip({ def, span }: { def: WidgetDefinition; span: Span }) {
   );
 }
 
+/** Tiles that exist once per bar (mirrors SINGLE_INSTANCE in commands.rs). */
+const SINGLE_INSTANCE = new Set(["todoist", "now", "claude-sessions", "syncfit", "hidden-tray", "status", "clock", "keyboard", "start-button"]);
+
 function WidgetTile(props: { def: WidgetDefinition; count: number; onAdd: (span: Span) => Promise<void> }) {
   const { def, count, onAdd } = props;
   const i18n = useI18n();
@@ -125,6 +128,8 @@ export function WidgetPickerModal() {
     try {
       const current = sanitizeLayout(await ipc.getLayout());
       if (def.id === "apps" && current.some((l) => l.widgetId === "apps")) throw new Error(t("picker.appsAlreadyAdded"));
+      // One per bar (the backend drops later copies on load too).
+      if (SINGLE_INSTANCE.has(def.id) && current.some((l) => l.widgetId === def.id)) throw new Error(`${def.name} is already on the bar`);
       const next = def.id === "apps" ? [newInstance(def.id, span), ...current] : [...current, newInstance(def.id, span)];
       await ipc.saveLayout(next);
       setLayout(next);
@@ -161,7 +166,7 @@ export function WidgetPickerModal() {
             <button
               key={c}
               className="lb-focus shrink-0 whitespace-nowrap rounded-full border-none px-3 py-1 text-[12px]"
-              style={{ background: c === category ? "var(--lb-text)" : "var(--lb-card)", color: c === category ? "var(--lb-menu)" : undefined }}
+              style={{ background: c === category ? "var(--lb-accent)" : "var(--lb-card)", color: c === category ? "#fff" : undefined, fontWeight: c === category ? 600 : undefined }}
               onClick={() => setCategory(c)}
             >
               {categoryLabel(c, i18n)}

@@ -51,7 +51,11 @@ function ensureStarted(): void {
   started = true;
   // Catch CSS transitions / layout shifts that no observer reports.
   // Not while the dock is slid away (DataHub sets data-hidden): nothing is interactive then.
-  window.setInterval(() => document.documentElement.dataset.hidden !== "true" && scheduleHitFlush(), 250);
+  // Perf (2026-12-13): every 250 ms measured every hit element in every dock (a layout per tick, all day). Transitions and
+  // animations now report themselves; the timer is only a slow safety net.
+  window.setInterval(() => document.documentElement.dataset.hidden !== "true" && !document.hidden && scheduleHitFlush(), 1500);
+  for (const ev of ["transitionend", "transitioncancel", "animationend", "pointerup", "pointerleave"]) document.addEventListener(ev, scheduleHitFlush, true);
+  document.addEventListener("transitionrun", () => window.setTimeout(scheduleHitFlush, 120), true);
   window.addEventListener("resize", scheduleHitFlush);
   window.addEventListener("focusin", scheduleHitFlush);
   window.addEventListener("focusout", scheduleHitFlush);
