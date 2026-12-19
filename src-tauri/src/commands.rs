@@ -2191,7 +2191,7 @@ pub struct ArrangePlacement {
 
 /// « Arrange windows » → Apply: every chosen window moves onto its frame. Returns how many were placed.
 #[tauri::command]
-pub async fn arrange_apply(app: AppHandle, placements: Vec<ArrangePlacement>) -> Result<usize, String> {
+pub async fn arrange_apply(app: AppHandle, state: State<'_, AppState>, placements: Vec<ArrangePlacement>, together: Option<bool>) -> Result<usize, String> {
     let screens = arrange_screen_list(&app);
     let mut targets = Vec::new();
     for p in &placements {
@@ -2203,6 +2203,11 @@ pub async fn arrange_apply(app: AppHandle, placements: Vec<ArrangePlacement>) ->
     if targets.is_empty() {
         return Err("no window is on a frame yet".into());
     }
+    // The arranged windows are a group from now on: Alt+Tab to one brings the others up behind it. Kept across
+    // Herzbar updates (the windows outlive it); `together: false` turns it off.
+    let group: Vec<isize> = if together.unwrap_or(true) { targets.iter().map(|t| t.0).collect() } else { Vec::new() };
+    let _ = state.db.kv_set("arrange_group", &serde_json::to_string(&group.iter().map(|h| *h as i64).collect::<Vec<i64>>()).unwrap_or_default());
+    crate::win32::tile::set_group(group);
     blocking(move || {
         let placed = crate::win32::tile::place(&targets);
         crate::win32::exit_log(&format!("arrange: {placed} of {} windows placed", targets.len()));

@@ -5,7 +5,7 @@
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HWND_TOP, IsIconic, IsWindow, IsZoomed, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SetWindowPos, ShowWindow,
+    GetForegroundWindow, GetWindowRect, HWND_TOP, IsIconic, IsWindow, IsZoomed, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
 };
 
 /// One frame of a `cols` x `rows` grid over `work`, spanning `col_span` x `row_span` cells from (`col`, `row`). Edges
@@ -102,9 +102,64 @@ pub fn place(targets: &[(isize, (i32, i32, i32, i32), bool)]) -> usize {
     list.len()
 }
 
+// ---------------------------------------------------------------------------------------------
+// The group: windows arranged together come up together (Richard, 2026-12-18: after Alt+Tab to one of four or
+// five Claude windows the others stayed behind whatever covered them).
+// ---------------------------------------------------------------------------------------------
+
+static GROUP: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+/// The windows of the last « Arrange » (empty: none, or he turned grouping off).
+pub fn set_group(windows: Vec<isize>) {
+    *GROUP.lock().unwrap_or_else(|e| e.into_inner()) = windows;
+}
+
+/// The members to bring up behind `now`: when `now` is one of the group and the window he came from is not (moving
+/// between two members, the group is already up). Pure.
+pub fn to_raise(group: &[isize], prev: isize, now: isize) -> Vec<isize> {
+    if group.len() < 2 || !group.contains(&now) || group.contains(&prev) {
+        return Vec::new();
+    }
+    group.iter().copied().filter(|h| *h != now).collect()
+}
+
+/// A window came to the front (sentinel's foreground hook: must return at once). When it is one of the arranged
+/// group, the others are put right behind it, above everything else, without taking the keyboard.
+pub fn on_foreground(prev: isize, now: isize) {
+    let others = {
+        let mut group = GROUP.lock().unwrap_or_else(|e| e.into_inner());
+        if group.is_empty() {
+            return;
+        }
+        group.retain(|h| unsafe { IsWindow(Some(HWND(*h as *mut core::ffi::c_void))).as_bool() });
+        to_raise(&group, prev, now)
+    };
+    if others.is_empty() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("herzbar-group-raise".into()).spawn(move || {
+        // Alt+Tab is still closing its own window: let the switch finish, and stop if he has already moved on.
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let front = HWND(now as *mut core::ffi::c_void);
+        if unsafe { GetForegroundWindow() } != front {
+            return;
+        }
+        for h in others {
+            let hwnd = HWND(h as *mut core::ffi::c_void);
+            super::dwm_guard::trace("group raise SetWindowPos", h);
+            unsafe {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+                let _ = SetWindowPos(hwnd, Some(front), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cell, outer_for};
+    use super::{cell, outer_for, to_raise};
 
     #[test]
     fn the_invisible_borders_are_pushed_outside_the_column() {
@@ -138,5 +193,18 @@ mod tests {
         assert_eq!(cell(wide, (0, 1), (0, 0), (1, 1)), None);
         assert_eq!(cell(wide, (4, 1), (-1, 0), (1, 1)), None);
         assert_eq!(cell(wide, (40, 1), (0, 0), (1, 1)), None);
+    }
+
+    #[test]
+    fn the_group_comes_up_only_when_he_arrives_from_outside_it() {
+        let group = [11, 12, 13, 14];
+        // Alt+Tab from a browser (or from the switcher itself) to one member: the other three follow.
+        assert_eq!(to_raise(&group, 99, 12), [11, 13, 14]);
+        // Between two members: already up.
+        assert_eq!(to_raise(&group, 11, 12), Vec::<isize>::new());
+        // A window outside the group, no group, a group of one: nothing.
+        assert_eq!(to_raise(&group, 11, 99), Vec::<isize>::new());
+        assert_eq!(to_raise(&[], 1, 2), Vec::<isize>::new());
+        assert_eq!(to_raise(&[12], 99, 12), Vec::<isize>::new());
     }
 }

@@ -124,7 +124,7 @@ export const ipc = {
   /** « Arrange windows »: every screen's work area, left to right. */
   arrangeScreens: () => invoke<ArrangeScreen[]>("arrange_screens"),
   /** Moves each window onto its frame (a cell span of a grid over a screen); resolves to how many moved. */
-  arrangeApply: (placements: ArrangePlacement[]) => invoke<number>("arrange_apply", { placements }),
+  arrangeApply: (placements: ArrangePlacement[], together = true) => invoke<number>("arrange_apply", { placements, together }),
   /** Main dock only: lone Windows key -> `search:open` (hook installed) or Start (removed). */
   setWinKeySearch: (enabled: boolean) => invoke<void>("set_win_key_search", { enabled }),
   /** The page handled lone Windows key press `press`: without it the backend gives the key back to Windows. */

@@ -88,12 +88,14 @@ interface Stored {
   pick: Record<string, string>;
   assign: Record<string, { hwnd: number; title: string }>;
   filter: "ai" | "all";
+  /** Alt+Tab to one arranged window brings the others up with it. On unless he turned it off. */
+  together?: boolean;
 }
 
 function loadStored(): Stored {
   try {
     const raw = JSON.parse(localStorage.getItem(STORE) ?? "{}") as Partial<Stored>;
-    return { pick: raw.pick ?? {}, assign: raw.assign ?? {}, filter: raw.filter === "all" ? "all" : "ai" };
+    return { pick: raw.pick ?? {}, assign: raw.assign ?? {}, filter: raw.filter === "all" ? "all" : "ai", together: raw.together !== false };
   } catch {
     return { pick: {}, assign: {}, filter: "ai" };
   }
@@ -138,6 +140,7 @@ export function ArrangeModal() {
   const [restored, setRestored] = useState(false);
   const [sel, setSel] = useState<string | null>(null);
   const [filter, setFilter] = useState<"ai" | "all">(stored.filter);
+  const [together, setTogether] = useState(stored.together !== false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -245,14 +248,14 @@ export function ArrangeModal() {
         const f = layout.frames[index];
         return { hwnd, screen, cols: layout.cols, rows: layout.rows, col: f.col, row: f.row, colSpan: f.cs, rowSpan: f.rs };
       });
-      const keep: Stored = { pick: Object.fromEntries(screens.map((s) => [s.name, layouts.get(s.name)!.id])), assign: {}, filter };
+      const keep: Stored = { pick: Object.fromEntries(screens.map((s) => [s.name, layouts.get(s.name)!.id])), assign: {}, filter, together };
       for (const [key, hwnd] of Object.entries(live)) keep.assign[key] = { hwnd, title: byHwnd.get(hwnd)?.title ?? "" };
       try {
         localStorage.setItem(STORE, JSON.stringify(keep));
       } catch {
         /* a private profile: the layout is simply not remembered */
       }
-      await ipc.arrangeApply(placements);
+      await ipc.arrangeApply(placements, together);
       close();
     } catch (e) {
       setError(errorMessage(e));
@@ -483,6 +486,10 @@ export function ArrangeModal() {
           <div className="min-w-0 flex-1 truncate text-[12px]" style={{ color: error ? "var(--lb-red)" : "var(--lb-muted)" }} data-testid="arrange-status">
             {error ?? (frames.length === 0 ? "Pick a layout for at least one screen." : `${count} of ${frames.length} frames have a window. Empty frames are simply left empty.`)}
           </div>
+          <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[12px]" title="Alt+Tab or click to one of these windows and the others come up behind it">
+            <input type="checkbox" data-testid="arrange-together" checked={together} onChange={(e) => setTogether(e.target.checked)} style={{ accentColor: "var(--lb-accent)" }} />
+            Keep as a group
+          </label>
           <button className="lb-focus rounded-full border-none px-3 py-1.5 text-[12px]" style={{ background: "var(--lb-card)", color: "var(--lb-text)", cursor: "pointer" }} onClick={close}>
             Cancel
           </button>

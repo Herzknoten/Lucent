@@ -693,7 +693,8 @@ unsafe extern "system" fn foreground_hook(
 ) {
     // OBJID_WINDOW == 0; WINEVENT_SKIPOWNPROCESS already filters lucent's own windows.
     if id_object == 0 && !hwnd.is_invalid() {
-        LAST_EXTERNAL_FOREGROUND.store(hwnd.0 as isize, Ordering::SeqCst);
+        let prev = LAST_EXTERNAL_FOREGROUND.swap(hwnd.0 as isize, Ordering::SeqCst);
+        super::tile::on_foreground(prev, hwnd.0 as isize);
         dispatch(SentinelEvent::ForegroundChanged(hwnd.0 as isize));
         let me = HWND_SENTINEL.load(Ordering::SeqCst);
         if me != 0 {

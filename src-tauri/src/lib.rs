@@ -199,6 +199,10 @@ pub fn run() {
 
     let db = Db::open().expect(r"open %APPDATA%\lucent\lucent.db");
     let settings = Settings::load(&db);
+    // The arranged group outlives a Herzbar update: its windows are still there.
+    if let Some(group) = db.kv_get("arrange_group").and_then(|j| serde_json::from_str::<Vec<i64>>(&j).ok()) {
+        win32::tile::set_group(group.into_iter().map(|h| h as isize).collect());
+    }
     // Autostart follows the setting (on for a fresh install) and is re-pointed at this exe on every
     // start, so a moved or renamed copy (lucent.exe -> Herzbar.exe) keeps launching with Windows.
     // Builds run from cargo's `target\` (dev, e2e) never register implicitly; the Settings toggle still does.
