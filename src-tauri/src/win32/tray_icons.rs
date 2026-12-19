@@ -85,6 +85,9 @@ pub struct TrayIcon {
     pub id: String,
     pub name: String,
     pub exe: String,
+    /// What `settings.trayPinned` remembers it by: `app_search::stable_key(exe)`, the same after a Store update
+    /// moved the exe to a new version folder. Empty when there is no exe (the bar then uses `name:<name>`).
+    pub key: String,
     /// PNG data URL; None = the dock draws its fallback glyph.
     pub icon_png: Option<String>,
     /// Lives in the "hidden icons" overflow rather than on the taskbar.
@@ -497,7 +500,8 @@ pub fn list() -> Vec<TrayIcon> {
         let icon_png = apps_enum::icon_data_url(&e.exe)
             .or_else(|| window_icon_of(&pids(&lower)))
             .or_else(|| e.snapshot.as_ref().map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))));
-        out.push(TrayIcon { id: e.id, name: clean_name(&name), is_self: lower == own, exe: e.exe, icon_png, is_hidden_overflow: !e.promoted });
+        let key = if e.exe.is_empty() { String::new() } else { super::app_search::stable_key(&e.exe) };
+        out.push(TrayIcon { id: e.id, name: clean_name(&name), is_self: lower == own, exe: e.exe, key, icon_png, is_hidden_overflow: !e.promoted });
     }
     // Taskbar-promoted icons first, then alphabetical (stable while apps come and go).
     out.sort_by(|a, b| a.is_hidden_overflow.cmp(&b.is_hidden_overflow).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));

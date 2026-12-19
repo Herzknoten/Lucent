@@ -347,9 +347,10 @@ pub async fn pin_app(state: State<'_, AppState>, target: String, name: String, i
     let lookup = target.clone();
     let exe = blocking(move || Ok(apps_enum::target_exe(&lookup))).await?;
     let mut pins = apps_enum::pins();
+    // Compared by stable key: an older version of the same Store app is the same app.
+    let key = app_search::stable_key;
     let same = |p: &apps_enum::Pin| {
-        p.target.eq_ignore_ascii_case(&target)
-            || matches!((&p.exe, &exe), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+        key(&p.target) == key(&target) || matches!((&p.exe, &exe), (Some(a), Some(b)) if key(a) == key(b))
     };
     if !pins.iter().any(same) {
         pins.push(apps_enum::Pin { target, name, icon_key, exe });

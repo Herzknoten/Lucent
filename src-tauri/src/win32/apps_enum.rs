@@ -44,7 +44,8 @@ use crate::lru::LruCache;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppEntry {
-    /// Stable id: pinned shortcut path, or lowercase exe path for unpinned running apps.
+    /// Stable id (`app_search::stable_key`) of the pin's target, or of the exe for unpinned running apps: a Store
+    /// app's id leaves its version out, so `settings.appOrder` still matches after an update or a machine move.
     pub id: String,
     pub name: String,
     pub exe_path: Option<String>,
@@ -810,12 +811,14 @@ pub fn list_apps() -> Vec<AppEntry> {
             }
         }
         let is_active = windows.iter().any(|w| w.is_active);
+        let live = live_target(&pin.target, pin.exe.as_deref());
+        let icon_key = if gone(&pin.icon_key) { live.clone() } else { pin.icon_key };
         out.push(AppEntry {
-            id: pin.target.clone(),
+            id: super::app_search::stable_key(&pin.target),
             name: app_name(&pin.name, pin.exe.as_deref().unwrap_or_default()),
             exe_path: pin.exe,
-            icon_key: pin.icon_key,
-            launch_path: Some(pin.target.clone()),
+            icon_key,
+            launch_path: Some(live),
             pinned_path: Some(pin.target),
             windows,
             is_active,
@@ -828,9 +831,10 @@ pub fn list_apps() -> Vec<AppEntry> {
             continue;
         }
         let key = match (&w.app_id, w.exe.is_empty()) {
-            (Some(id), _) => format!("{}{id}", super::app_search::APPS_FOLDER_PREFIX).to_ascii_lowercase(),
+            (Some(id), _) => super::app_search::stable_key(&format!("{}{id}", super::app_search::APPS_FOLDER_PREFIX)),
             (None, true) => format!("hwnd:{}", w.hwnd.0 as i64),
-            (None, false) => w.exe.to_ascii_lowercase(),
+            // A Store app's exe path holds its version: the key leaves it out, so its place survives updates.
+            (None, false) => super::app_search::stable_key(&w.exe),
         };
         match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, idx)) => idx.push(i),
@@ -868,6 +872,24 @@ pub fn list_apps() -> Vec<AppEntry> {
         out.push(AppEntry { id: key, name, exe_path, icon_key, pinned_path: None, launch_path, windows, is_active });
     }
     out
+}
+
+/// A file key (shortcut / exe) whose file is not there: a Store app's old version folder, or a taskbar shortcut
+/// that came over from another machine (2026-12-19). AppsFolder and window keys are not files.
+fn gone(key: &str) -> bool {
+    !(key.is_empty() || key.starts_with("hwnd:") || key.starts_with(super::app_search::APPS_FOLDER_PREFIX) || Path::new(key).exists())
+}
+
+/// What a pin opens and shows today. Its own target while that exists; otherwise its Store app by app id (which no
+/// update changes), else its executable when that is still there, else the stale target (Open then reports it).
+fn live_target(target: &str, exe: Option<&str>) -> String {
+    if !gone(target) {
+        return target.to_string();
+    }
+    super::app_search::packaged_target(target)
+        .or_else(|| exe.and_then(super::app_search::packaged_target))
+        .or_else(|| exe.filter(|e| !gone(e)).map(str::to_string))
+        .unwrap_or_else(|| target.to_string())
 }
 
 /// A pin collects the windows of its executable, or of its AUMID for a `shell:AppsFolder` pin (Store apps, web apps).
