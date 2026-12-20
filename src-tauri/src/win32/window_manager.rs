@@ -462,13 +462,16 @@ pub fn open_modal(app: &AppHandle, label: &str, tab: Option<&str>) -> Result<(),
 }
 
 fn build_modal(app: &AppHandle, label: &str, tab: Option<&str>, width: f64, height: f64, title: &str) -> Result<(), String> {
+    // Settings is an ordinary window (build 190; Richard, 2026-12-19): other windows can cover it and it is in Alt+Tab
+    // and the dock. The short-lived pickers stay above everything.
+    let ordinary = label == "settings";
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(modal_url(label, tab).into()))
         .title(title)
         .inner_size(width, height)
         .decorations(false)
         .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
+        .always_on_top(!ordinary)
+        .skip_taskbar(!ordinary)
         .shadow(false)
         .resizable(false)
         .maximizable(false)
