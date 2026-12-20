@@ -151,6 +151,10 @@ export function PowerView({ onBack, open }: { onBack: () => void; open: boolean 
       .finally(() => setBusy(null));
   };
   const bool = (name: string) => (values[name] === undefined ? undefined : values[name] === "True");
+  // After a read, a setting Dell did not report does not exist on this PC (the XPS 16 reports neither Dynamic Charge
+  // nor Battery Extender, 2026-12-20): its switch is off limits and says so, instead of failing when flipped.
+  const missing = (name: string) => cache !== null && values[name] === undefined;
+  const NOT_HERE = "Not offered by Dell on this PC";
 
   return (
     <div data-testid="power-view">
@@ -184,9 +188,9 @@ export function PowerView({ onBack, open }: { onBack: () => void; open: boolean 
           <Segmented testId="dell-thermal" options={THERMAL_MODES.map((m) => [m, m])} value={values[THERMAL]} onChange={(v) => change(THERMAL, v)} disabled={busy !== null || values[THERMAL] === undefined} />
           {synced && <div className="mt-0.5 text-[10.5px] lb-faint">Follows the Windows power mode while « Sync with Windows » is on: a mode change there may set it again.</div>}
           <div className="mt-1.5">
-            <Switch label="Sync with Windows power mode" hint="Dell's thermal mode follows the Windows power mode" on={bool(SYNC)} disabled={busy !== null} onChange={(on) => change(SYNC, on ? "True" : "False")} />
-            <Switch label="Dynamic Charge" hint="Dell adapts charging to how you use the laptop; it may hold the battery below 100%" on={bool(DYNAMIC)} disabled={busy !== null} onChange={(on) => change(DYNAMIC, on ? "True" : "False")} />
-            <Switch label="Battery Extender" hint="On battery, Dell limits performance so the charge lasts longer" on={bool(EXTENDER)} disabled={busy !== null} onChange={(on) => change(EXTENDER, on ? "True" : "False")} />
+            <Switch label="Sync with Windows power mode" hint={missing(SYNC) ? NOT_HERE : "Dell's thermal mode follows the Windows power mode"} on={bool(SYNC)} disabled={busy !== null || missing(SYNC)} onChange={(on) => change(SYNC, on ? "True" : "False")} />
+            <Switch label="Dynamic Charge" hint={missing(DYNAMIC) ? NOT_HERE : "Dell adapts charging to how you use the laptop; it may hold the battery below 100%"} on={bool(DYNAMIC)} disabled={busy !== null || missing(DYNAMIC)} onChange={(on) => change(DYNAMIC, on ? "True" : "False")} />
+            <Switch label="Battery Extender" hint={missing(EXTENDER) ? NOT_HERE : "On battery, Dell limits performance so the charge lasts longer"} on={bool(EXTENDER)} disabled={busy !== null || missing(EXTENDER)} onChange={(on) => change(EXTENDER, on ? "True" : "False")} />
           </div>
           <div className="mt-1 border-t pt-1" style={{ borderColor: "var(--lb-track)" }}>
             <label className="flex cursor-pointer items-start justify-between gap-3 py-1 text-[12px]">
