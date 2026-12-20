@@ -6,10 +6,7 @@
 import {
   ArrowDown,
   ArrowUp,
-  BatteryCharging,
   BatteryFull,
-  BatteryLow,
-  BatteryMedium,
   Bluetooth,
   Check,
   Cpu,
@@ -32,6 +29,7 @@ import { useI18n, type Translate, type TranslationKey } from "../i18n";
 import { formatBytesPerSecond, formatGb, formatPercent } from "../lib/format";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { GRAPH_RANGES, patchSettings, useGpuDemand, useGraphRange, useMetricSeries, usePolled, usePreview, useSettings, useTelemetry } from "../lib/hooks";
+import { batteryIconFor } from "../components/BatteryIcon";
 import type { BatteryDetails, KeyboardLayoutEntry, PowerModeName, PowerModeState, NetworkDetails, WifiNetwork, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
 
 // ---------------------------------------------------------------- quick toggles
@@ -474,9 +472,7 @@ export function BatteryPanel({
 }
 
 function batteryIcon(s: TelemetrySample): LucideIcon {
-  if (s.charging) return BatteryCharging;
-  const p = s.batteryPercent ?? 100;
-  return p > 70 ? BatteryFull : p > 30 ? BatteryMedium : BatteryLow;
+  return batteryIconFor(s.batteryPercent, !!s.charging);
 }
 
 /** Network tile: the connection it measures (Wi-Fi, Ethernet or offline), icon + tooltip. */

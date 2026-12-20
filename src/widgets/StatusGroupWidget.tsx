@@ -4,7 +4,7 @@
 // network or device list, captive-portal sign-in included), volume and brightness sliders, the battery
 // level, and a way into Windows' own Quick Settings and Settings.
 
-import { RefreshCw, BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Camera, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
+import { RefreshCw, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Camera, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BluetoothView, WifiView } from "../components/SystemMenu";
 import { AvPanel, type AvPage } from "../components/AvPanel";
@@ -13,6 +13,7 @@ import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
 import { patchSettings, useGraphRange, useLocalState, useMetricSeries, usePreview, useSettings, useTelemetry } from "../lib/hooks";
 import type { BrightnessDisplay, KeepAwakeState, WidgetProps } from "../types/lucent";
+import { batteryIconFor } from "../components/BatteryIcon";
 import { BatteryPanel, NetworkPanel, batteryColor, batteryState, useRadios } from "./SystemWidgets";
 import { formatBytesPerSecond } from "../lib/format";
 import { POWER_MODE_SHORT, PowerIcon, PowerView, currentMode, usePowerMode } from "./PowerView";
@@ -29,12 +30,6 @@ function legacyDetail(): boolean {
   } catch {
     return false;
   }
-}
-
-function batteryGlyph(percent: number | null, charging: boolean): LucideIcon {
-  if (charging) return BatteryCharging;
-  const p = percent ?? 100;
-  return p > 70 ? BatteryFull : p > 30 ? BatteryMedium : BatteryLow;
 }
 
 function Tile(props: { icon: LucideIcon; label: string; sub?: string; on: boolean | null; busy?: boolean; onToggle: () => void; onMore?: () => void; testId: string }) {
@@ -142,7 +137,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const netText = networkType === "ethernet" ? adapter ?? "Ethernet" : networkType === "disconnected" ? t("network.offline") : adapter ?? t("toggle.wifi");
   const percent = last?.batteryPercent ?? null;
   const charging = last?.charging ?? false;
-  const BatIcon = batteryGlyph(percent, charging);
+  const BatIcon = batteryIconFor(percent, charging);
   // Build 160: a keyboard or mouse at 20% or less puts a red dot on the battery icon.
   const [lowAccessories, setLowAccessories] = useState<[string, number][]>([]);
   useEffect(() => {
