@@ -136,6 +136,12 @@ pub fn same_outputs(a: &str, b: &str) -> bool {
     names(a) == names(b)
 }
 
+/// Pure. The time between two looks says the machine slept: the watcher looks every `TICK`, and a look itself (a
+/// restore, a slow Explorer) can take a while, so only a gap of a minute or more counts.
+pub fn slept(gap: Duration) -> bool {
+    gap >= Duration::from_secs(60)
+}
+
 /// Pure. « AW3423DWF + DELL U2720QM », or the one display's name.
 pub fn label_of(names: &[String]) -> String {
     let mut names: Vec<&str> = names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
@@ -445,10 +451,23 @@ pub fn start(app: AppHandle) {
         // (last seen in front, first seen in front) of a fullscreen app.
         let mut game: Option<(Instant, Instant)> = None;
         let mut align_tries: Vec<Instant> = Vec::new();
+        let mut last_tick = std::time::SystemTime::now();
         loop {
             std::thread::sleep(TICK);
             let Some(state) = app.try_state::<crate::AppState>() else { continue };
             let db = &state.db;
+            // A long gap between two ticks is a sleep (build 195; Richard, 2026-12-20: every sleep disconnects his
+            // monitors, dock or not, and they reconnect on wake). The displays can look exactly as before by the
+            // time this runs, with every window already thrown onto one screen in between: a wake counts as a
+            // display change, so the setup that is there gets its displays, windows and icons put back.
+            let woke = slept(last_tick.elapsed().unwrap_or_default());
+            last_tick = std::time::SystemTime::now();
+            if woke && setup.is_some() {
+                super::exit_log("setup layout: back from sleep, treating it as a display change");
+                changed_at = Some(Instant::now());
+                last_look = None;
+                icons_look = None;
+            }
             if game_in_front() {
                 if game.is_none() {
                     super::exit_log("setup layout: paused, a fullscreen app is in front");
@@ -665,6 +684,14 @@ mod tests {
         assert_ne!(places(&[s("code.exe", "a.txt", 0), s("code.exe", "b.txt", 900)]), places(&[s("code.exe", "b.txt", 0), s("code.exe", "a.txt", 900)]));
         assert_eq!(label_of(&["DELL U2720QM".into(), " AW3423DWF ".into()]), "AW3423DWF + DELL U2720QM");
         assert_eq!(label_of(&[]), "This display");
+    }
+
+    #[test]
+    fn only_a_gap_of_a_minute_or_more_between_looks_is_a_sleep() {
+        assert!(!slept(TICK));
+        assert!(!slept(Duration::from_secs(25)));
+        assert!(slept(Duration::from_secs(60)));
+        assert!(slept(Duration::from_secs(8 * 3600)));
     }
 
     #[test]
