@@ -596,6 +596,11 @@ pub fn moves_text(now: &[(String, SavedDisplay)], after: &[(String, i32, i32)]) 
     parts.join("; ")
 }
 
+/// True when these displays do not sit as the layout he kept says (and it is for them).
+pub fn kept_differs(saved: &[SavedDisplay]) -> bool {
+    !change_pending() && restore_plan(&setup_snapshot_devices(), saved).is_some()
+}
+
 /// Puts a layout he kept back for good, by itself (build 194; Richard, 2026-12-20: after a restart or the monitors
 /// dropping off, the second screen was back at the top and he had to line it up again). No undo is armed: this is
 /// the layout he confirmed. `Ok(None)`: it is in place already, or is for other displays. Refused while another

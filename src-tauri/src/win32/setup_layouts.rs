@@ -24,6 +24,8 @@ type R = (i32, i32, i32, i32); // x, y, w, h
 
 /// How long the displays must stand still before windows are put back, and before capturing starts again.
 const SETTLE: Duration = Duration::from_secs(5);
+/// The same, while DWM is in a quiet period (after a resume, an unlock, a display change).
+const WHEN_QUIET: Duration = Duration::from_secs(20);
 const CAPTURE_AFTER: Duration = Duration::from_secs(25);
 const TICK: Duration = Duration::from_secs(5);
 /// How long after a fullscreen app has left the front before anything is looked at again.
@@ -392,6 +394,12 @@ fn remember(db: &Db, setup: &str, label: &str) {
 // The watcher
 // ---------------------------------------------------------------------------------------------
 
+/// The layout he kept for the displays connected now, if any.
+fn kept_displays(db: &Db) -> Option<Vec<displays::SavedDisplay>> {
+    let all: serde_json::Map<String, serde_json::Value> = db.kv_get("display_layouts").and_then(|j| serde_json::from_str(&j).ok())?;
+    all.get(&displays::layout_key(&displays::setup_snapshot())).cloned().and_then(|v| serde_json::from_value(v).ok())
+}
+
 /// The display layout he kept for the displays connected now (`display_layouts`, written by « Keep » in the display
 /// panel), when they do not sit that way: put back, at most twice in ten minutes (a layout Windows will not hold must
 /// not be tried forever). True when the displays were moved: the watcher then waits for them to settle again.
@@ -413,7 +421,14 @@ fn align_displays(db: &Db, tries: &mut Vec<Instant>) -> bool {
             true
         }
         Ok(None) => {
-            displays::persist_kept(&kept);
+            // Handed to Windows' display database only when this exact arrangement was not handed over before
+            // (build 197: the save re-applies the configuration, which must not happen on every start).
+            let (key, text) = (displays::layout_key(&now), serde_json::to_string(&kept).unwrap_or_default());
+            let mut done: serde_json::Map<String, serde_json::Value> = db.kv_get("display_layouts_in_windows").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+            if done.get(&key).and_then(|v| v.as_str()) != Some(text.as_str()) && displays::persist_kept(&kept) {
+                done.insert(key, serde_json::Value::String(text));
+                let _ = db.kv_set("display_layouts_in_windows", &serde_json::Value::Object(done).to_string());
+            }
             false
         }
         Err(why) => {
@@ -455,6 +470,7 @@ pub fn start(app: AppHandle) {
         let mut game: Option<(Instant, Instant)> = None;
         let mut align_tries: Vec<Instant> = Vec::new();
         let mut last_tick = std::time::SystemTime::now();
+        let mut woke_pending = false;
         loop {
             std::thread::sleep(TICK);
             let Some(state) = app.try_state::<crate::AppState>() else { continue };
@@ -468,6 +484,7 @@ pub fn start(app: AppHandle) {
             if woke && setup.is_some() {
                 super::exit_log("setup layout: back from sleep, treating it as a display change");
                 changed_at = Some(Instant::now());
+                woke_pending = true;
                 last_look = None;
                 icons_look = None;
             }
@@ -523,9 +540,18 @@ pub fn start(app: AppHandle) {
             // Nothing is moved or saved unless the displays are still what was seen and no game came to the front.
             let still = |seen: &(Vec<(R, u32)>, String, String)| observe() == *seen && !game_in_front();
             if let Some(at) = changed_at {
-                if at.elapsed() < SETTLE || super::dwm_guard::quiet() {
+                // The fragile minutes after a resume are for Herzbar's own DWM effects. Looking needs no wait, and
+                // moving a window that is out of place is what Windows itself does then: 20 s, not the whole quiet
+                // period (build 197; Richard, 2026-12-20: the restore came three minutes after the wake).
+                let quiet = super::dwm_guard::quiet();
+                if at.elapsed() < if quiet { WHEN_QUIET } else { SETTLE } {
                     continue;
                 }
+                // Moving a display is another matter: that waits for the quiet period to end, and the windows with it.
+                if quiet && enabled(db, &key) && kept_displays(db).is_some_and(|kept| displays::kept_differs(&kept)) {
+                    continue;
+                }
+                let why = if std::mem::take(&mut woke_pending) { "back from sleep" } else { "displays changed" };
                 changed_at = None;
                 capture_from = Instant::now() + CAPTURE_AFTER;
                 last_look = None;
@@ -544,22 +570,36 @@ pub fn start(app: AppHandle) {
                         continue;
                     }
                     let layout = saved(db, &key, desktop);
-                    let put_back = if layout.is_empty() { 0 } else { win_layouts::apply(&layout).0 };
+                    let done = win_layouts::apply(&layout);
                     let rescued = rescue_all();
-                    super::exit_log(&format!(
-                        "setup layout: displays changed ({} display(s), {}), {put_back} window(s) put back of {} saved, {rescued} pulled back on screen",
-                        seen.0.len(),
-                        if setup.as_deref() == Some(key.as_str()) { "same setup" } else { "another setup" },
-                        layout.len()
-                    ));
-                    // Explorer re-flows the icons a moment after the change, sometimes twice: written back twice.
+                    // Explorer re-flows the icons a moment after the change, sometimes twice: looked at twice. An
+                    // icon already on its saved spot is not written, so a desktop that is fine is only read.
                     let icons = saved_icons(db, &key);
+                    let mut icons_moved = (Some(0), Some(0));
                     if !icons.is_empty() {
                         let first = super::desktop_icons::place_named(icons.clone());
                         std::thread::sleep(Duration::from_secs(3));
                         let second = if still(&seen) { super::desktop_icons::place_named(icons.clone()) } else { None };
                         icons_owed = second.is_none();
-                        super::exit_log(&format!("setup layout: desktop icons put back, {first:?} then {second:?} moved of {} saved", icons.len()));
+                        icons_moved = (first, second);
+                    }
+                    if done.moved == 0 && rescued == 0 && done.refused.is_empty() && icons_moved == (Some(0), Some(0)) {
+                        super::exit_log(&format!("setup layout: {why}, everything already in place ({} window(s), {} icon(s) checked)", done.in_place, icons.len()));
+                    } else {
+                        super::exit_log(&format!(
+                            "setup layout: {why} ({} display(s), {}), {} window(s) put back, {} already in place, of {} saved, {rescued} pulled back on screen",
+                            seen.0.len(),
+                            if setup.as_deref() == Some(key.as_str()) { "same setup" } else { "another setup" },
+                            done.moved,
+                            done.in_place,
+                            layout.len()
+                        ));
+                        if !icons.is_empty() {
+                            super::exit_log(&format!("setup layout: desktop icons put back, {:?} then {:?} moved of {} saved", icons_moved.0, icons_moved.1, icons.len()));
+                        }
+                    }
+                    if !done.absent.is_empty() || !done.refused.is_empty() {
+                        super::exit_log(&format!("setup layout: not put back: not open now [{}], refused [{}]", done.absent.join(", "), done.refused.join(", ")));
                     }
                 }
                 last_saved = Some(places(&saved(db, &key, desktop)));
