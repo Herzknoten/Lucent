@@ -1836,11 +1836,6 @@ pub fn dock_reported() -> bool {
 /// A fullscreen app has the main dock hidden (Alt+Space then leaves it alone).
 static MAIN_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
-/// True while the main dock is hidden for a fullscreen app (a game, a video, a presentation).
-pub fn main_fullscreen() -> bool {
-    MAIN_FULLSCREEN.load(Ordering::SeqCst)
-}
-
 /// Tell the webviews whether to slide away. Global events: the JS `listen()` used by DataHub does
 /// not receive `emit_to` events. Only the dock applies `dock:autohide`; toasts keep showing.
 fn emit_hidden(app: &AppHandle, fullscreen: bool, auto_hidden: bool) {

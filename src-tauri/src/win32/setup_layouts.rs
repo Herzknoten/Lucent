@@ -14,8 +14,8 @@ use tauri::{AppHandle, Manager};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
-use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WS_CAPTION};
+use windows::Win32::UI::Shell::{QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, GetClassNameW, GetWindowRect, IsIconic, IsZoomed, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WS_CAPTION};
 
 use super::win_layouts::{self, Saved};
 use super::{apps_enum, displays, tile};
@@ -41,14 +41,16 @@ fn overlap(a: R, b: R) -> i64 {
     if w > 0 && h > 0 { w as i64 * h as i64 } else { 0 }
 }
 
-/// Pure. Where a window goes when it cannot be reached: `None` while at least 80 px of its top 40 px strip (the
-/// title bar he grabs) is on a screen. Otherwise it moves onto the screen it overlaps most (the first one when it
+/// Pure. Where a window goes when it cannot be reached: `None` while a grabbable piece of its top 40 px strip (the
+/// title bar) is on a screen. Otherwise it moves onto the screen it overlaps most (the first one when it
 /// overlaps none), shrunk to fit and kept as close to where it was as the screen allows.
 pub fn rescue(window: R, works: &[R]) -> Option<R> {
     let strip = (window.0, window.1, window.2, 40.min(window.3));
+    // At least 80 px of it across and 20 px down: one row of pixels at a screen's edge is not a title bar.
     let reachable = works.iter().any(|w| {
         let width = (strip.0 + strip.2).min(w.0 + w.2) - strip.0.max(w.0);
-        width >= 80.min(window.2) && overlap(strip, *w) > 0
+        let height = (strip.1 + strip.3).min(w.1 + w.3) - strip.1.max(w.1);
+        width >= 80.min(window.2) && height >= 20.min(strip.3)
     });
     if reachable || works.is_empty() {
         return None;
@@ -109,11 +111,29 @@ pub fn tidy_frames(work: R, n: usize, small: bool) -> Vec<(R, bool)> {
 }
 
 /// Pure. What decides whether a capture is worth saving again: places, not titles (a browser tab changes its title
-/// every few seconds).
-fn places(list: &[Saved]) -> Vec<(String, bool, [i32; 4])> {
-    let mut v: Vec<(String, bool, [i32; 4])> = list.iter().map(|s| (s.exe.clone(), s.maximized, s.rect)).collect();
+/// every few seconds). An app with several windows keeps its titles in the comparison: two of its windows trading
+/// places is a change, and titles are what tells them apart when they are put back.
+fn places(list: &[Saved]) -> Vec<(String, String, bool, [i32; 4])> {
+    let mut v: Vec<(String, String, bool, [i32; 4])> = list
+        .iter()
+        .map(|s| {
+            let several = list.iter().filter(|o| o.exe == s.exe).count() > 1;
+            (s.exe.clone(), if several { s.title.clone() } else { String::new() }, s.maximized, s.rect)
+        })
+        .collect();
     v.sort();
     v
+}
+
+/// Pure. Two setup keys (`name@WxH|name@WxH`) name the same displays, whatever their resolutions: what a game that
+/// switched the resolution leaves behind is the same setup, not a new one.
+pub fn same_outputs(a: &str, b: &str) -> bool {
+    let names = |k: &str| -> Vec<String> {
+        let mut v: Vec<String> = k.split('|').map(|d| d.rsplit_once('@').map_or(d, |(n, _)| n).to_string()).collect();
+        v.sort();
+        v
+    };
+    names(a) == names(b)
 }
 
 /// Pure. « AW3423DWF + DELL U2720QM », or the one display's name.
@@ -154,15 +174,25 @@ fn fullscreen_window(hwnd: HWND, screens: &[(R, R, u32)]) -> bool {
     rect_of(hwnd).is_some_and(|r| is_fullscreen(r, captioned, &whole))
 }
 
-/// A game, a fullscreen video or a presentation is in front: Windows says so, the main bar is hidden for one, or the
-/// foreground window covers a whole monitor without a title bar. Nothing is saved, moved or re-read meanwhile
-/// (Richard, 2026-12-20: a game switching resolution must not count as a new setup, nor be saved as a layout).
+/// A game, a fullscreen video or a presentation is in front: Windows reports exclusive fullscreen or presentation
+/// mode, or the foreground window is another app's borderless, not maximized window covering a whole monitor. The
+/// desktop itself and Herzbar's own windows never count, nor does the bar being hidden (« only on the desktop »
+/// hides it for every app). Nothing is saved, moved or re-read meanwhile (Richard, 2026-12-20: a game switching
+/// resolution must not count as a new setup, nor be saved as a layout).
 fn game_in_front() -> bool {
-    let shell = unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE || s == QUNS_BUSY);
-    shell || super::window_manager::main_fullscreen() || {
-        let fg = unsafe { GetForegroundWindow() };
-        !fg.is_invalid() && fullscreen_window(fg, &monitors())
+    if unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE) {
+        return true;
     }
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() || unsafe { IsZoomed(fg).as_bool() } {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, Some(&mut pid)) };
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(fg, &mut class) }.max(0) as usize;
+    let class = String::from_utf16_lossy(&class[..n]);
+    pid != std::process::id() && !super::window_manager::SHELL_CLASSES.contains(&class.as_str()) && fullscreen_window(fg, &monitors())
 }
 
 fn rect_of(hwnd: HWND) -> Option<R> {
@@ -186,7 +216,7 @@ fn rescue_all() -> usize {
         }
         let Some(to) = rect_of(w.hwnd).and_then(|r| rescue(r, &works)) else { continue };
         super::dwm_guard::trace("setup layout rescue SetWindowPos", w.hwnd.0 as isize);
-        if unsafe { SetWindowPos(w.hwnd, None, to.0, to.1, to.2, to.3, SWP_NOACTIVATE | SWP_NOZORDER) }.is_ok() {
+        if unsafe { SetWindowPos(w.hwnd, None, to.0, to.1, to.2, to.3, SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS) }.is_ok() {
             moved += 1;
         }
     }
@@ -230,12 +260,18 @@ pub fn tidy() -> (usize, usize) {
 
 type Db = crate::storage::db::Db;
 
-fn layout_key(setup: &str) -> String {
-    format!("setup_layout:{setup}")
+/// One window layout per setup and per virtual desktop: windows on another desktop are hidden from the capture, so
+/// one record for all desktops would be overwritten by whichever desktop is showing.
+fn layout_key(setup: &str, desktop: usize) -> String {
+    if desktop == 0 { format!("setup_layout:{setup}") } else { format!("setup_layout:{setup}#d{desktop}") }
 }
 
-fn saved(db: &Db, setup: &str) -> Vec<Saved> {
-    db.kv_get(&layout_key(setup)).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+fn saved(db: &Db, setup: &str, desktop: usize) -> Vec<Saved> {
+    db.kv_get(&layout_key(setup, desktop)).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn desktop_now() -> usize {
+    super::desktops::list().current
 }
 
 fn icons_key(setup: &str) -> String {
@@ -246,29 +282,39 @@ fn saved_icons(db: &Db, setup: &str) -> Vec<super::desktop_icons::Named> {
     db.kv_get(&icons_key(setup)).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-/// « Tidy now » for the desktop icons: a grid sorted by name from the top left of the main display's work area. The
-/// desktop view's coordinates start at the top left of the whole desktop (all screens). Where they sat is kept under
-/// `setup_icons_before_tidy`, so one tidy can be taken back.
+/// « Tidy now » for the desktop icons: a grid sorted by name over the main display's work area. The desktop view's
+/// coordinates start at the top left of the whole desktop (all screens). Where they sat is written, with the setup
+/// it was on, under `setup_icons_before_tidy` first, and nothing moves unless that worked: one tidy can be taken back.
 fn tidy_icons(db: &Db) -> Option<usize> {
     let screens = monitors();
     let main = screens.iter().find(|s| s.0.0 == 0 && s.0.1 == 0).or(screens.first())?;
     let origin = (screens.iter().map(|s| s.0.0).min()?, screens.iter().map(|s| s.0.1).min()?);
-    if let Some(before) = super::desktop_icons::named() {
-        let _ = db.kv_set("setup_icons_before_tidy", &serde_json::to_string(&before).unwrap_or_default());
-    }
-    let n = super::desktop_icons::tidy((main.1.0 - origin.0, main.1.1 - origin.1), main.1.3)?;
-    super::exit_log(&format!("setup layout: tidy put {n} desktop icon(s) in a grid"));
+    let before = super::desktop_icons::named()?;
+    let record = serde_json::json!({ "setup": current().0, "icons": before });
+    db.kv_set("setup_icons_before_tidy", &record.to_string()).ok()?;
+    let n = super::desktop_icons::tidy((main.1.0 - origin.0, main.1.1 - origin.1), (main.1.2, main.1.3))?;
+    super::exit_log(&format!("setup layout: tidy put {n} of {} desktop icon(s) in a grid", before.len()));
     Some(n)
 }
 
-/// Puts the icons back where they were before the last « Tidy now ». Returns how many moved.
+/// Puts the icons back where they were before the last « Tidy now », on the setup it was done on only (the
+/// coordinates mean something else with other displays). Returns how many moved.
 pub fn undo_icon_tidy(db: &Db) -> Result<usize, String> {
-    let before: Vec<super::desktop_icons::Named> = db.kv_get("setup_icons_before_tidy").and_then(|t| serde_json::from_str(&t).ok()).ok_or("No icon tidy to take back")?;
-    super::desktop_icons::place_named(before).ok_or_else(|| "The desktop icons cannot be moved (auto arrange is on)".to_string())
+    let record: serde_json::Value = db.kv_get("setup_icons_before_tidy").and_then(|t| serde_json::from_str(&t).ok()).ok_or("No icon tidy to take back")?;
+    if record.get("setup").and_then(|v| v.as_str()) != Some(current().0.as_str()) {
+        return Err("That tidy was done with other displays connected".into());
+    }
+    let before: Vec<super::desktop_icons::Named> = record.get("icons").cloned().and_then(|v| serde_json::from_value(v).ok()).ok_or("No icon tidy to take back")?;
+    super::desktop_icons::place_named(before).ok_or_else(|| "The desktop icons cannot be moved right now (auto arrange is on, or Explorer is busy)".to_string())
 }
 
-/// « Tidy now », everything: windows into grids and, when `icons`, the desktop icons too.
+/// « Tidy now », everything: windows into grids and, when `icons`, the desktop icons too. Nothing at all while a
+/// fullscreen app is in front.
 pub fn tidy_all(db: &Db, icons: bool) -> (usize, usize, Option<usize>) {
+    if game_in_front() {
+        super::exit_log("setup layout: tidy skipped, a fullscreen app is in front");
+        return (0, 0, None);
+    }
     let (placed, open) = tidy();
     (placed, open, if icons { tidy_icons(db) } else { None })
 }
@@ -287,7 +333,7 @@ fn enabled(db: &Db, setup: &str) -> bool {
 
 /// The setup connected now: (key, label).
 pub fn current() -> (String, String) {
-    let now: Vec<displays::SavedDisplay> = displays::layout_snapshot().into_iter().map(|(_, d)| d).collect();
+    let now = displays::setup_snapshot();
     (displays::layout_key(&now), label_of(&now.iter().map(|d| d.name.clone()).collect::<Vec<_>>()))
 }
 
@@ -311,7 +357,7 @@ pub fn list(db: &Db) -> Vec<Setup> {
     all.entry(now.clone()).or_insert(serde_json::Value::String(now_label));
     let mut out: Vec<Setup> = all
         .iter()
-        .map(|(key, label)| Setup { key: key.clone(), label: label.as_str().unwrap_or(key).to_string(), enabled: enabled(db, key), windows: saved(db, key).len(), icons: saved_icons(db, key).len(), current: *key == now })
+        .map(|(key, label)| Setup { key: key.clone(), label: label.as_str().unwrap_or(key).to_string(), enabled: enabled(db, key), windows: saved(db, key, desktop_now()).len(), icons: saved_icons(db, key).len(), current: *key == now })
         .collect();
     out.sort_by(|a, b| b.current.cmp(&a.current).then_with(|| a.label.cmp(&b.label)));
     out
@@ -340,62 +386,85 @@ fn remember(db: &Db, setup: &str, label: &str) {
 // The watcher
 // ---------------------------------------------------------------------------------------------
 
+/// What the watcher compares from one look to the next: each monitor's rect and DPI (not its work area: Herzbar's
+/// own bar changes that) and the setup key, so a different monitor of the same size on the same port is a change.
+fn observe() -> (Vec<(R, u32)>, String, String) {
+    let (key, label) = current();
+    (monitors().into_iter().map(|m| (m.0, m.2)).collect(), key, label)
+}
+
 /// Started once. Every few seconds: a display change, once it has stood still (and DWM is no longer fragile), puts
-/// the arriving setup's windows back; otherwise an arrangement that has not moved between two looks is saved.
+/// the windows and icons of the setup that is there back; otherwise an arrangement that has not moved between two
+/// looks is saved for it. Nothing happens while a fullscreen app is in front.
 pub fn start(app: AppHandle) {
     let _ = std::thread::Builder::new().name("lucent-setup-layouts".into()).spawn(move || {
-        let fingerprint = || monitors();
-        let mut print = fingerprint();
+        let mut seen = observe();
         let mut changed_at: Option<Instant> = None;
+        // The setup the windows were last settled on (None until the first look).
         let mut setup: Option<String> = None;
         let mut capture_from = Instant::now() + CAPTURE_AFTER;
-        let mut last_look: Option<Vec<(String, bool, [i32; 4])>> = None;
-        let mut last_saved: Option<Vec<(String, bool, [i32; 4])>> = None;
+        let mut desktop = desktop_now();
+        let mut last_look: Option<Vec<(String, String, bool, [i32; 4])>> = None;
+        let mut last_saved: Option<Vec<(String, String, bool, [i32; 4])>> = None;
         // Desktop icons: looked at every sixth tick (each look is a round of calls into Explorer).
         let mut tick = 0u32;
         let mut icons_look: Option<Vec<super::desktop_icons::Named>> = None;
         let mut icons_saved: Option<Vec<super::desktop_icons::Named>> = None;
-        let mut game_seen: Option<Instant> = None;
+        // A saved icon layout that could not be put back yet (Explorer restarting): retried, and nothing is saved
+        // over it meanwhile.
+        let mut icons_owed = false;
+        // (last seen in front, first seen in front) of a fullscreen app.
+        let mut game: Option<(Instant, Instant)> = None;
         loop {
             std::thread::sleep(TICK);
             let Some(state) = app.try_state::<crate::AppState>() else { continue };
             let db = &state.db;
-            // While a game or another fullscreen app is in front, and for a while after it has gone (its resolution
-            // change is undone by then), nothing is looked at: no new setup, no saving, no moving.
             if game_in_front() {
-                if game_seen.is_none() {
+                if game.is_none() {
                     super::exit_log("setup layout: paused, a fullscreen app is in front");
                 }
-                game_seen = Some(Instant::now());
+                game = Some((Instant::now(), game.map_or_else(Instant::now, |g| g.1)));
                 last_look = None;
                 icons_look = None;
                 continue;
             }
-            if let Some(at) = game_seen {
-                if at.elapsed() < AFTER_GAME {
+            let now = observe();
+            if let Some((last, first)) = game {
+                if last.elapsed() < AFTER_GAME {
                     continue;
                 }
-                game_seen = None;
-                capture_from = Instant::now() + CAPTURE_AFTER;
+                // Still the game's resolution on the same displays (it is in the background): not a new setup. Given
+                // up after half an hour, in case he changed the resolution himself.
+                let games_mode = setup.as_deref().is_some_and(|s| s != now.1 && same_outputs(s, &now.1));
+                if games_mode && first.elapsed() < Duration::from_secs(30 * 60) {
+                    continue;
+                }
+                game = None;
                 super::exit_log("setup layout: resumed");
+                // Windows may have shuffled the windows while the resolution was different: put them back.
+                seen = now;
+                changed_at = Some(Instant::now());
+                continue;
             }
-            let now_print = fingerprint();
-            if now_print != print {
-                print = now_print;
+            if now != seen {
+                seen = now;
                 changed_at = Some(Instant::now());
                 last_look = None;
                 icons_look = None;
                 continue;
             }
-            if setup.is_none() {
-                // First look after start: nothing is moved, the setup is only noted.
-                let (key, label) = current();
-                remember(db, &key, &label);
-                last_saved = Some(places(&saved(db, &key)));
+            let key = seen.1.clone();
+            if setup.is_none() && changed_at.is_none() {
+                // First look after start with the displays standing still: nothing is moved, the setup is noted.
+                remember(db, &key, &seen.2);
+                desktop = desktop_now();
+                last_saved = Some(places(&saved(db, &key, desktop)));
                 icons_saved = Some(saved_icons(db, &key));
                 setup = Some(key);
                 continue;
             }
+            // Nothing is moved or saved unless the displays are still what was seen and no game came to the front.
+            let still = |seen: &(Vec<(R, u32)>, String, String)| observe() == *seen && !game_in_front();
             if let Some(at) = changed_at {
                 if at.elapsed() < SETTLE || super::dwm_guard::quiet() {
                     continue;
@@ -403,44 +472,54 @@ pub fn start(app: AppHandle) {
                 changed_at = None;
                 capture_from = Instant::now() + CAPTURE_AFTER;
                 last_look = None;
-                let (key, label) = current();
-                remember(db, &key, &label);
-                let arrived = setup.as_deref() != Some(key.as_str());
+                icons_look = None;
+                remember(db, &key, &seen.2);
+                desktop = desktop_now();
+                icons_owed = false;
                 if enabled(db, &key) {
-                    let layout = saved(db, &key);
-                    let put_back = if arrived && !layout.is_empty() { win_layouts::apply(&layout).0 } else { 0 };
+                    if !still(&seen) {
+                        changed_at = Some(Instant::now());
+                        continue;
+                    }
+                    let layout = saved(db, &key, desktop);
+                    let put_back = if layout.is_empty() { 0 } else { win_layouts::apply(&layout).0 };
                     let rescued = rescue_all();
                     super::exit_log(&format!(
-                        "setup layout: {} ({} display(s)), {put_back} window(s) put back of {} saved, {rescued} pulled back on screen",
-                        if arrived { "setup changed" } else { "displays moved" },
-                        print.len(),
+                        "setup layout: displays changed ({} display(s), {}), {put_back} window(s) put back of {} saved, {rescued} pulled back on screen",
+                        seen.0.len(),
+                        if setup.as_deref() == Some(key.as_str()) { "same setup" } else { "another setup" },
                         layout.len()
                     ));
                     // Explorer re-flows the icons a moment after the change, sometimes twice: written back twice.
                     let icons = saved_icons(db, &key);
-                    if arrived && !icons.is_empty() {
+                    if !icons.is_empty() {
                         let first = super::desktop_icons::place_named(icons.clone());
                         std::thread::sleep(Duration::from_secs(3));
-                        let second = super::desktop_icons::place_named(icons.clone());
+                        let second = if still(&seen) { super::desktop_icons::place_named(icons.clone()) } else { None };
+                        icons_owed = second.is_none();
                         super::exit_log(&format!("setup layout: desktop icons put back, {first:?} then {second:?} moved of {} saved", icons.len()));
                     }
                 }
+                last_saved = Some(places(&saved(db, &key, desktop)));
                 icons_saved = Some(saved_icons(db, &key));
-                icons_look = None;
-                last_saved = Some(places(&saved(db, &key)));
                 setup = Some(key);
                 continue;
             }
-            let Some(key) = setup.as_deref() else { continue };
-            if Instant::now() < capture_from || !enabled(db, key) {
+            if Instant::now() < capture_from || !enabled(db, &key) {
                 continue;
             }
             tick = tick.wrapping_add(1);
             if tick % 6 == 0 {
-                if let Some(now_icons) = super::desktop_icons::named() {
-                    if icons_look.as_ref() == Some(&now_icons) && icons_saved.as_ref() != Some(&now_icons) {
+                if icons_owed {
+                    if still(&seen) && super::desktop_icons::place_named(saved_icons(db, &key)).is_some() {
+                        icons_owed = false;
+                        icons_look = None;
+                        super::exit_log("setup layout: desktop icons put back on a later try");
+                    }
+                } else if let Some(now_icons) = super::desktop_icons::named() {
+                    if icons_look.as_ref() == Some(&now_icons) && icons_saved.as_ref() != Some(&now_icons) && still(&seen) {
                         if let Ok(text) = serde_json::to_string(&now_icons) {
-                            if db.kv_set(&icons_key(key), &text).is_ok() {
+                            if db.kv_set(&icons_key(&key), &text).is_ok() {
                                 icons_saved = Some(now_icons.clone());
                             }
                         }
@@ -448,15 +527,24 @@ pub fn start(app: AppHandle) {
                     icons_look = Some(now_icons);
                 }
             }
+            // Another virtual desktop shows other windows: its own record, and two fresh looks before saving.
+            let desktop_here = desktop_now();
+            if desktop_here != desktop {
+                desktop = desktop_here;
+                last_look = None;
+                last_saved = Some(places(&saved(db, &key, desktop)));
+                continue;
+            }
             let look = win_layouts::capture();
             if look.is_empty() {
                 continue;
             }
             let now_places = places(&look);
-            // Saved only when it stood still between two looks and differs from what is stored.
-            if last_look.as_ref() == Some(&now_places) && last_saved.as_ref() != Some(&now_places) {
+            // Saved only when it stood still between two looks, differs from what is stored, and the displays and
+            // the desktop are still the ones it was read on.
+            if last_look.as_ref() == Some(&now_places) && last_saved.as_ref() != Some(&now_places) && still(&seen) && desktop_now() == desktop {
                 if let Ok(text) = serde_json::to_string(&look) {
-                    if db.kv_set(&layout_key(key), &text).is_ok() {
+                    if db.kv_set(&layout_key(&key, desktop), &text).is_ok() {
                         last_saved = Some(now_places.clone());
                     }
                 }
@@ -483,6 +571,8 @@ mod tests {
         assert_eq!(rescue((500, -300, 800, 900), &[WIDE]), Some((500, 0, 800, 900)));
         // Bigger than the screen it lands on: shrunk to the work area.
         assert_eq!(rescue((9000, 9000, 5000, 3000), &[WIDE]), Some((0, 0, 3440, 1392)));
+        // One row of pixels of its top edge at the bottom of the screen is not a title bar: pulled up.
+        assert_eq!(rescue((100, 1391, 800, 600), &[WIDE]), Some((100, 792, 800, 600)));
         // Straddling two screens with the title bar on the second: fine.
         assert_eq!(rescue((3300, 0, 900, 600), &[WIDE, TALL]), None);
         assert_eq!(rescue((0, 0, 100, 100), &[]), None);
@@ -526,11 +616,23 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_title_is_not_a_changed_layout_and_setups_are_named_by_their_displays() {
-        let s = |title: &str, x: i32| Saved { exe: "chrome.exe".into(), title: title.into(), maximized: false, rect: [x, 0, x + 800, 600] };
-        assert_eq!(places(&[s("Mail", 0), s("Docs", 900)]), places(&[s("Docs - edited", 900), s("News", 0)]));
-        assert_ne!(places(&[s("Mail", 0)]), places(&[s("Mail", 10)]));
+    fn a_changed_title_is_not_a_changed_layout_but_two_windows_trading_places_is() {
+        let s = |exe: &str, title: &str, x: i32| Saved { exe: exe.into(), title: title.into(), maximized: false, rect: [x, 0, x + 800, 600] };
+        // One window of an app: its title does not matter, its place does.
+        assert_eq!(places(&[s("chrome.exe", "Mail", 0), s("code.exe", "a.rs", 900)]), places(&[s("code.exe", "b.rs", 900), s("chrome.exe", "News", 0)]));
+        assert_ne!(places(&[s("chrome.exe", "Mail", 0)]), places(&[s("chrome.exe", "Mail", 10)]));
+        // Two windows of one app swapped: the same rectangles, but a different arrangement.
+        assert_ne!(places(&[s("code.exe", "a.txt", 0), s("code.exe", "b.txt", 900)]), places(&[s("code.exe", "b.txt", 0), s("code.exe", "a.txt", 900)]));
         assert_eq!(label_of(&["DELL U2720QM".into(), " AW3423DWF ".into()]), "AW3423DWF + DELL U2720QM");
         assert_eq!(label_of(&[]), "This display");
     }
+
+    #[test]
+    fn a_resolution_change_on_the_same_displays_is_the_same_outputs() {
+        assert!(same_outputs("dell u2720qm@3840x2160", "dell u2720qm@1920x1080"));
+        assert!(same_outputs("aw3423dwf@3440x1440|built-in display@2880x1800", "built-in display@1440x900|aw3423dwf@3440x1440"));
+        assert!(!same_outputs("dell u2720qm@3840x2160", "aw3423dwf@3440x1440"));
+        assert!(!same_outputs("aw3423dwf@3440x1440|built-in display@2880x1800", "built-in display@2880x1800"));
+    }
+
 }

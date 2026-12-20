@@ -509,6 +509,23 @@ pub fn layout_snapshot() -> Vec<(String, SavedDisplay)> {
         .collect()
 }
 
+/// The connected displays by name, size and place, without the brightness and mode queries of `state()`: cheap
+/// enough to ask every few seconds (setup_layouts.rs). Names are picked the way `state()` picks them.
+pub fn setup_snapshot() -> Vec<SavedDisplay> {
+    let targets = targets();
+    let (current, layout) = layout_now();
+    current
+        .iter()
+        .zip(layout)
+        .map(|((device, _), r)| {
+            let target = targets.iter().find(|(d, _)| d.eq_ignore_ascii_case(device)).map(|(_, t)| t);
+            let internal = target.is_some_and(|t| t.internal);
+            let name = target.map(|t| t.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| if internal { "Built-in display".into() } else { device.trim_start_matches(r"\\.\").to_string() });
+            SavedDisplay { name, w: r.w, h: r.h, x: r.x, y: r.y }
+        })
+        .collect()
+}
+
 /// Puts a saved layout back (checked, and undone after `REVERT_AFTER` unless confirmed).
 pub fn restore(saved: &[SavedDisplay]) -> Result<(), String> {
     use super::display_align::{Rect, problem};

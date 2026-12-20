@@ -5,7 +5,8 @@
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowPlacement, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SetWindowPlacement, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
+    GetWindowPlacement, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SetWindowPlacement, WINDOWPLACEMENT, WPF_ASYNCWINDOWPLACEMENT,
+    WPF_RESTORETOMAXIMIZED,
 };
 
 use super::apps_enum;
@@ -79,6 +80,8 @@ pub fn apply(saved: &[Saved]) -> (usize, usize) {
         let Some(mut p) = placement(hwnd) else { continue };
         let minimized = p.showCmd == SW_SHOWMINIMIZED.0 as u32;
         p.rcNormalPosition = RECT { left: s.rect[0], top: s.rect[1], right: s.rect[2], bottom: s.rect[3] };
+        // Posted, not sent: an app whose window thread hangs cannot hold up the others (build 193).
+        p.flags |= WPF_ASYNCWINDOWPLACEMENT;
         // A minimized window stays minimized and comes back at its saved place; nothing takes the focus.
         if minimized {
             p.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
