@@ -62,6 +62,8 @@ pub enum Action {
     Arrange,
     /// Bring the arranged group of windows to the front.
     ArrangeGroup,
+    /// `herzbar://windows/tidy`: every screen's windows into a neat grid.
+    Tidy,
     UpdatesQuiet(bool),
     UpdatesCheck,
     /// Per-thread CPU report (build 99).
@@ -140,6 +142,7 @@ pub fn parse(url: &str) -> Result<Action, String> {
         "app/quit" => Action::Quit,
         "windows/arrange" => Action::Arrange,
         "windows/group" => Action::ArrangeGroup,
+        "windows/tidy" => Action::Tidy,
         other => return Err(format!("unknown link « {other} »")),
     })
 }
@@ -302,6 +305,11 @@ fn perform(app: &AppHandle, action: Action) -> Result<(), String> {
         Action::ArrangeGroup => {
             crate::win32::tile::summon()?;
         }
+        Action::Tidy => {
+            std::thread::spawn(|| {
+                crate::win32::setup_layouts::tidy();
+            });
+        }
         Action::Arrange => {
             let h = app.clone();
             app.run_on_main_thread(move || {
@@ -456,6 +464,7 @@ mod tests {
         assert_eq!(parse("lucent://diag/threads"), Ok(Action::DiagThreads));
         assert_eq!(parse("herzbar://app/quit"), Ok(Action::Quit));
         assert_eq!(parse("herzbar://windows/arrange"), Ok(Action::Arrange));
+        assert_eq!(parse("herzbar://windows/tidy"), Ok(Action::Tidy));
         assert!(parse("lucent://nope").is_err());
         // Build 143: the new name's scheme, and the old one still.
         assert_eq!(parse("herzbar://mic/toggle"), Ok(Action::Mic(Mic::Toggle)));

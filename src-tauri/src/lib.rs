@@ -481,6 +481,9 @@ pub fn run() {
             commands::open_native_start,
             commands::arrange_group,
             commands::arrange_group_summon,
+            commands::setup_layouts_list,
+            commands::setup_layouts_set,
+            commands::setup_layouts_tidy,
             commands::arrange_min_sizes,
             commands::bug_report_snapshot,
             commands::open_bug_report,
@@ -691,6 +694,7 @@ pub fn run() {
             win32::syncfit::start(handle.clone());
             win32::syncthing::start(handle.clone());
             win32::dwm_guard::start();
+            win32::setup_layouts::start(app.handle().clone());
             url_actions::register_scheme();
             url_actions::serve(handle.clone());
             self_update::start(handle.clone());

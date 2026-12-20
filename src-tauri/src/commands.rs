@@ -2204,6 +2204,23 @@ pub async fn arrange_group_summon() -> Result<usize, String> {
     blocking(crate::win32::tile::summon).await
 }
 
+/// Window layouts per display setup (build 191): every setup seen so far, the connected one first.
+#[tauri::command]
+pub async fn setup_layouts_list(app: AppHandle) -> Result<Vec<crate::win32::setup_layouts::Setup>, String> {
+    blocking(move || Ok(crate::win32::setup_layouts::list(&app.state::<AppState>().db))).await
+}
+
+#[tauri::command]
+pub async fn setup_layouts_set(app: AppHandle, key: String, enabled: bool) -> Result<(), String> {
+    crate::win32::setup_layouts::set_enabled(&app.state::<AppState>().db, &key, enabled)
+}
+
+/// « Tidy now »: (windows placed, windows open).
+#[tauri::command]
+pub async fn setup_layouts_tidy() -> Result<(usize, usize), String> {
+    blocking(|| Ok(crate::win32::setup_layouts::tidy())).await
+}
+
 /// The smallest visible size each window accepts (`[hwnd, width, height, scale]`), so the popup can say which
 /// frames are too narrow before anything moves. Windows that do not answer are left out.
 #[tauri::command]

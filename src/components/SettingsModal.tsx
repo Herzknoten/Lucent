@@ -40,7 +40,7 @@ import {
 import { getVersion } from "@tauri-apps/api/app";
 import { buildNumber, useUpdateState } from "../lib/updates";
 import { availableMonitors, primaryMonitor } from "@tauri-apps/api/window";
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { BrandGlyph } from "./ui";
 import { AppIcon } from "./AppIcon";
 import { LiquidGlassToggle } from "./LiquidGlassToggle";
@@ -55,7 +55,7 @@ import { AI_PROVIDERS, useHub } from "../engine/DataHub";
 import { appIconUrl, DEFAULT_FROST_LEVEL, GLASS_STYLE_ORDER, GLASS_STYLES, GLASS_TINT_ORDER, GLASS_TINTS, SIZE_ORDER, SIZES, THEMES, THEME_ORDER, activeGlassStyle } from "../engine/ThemeEngine";
 import { patchSettings, useSettings } from "../lib/hooks";
 import { clamp, formatPercent } from "../lib/format";
-import { broadcast, errorMessage, ipc, subscribe, type AvEndpoint, type AvMixerState } from "../lib/ipc";
+import { broadcast, errorMessage, ipc, subscribe, type AvEndpoint, type AvMixerState, type SetupLayout } from "../lib/ipc";
 import { useAmbientColors } from "../lib/useAmbient";
 import { usePresenting } from "../lib/presenting";
 import { useBarContext } from "../lib/barContext";
@@ -678,6 +678,7 @@ function GeneralTab({ s }: { s: Settings }) {
         <div className="pb-2.5">
           <MotionPresets s={s} withNone />
         </div>
+        <SetupLayoutRows />
         <Row label="Highlight the session window after jumping" hint="Win+Alt+C or a session click: an amber ring around that window until you type, click or scroll in it.">
           <Toggle label="Highlight the session window after jumping" checked={s.highlightAfterJump !== false} onChange={(v) => update((x) => ({ ...x, highlightAfterJump: v }))} />
         </Row>
@@ -2232,6 +2233,45 @@ function useNavBadges(s: Settings | null): Partial<Record<Tab, string>> {
     calendar: events ? String(events) : undefined,
     automations: `${rules}/${Object.keys(s.automations).length}`,
   };
+}
+
+/** Window layouts per display setup (build 191): one switch per set of displays seen so far, and « Tidy now ». */
+function SetupLayoutRows() {
+  const [setups, setSetups] = useState<SetupLayout[]>([]);
+  const [note, setNote] = useState<string | null>(null);
+  const load = useCallback(() => void ipc.setupLayoutsList().then(setSetups).catch(() => undefined), []);
+  useEffect(() => {
+    load();
+    const timer = window.setInterval(load, 5000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+  return (
+    <div data-testid="setup-layouts">
+      <Row
+        label="Windows follow the display setup"
+        hint={note ?? "Herzbar remembers where your windows sit on each set of displays and puts them back when that setup returns. Windows left off-screen are pulled back."}
+      >
+        <button
+          type="button"
+          data-testid="setup-tidy"
+          className="lb-focus rounded-full border-none px-3 py-1 text-[12px]"
+          style={{ background: "var(--lb-card)", color: "var(--lb-text)", cursor: "pointer" }}
+          onClick={() => void ipc.setupLayoutsTidy().then(([placed, open]) => setNote(`Tidied ${placed} of ${open} open windows.`)).catch((e) => setNote(errorMessage(e)))}
+        >
+          Tidy now
+        </button>
+      </Row>
+      {setups.map((s) => (
+        <Row key={s.key} label={`${s.label}${s.current ? " (connected now)" : ""}`} hint={s.windows > 0 ? `${s.windows} windows remembered` : "Nothing remembered yet"}>
+          <Toggle
+            label={`Window layout on ${s.label}`}
+            checked={s.enabled}
+            onChange={(v) => void ipc.setupLayoutsSet(s.key, v).then(load).catch((e) => setNote(errorMessage(e)))}
+          />
+        </Row>
+      ))}
+    </div>
+  );
 }
 
 export function SettingsModal() {

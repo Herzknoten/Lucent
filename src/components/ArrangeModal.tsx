@@ -525,6 +525,23 @@ export function ArrangeModal() {
           >
             Clear
           </button>
+          <button
+            data-testid="arrange-tidy"
+            className="lb-focus rounded-full border-none px-3 py-1.5 text-[12px]"
+            style={{ background: "var(--lb-card)", color: "var(--lb-text)", cursor: "pointer" }}
+            title="Every screen's open windows side by side in a neat grid, no picking needed"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              void ipc
+                .setupLayoutsTidy()
+                .then(() => close())
+                .catch((e) => setError(errorMessage(e)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            Tidy now
+          </button>
           <div className="min-w-0 flex-1 truncate text-[12px]" style={{ color: error ? "var(--lb-red)" : tight > 0 ? "var(--lb-amber)" : "var(--lb-muted)" }} data-testid="arrange-status">
             {error ??
               (frames.length === 0

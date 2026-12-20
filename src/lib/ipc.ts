@@ -129,6 +129,9 @@ export const ipc = {
   arrangeGroup: () => invoke<{ hwnds: number[]; hotkey: string }>("arrange_group"),
   /** Brings the arranged group to the front; resolves to how many windows came up. */
   arrangeGroupSummon: () => invoke<number>("arrange_group_summon"),
+  setupLayoutsList: () => invoke<SetupLayout[]>("setup_layouts_list"),
+  setupLayoutsSet: (key: string, enabled: boolean) => invoke<void>("setup_layouts_set", { key, enabled }),
+  setupLayoutsTidy: () => invoke<[number, number]>("setup_layouts_tidy"),
   /** `[hwnd, minWidth, minHeight, scale]` for each window that answers: the smallest visible size it accepts. */
   arrangeMinSizes: (hwnds: number[]) => invoke<[number, number, number, number][]>("arrange_min_sizes", { hwnds }),
   /** Moves each window onto its frame (a cell span of a grid over a screen); resolves to how many moved. */
@@ -658,6 +661,15 @@ export interface DisplaysState {
   topology: "extend" | "clone" | "internal" | "external" | "";
   /** Seconds before the last display change undoes itself; 0 = none pending. */
   pending: number;
+}
+
+/** One display setup (the set of connected displays) and its remembered window layout. */
+export interface SetupLayout {
+  key: string;
+  label: string;
+  enabled: boolean;
+  windows: number;
+  current: boolean;
 }
 
 export interface ArrangeScreen {
