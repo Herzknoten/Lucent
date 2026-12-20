@@ -158,7 +158,7 @@ function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?:
     <div className={`flex min-w-0 items-center ${bare ? "gap-1" : "gap-1.5"}`} style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
       {/* With Codex beside it (bare) nothing has a fixed width: on the compact bar the fixed columns pushed the
           percentage into the Codex label (build 180). The label gives way first. */}
-      <span className={`truncate lb-muted ${bare ? "min-w-0 flex-1" : "w-[44px] shrink-0"}`}>{label}</span>
+      <span className={`truncate lb-muted ${bare ? "min-w-0 flex-1 pe-1" : "w-[44px] shrink-0"}`}>{label}</span>
       {bare ? null : <ProgressBar value={tier.percent} color={usageColor(tier.percent, `var(--lb-usage-ok, ${GREEN})`)} height={4} className="min-w-[14px] flex-1" />}
       {pace && (
         <span className="shrink-0" title={i18n.t("ai.pace")}>
@@ -304,6 +304,10 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   const toggle = () => !preview && setOpen((o) => !o);
 
   let body;
+  // With Codex beside it the tile is as wide as its text, not a fixed two units: the label sat far from its
+  // numbers (build 198; Richard, 2026-12-20: « a lot of white space between fable the text and then the days
+  // expiration and percentage thats a waste »).
+  const hug = span === "2x1" && !!codex && codex.tiers.length > 0;
   if (span === "1x1") {
     const top = [...data.tiers].sort((a, b) => b.percent - a.percent)[0];
     body = (
@@ -356,7 +360,7 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
 
   return (
     <>
-      <WidgetCard span={span} cardRef={ref} alert={alert} title={view.error ?? t("ai.usage", { name })} onClick={toggle}>
+      <WidgetCard span={span} cardRef={ref} alert={alert} title={view.error ?? t("ai.usage", { name })} onClick={toggle} hug={hug}>
         {body}
       </WidgetCard>
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={340} testId={`ai-popover-${providerId}`}>

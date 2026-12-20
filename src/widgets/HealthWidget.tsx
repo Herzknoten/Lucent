@@ -6,12 +6,10 @@
 import { Activity, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
-import { healthIssues, trackStalls, type HealthIssue } from "../lib/health";
+import { healthIssues, nextCheckMs, trackStalls, type HealthIssue } from "../lib/health";
 import { errorMessage, ipc } from "../lib/ipc";
 import { usePreview } from "../lib/hooks";
 import type { WidgetProps } from "../types/lucent";
-
-const EVERY_MS = 5 * 60_000;
 
 export function HealthWidget({ span }: WidgetProps) {
   const preview = usePreview();
@@ -40,12 +38,24 @@ export function HealthWidget({ span }: WidgetProps) {
       void ipc.healthNote(kinds).catch(() => undefined);
     }
     setCheckedAt(nowMs);
+    return found.length > 0;
   };
   useEffect(() => {
     if (preview) return;
-    void check();
-    const timer = window.setInterval(() => void check(), EVERY_MS);
-    return () => window.clearInterval(timer);
+    let timer = 0;
+    let gone = false;
+    let badInARow = 0;
+    const look = async () => {
+      const bad = await check().catch(() => false);
+      if (gone) return;
+      badInARow = bad ? badInARow + 1 : 0;
+      timer = window.setTimeout(() => void look(), nextCheckMs(bad, badInARow));
+    };
+    void look();
+    return () => {
+      gone = true;
+      window.clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preview]);
 
@@ -88,7 +98,7 @@ export function HealthWidget({ span }: WidgetProps) {
             </div>
           ))
         )}
-        {checkedAt && <div className="px-1 pt-1.5 text-[10.5px] lb-muted">Checked {new Date(checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}; every 5 minutes.</div>}
+        {checkedAt && <div className="px-1 pt-1.5 text-[10.5px] lb-muted">Checked {new Date(checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}; again by itself{bad ? " shortly" : " in 5 minutes"}.</div>}
       </Popover>
     </>
   );

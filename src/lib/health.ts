@@ -61,3 +61,14 @@ export function trackStalls(prev: Record<string, { pct: number; since: number }>
   }
   return next;
 }
+
+/**
+ * When the tile looks again. All well: every five minutes. Something wrong: soon, then less and less often (15 s,
+ * 30 s, 1 min, ... up to five minutes), so a trouble that clears by itself, like Syncthing still starting when
+ * Herzbar does, leaves the tile without a click (build 198; Richard, 2026-12-20: after a start it only showed
+ * healthy once he clicked it).
+ */
+export function nextCheckMs(bad: boolean, badInARow: number): number {
+  const steady = 5 * 60_000;
+  return bad ? Math.min(steady, 15_000 * 2 ** Math.max(0, badInARow - 1)) : steady;
+}
