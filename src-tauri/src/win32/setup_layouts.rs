@@ -412,7 +412,10 @@ fn align_displays(db: &Db, tries: &mut Vec<Instant>) -> bool {
             super::exit_log(&format!("display layout: put back saved alignment ({moved})"));
             true
         }
-        Ok(None) => false,
+        Ok(None) => {
+            displays::persist_kept(&kept);
+            false
+        }
         Err(why) => {
             tries.push(Instant::now());
             super::exit_log(&format!("display layout: saved alignment not put back ({why})"));

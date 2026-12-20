@@ -412,7 +412,29 @@ fn set_positions_raw(positions: &[(String, i32, i32)]) -> Result<(), String> {
         apply(device, &dm, CDS_UPDATEREGISTRY | CDS_NORESET)?;
     }
     let r = unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None) };
-    if r == DISP_CHANGE_SUCCESSFUL { Ok(()) } else { Err(format!("Windows refused the layout ({})", r.0)) }
+    if r != DISP_CHANGE_SUCCESSFUL {
+        return Err(format!("Windows refused the layout ({})", r.0));
+    }
+    save_to_database();
+    Ok(())
+}
+
+/// Writes the arrangement that is live now into Windows' own display database, the one it applies by itself when
+/// this set of monitors comes back (build 196; Richard, 2026-12-20: after every sleep his monitors reconnect and the
+/// second one was back at the top). The positions above go through the per-device settings; whether those reach
+/// that database is not something to rely on, so the live configuration is handed back to Windows with « save ».
+/// Nothing moves: it is what is on screen already. Herzbar's own restore stays as the backup.
+fn save_to_database() {
+    let Some((paths, modes)) = active_config() else {
+        super::exit_log("display layout: not saved to Windows display database (the live configuration could not be read)");
+        return;
+    };
+    let r = unsafe { SetDisplayConfig(Some(&paths), Some(&modes), SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE) };
+    if r == 0 {
+        super::exit_log(&format!("display layout: saved to Windows display database ({} display(s))", paths.len()));
+    } else {
+        super::exit_log(&format!("display layout: not saved to Windows display database (code {r})"));
+    }
 }
 
 fn layout_now() -> (Vec<(String, DEVMODEW)>, Vec<super::display_align::Rect>) {
@@ -533,6 +555,25 @@ pub fn setup_snapshot() -> Vec<SavedDisplay> {
 /// True while a display change waits for « Keep » (its undo is armed): nothing else should move the displays.
 pub fn change_pending() -> bool {
     PENDING.lock().is_some()
+}
+
+/// The kept layout is the live one: hand it to Windows' display database once per run and per set of displays, so
+/// a layout kept before build 196 gets there too. False when these displays do not sit as `saved` says.
+pub fn persist_kept(saved: &[SavedDisplay]) -> bool {
+    static DONE: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+    let now = setup_snapshot_devices();
+    let live: Vec<SavedDisplay> = now.iter().map(|(_, d)| d.clone()).collect();
+    let key = layout_key(&live);
+    if key != layout_key(saved) || restore_plan(&now, saved).is_some() || change_pending() {
+        return false;
+    }
+    let mut done = DONE.lock();
+    if !done.contains(&key) {
+        done.push(key);
+        drop(done);
+        save_to_database();
+    }
+    true
 }
 
 /// Pure. « DELL U2720QM y 0 -> -884 » for each display a restore moves.
