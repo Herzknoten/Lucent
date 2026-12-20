@@ -10,12 +10,24 @@ use serde::Serialize;
 const CLI: &str = r"C:\Program Files\Dell\DellOptimizer\do-cli.exe";
 
 /// The settings the panel shows and may change, with the values Dell accepts.
-pub const SETTINGS: [(&str, &[&str]); 4] = [
+pub const SETTINGS: [(&str, &[&str]); 10] = [
     ("SystemPowerConfiguration.ThermalMode", &["Optimized", "Cool", "Quiet", "Ultra"]),
     ("SystemPowerConfiguration.SyncThermalModeAndWindowsPowerSlider", &["True", "False"]),
     ("DynamicCharge.State", &["True", "False"]),
     ("BatteryExtender.State", &["True", "False"]),
+    // What the XPS 16 offers besides the first two (Dell Optimizer 6.3.7, read 2026-12-20; Richard: « show all the
+    // settings changeable on this xps, and remove all other ones »). The list stays explicit: the elevated helper
+    // runs nothing that is not named here.
+    ("DellOptimizerConfiguration.Suggestions", &["True", "False"]),
+    ("DellOptimizerConfiguration.StickyBanners", &["True", "False"]),
+    ("Toast.GlobalNotification", &["True", "False"]),
+    ("Privacy.CameraPrivacyNotifications", &["True", "False"]),
+    ("Privacy.MicPrivacyNotifications", &["True", "False"]),
+    ("Privacy.SafeScreenPrivacyNotifications", &["True", "False"]),
 ];
+
+/// Said when the installed helper predates a setting; the page offers to update it on this text.
+pub const STALE_HELPER: &str = "The helper is from an older Herzbar and does not know this setting. Update it (one administrator prompt)";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -113,7 +125,8 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
     let allowed = SETTINGS.iter().find(|(n, _)| *n == name).map(|(_, v)| *v).ok_or_else(|| format!("{name} cannot be changed here"))?;
     let value = allowed.iter().find(|v| v.eq_ignore_ascii_case(value)).ok_or_else(|| format!("{value} is not a value for {name}"))?;
     let text = if helper_enabled() {
-        via_helper(&Request { id: 0, op: "set".into(), name: name.to_string(), value: value.to_string() })?
+        // The helper is a copy of the Herzbar that set it up: an older one refuses names it does not know.
+        via_helper(&Request { id: 0, op: "set".into(), name: name.to_string(), value: value.to_string() }).map_err(|e| if e == "setting not allowed" { STALE_HELPER.to_string() } else { e })?
     } else {
         run_elevated(&format!("/configure -name={name} -value={value}"))?
     };
@@ -219,7 +232,7 @@ pub fn enable_helper() -> Result<(), String> {
     let xml = format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Lucent: applies one Dell Optimizer setting Lucent asked for (thermal mode, sync, Dynamic Charge, Battery Extender). Runs only on demand.</Description></RegistrationInfo>
+  <RegistrationInfo><Description>Lucent: applies one Dell Optimizer setting Lucent asked for (only the ones on its Power page). Runs only on demand.</Description></RegistrationInfo>
   <Triggers />
   <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
   <Settings>
@@ -348,6 +361,8 @@ mod tests {
         );
         assert!(helper_args(&req("set", "SystemPowerConfiguration.ThermalMode", "Cool /reset")).is_err());
         assert!(helper_args(&req("set", "Other.Setting", "True")).is_err());
+        assert_eq!(helper_args(&req("set", "Toast.GlobalNotification", "False")).unwrap(), vec!["/configure", "-name=Toast.GlobalNotification", "-value=False"]);
+        assert!(helper_args(&req("set", "Privacy.SafeScreenPresence", "Present")).is_err());
         assert!(helper_args(&req("run", "", "")).is_err());
     }
 

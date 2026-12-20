@@ -19,6 +19,18 @@ const THERMAL = "SystemPowerConfiguration.ThermalMode";
 const SYNC = "SystemPowerConfiguration.SyncThermalModeAndWindowsPowerSlider";
 const DYNAMIC = "DynamicCharge.State";
 const EXTENDER = "BatteryExtender.State";
+/** Every on/off setting the page can show: [Dell's name, label, hint]. Which ones appear is up to the PC. */
+const DELL_SWITCHES: [string, string, string][] = [
+  ["SystemPowerConfiguration.SyncThermalModeAndWindowsPowerSlider", "Sync with Windows power mode", "Dell's thermal mode follows the Windows power mode"],
+  [DYNAMIC, "Dynamic Charge", "Dell adapts charging to how you use the laptop; it may hold the battery below 100%"],
+  [EXTENDER, "Battery Extender", "On battery, Dell limits performance so the charge lasts longer"],
+  ["DellOptimizerConfiguration.Suggestions", "Suggestions", "Dell Optimizer's suggestions"],
+  ["DellOptimizerConfiguration.StickyBanners", "Sticky banners", "Dell Optimizer's banners stay until dismissed"],
+  ["Toast.GlobalNotification", "Dell notifications", "Dell Optimizer's pop-up notifications"],
+  ["Privacy.CameraPrivacyNotifications", "Camera privacy notices", "Dell's notice when the camera privacy state changes"],
+  ["Privacy.MicPrivacyNotifications", "Microphone privacy notices", "Dell's notice when the microphone privacy state changes"],
+  ["Privacy.SafeScreenPrivacyNotifications", "SafeScreen privacy notices", "Dell's notice when SafeScreen changes"],
+];
 const THERMAL_MODES = ["Optimized", "Cool", "Quiet", "Ultra"];
 type DellCache = { values: Record<string, string>; at: number } | null;
 
@@ -174,11 +186,8 @@ export function PowerView({ onBack, open }: { onBack: () => void; open: boolean 
       .finally(() => setBusy(null));
   };
   const bool = (name: string) => (values[name] === undefined ? undefined : values[name] === "True");
-  // After a read, a setting Dell did not report does not exist on this PC (the XPS 16 reports neither Dynamic Charge
-  // nor Battery Extender, 2026-12-20): its switch is not shown (build 204; greyed out with the reason in 201, and
-  // Richard remarked that Dynamic Charge « still shows »).
+  // After a read, a setting Dell did not report does not exist on this PC and is not shown.
   const missing = (name: string) => cache !== null && values[name] === undefined;
-  const NOT_HERE = "Not offered by Dell on this PC";
 
   return (
     <div data-testid="power-view">
@@ -205,23 +214,29 @@ export function PowerView({ onBack, open }: { onBack: () => void; open: boolean 
               {busy === "read" ? "Reading…" : "Read"}
             </button>
           </div>
-          <div className="mb-1 flex items-center gap-1 text-[12px]">
-            Thermal mode
-            <Shield size={11} className="lb-faint" aria-label="needs administrator permission" />
+          {cache !== null && !missing(THERMAL) && (
+            <>
+              <div className="mb-1 flex items-center gap-1 text-[12px]">
+                Thermal mode
+                <Shield size={11} className="lb-faint" aria-label="needs administrator permission" />
+              </div>
+              <Segmented testId="dell-thermal" options={THERMAL_MODES.map((m) => [m, m])} value={values[THERMAL]} onChange={(v) => change(THERMAL, v)} disabled={busy !== null} />
+              {synced && <div className="mt-0.5 text-[10.5px] lb-faint">Follows the Windows power mode while « Sync with Windows » is on: a mode change there may set it again.</div>}
+            </>
+          )}
+          {/* Only what this PC reports, once it was read: a switch for a setting Dell does not have here did nothing. */}
+          <div className="mt-1.5" data-testid="dell-switches">
+            {cache !== null &&
+              DELL_SWITCHES.filter(([name]) => !missing(name)).map(([name, label, hint]) => (
+                <Switch key={name} label={label} hint={hint} on={bool(name)} disabled={busy !== null} onChange={(on) => change(name, on ? "True" : "False")} />
+              ))}
           </div>
-          <Segmented testId="dell-thermal" options={THERMAL_MODES.map((m) => [m, m])} value={values[THERMAL]} onChange={(v) => change(THERMAL, v)} disabled={busy !== null || values[THERMAL] === undefined} />
-          {synced && <div className="mt-0.5 text-[10.5px] lb-faint">Follows the Windows power mode while « Sync with Windows » is on: a mode change there may set it again.</div>}
-          <div className="mt-1.5">
-            {!missing(SYNC) && (
-              <Switch label="Sync with Windows power mode" hint={missing(SYNC) ? NOT_HERE : "Dell's thermal mode follows the Windows power mode"} on={bool(SYNC)} disabled={busy !== null || missing(SYNC)} onChange={(on) => change(SYNC, on ? "True" : "False")} />
-            )}
-            {!missing(DYNAMIC) && (
-              <Switch label="Dynamic Charge" hint={missing(DYNAMIC) ? NOT_HERE : "Dell adapts charging to how you use the laptop; it may hold the battery below 100%"} on={bool(DYNAMIC)} disabled={busy !== null || missing(DYNAMIC)} onChange={(on) => change(DYNAMIC, on ? "True" : "False")} />
-            )}
-            {!missing(EXTENDER) && (
-              <Switch label="Battery Extender" hint={missing(EXTENDER) ? NOT_HERE : "On battery, Dell limits performance so the charge lasts longer"} on={bool(EXTENDER)} disabled={busy !== null || missing(EXTENDER)} onChange={(on) => change(EXTENDER, on ? "True" : "False")} />
-            )}
-          </div>
+          {dellError?.includes("older Herzbar") && (
+            <button className="lb-icon-btn lb-focus mt-1 flex h-6 items-center gap-1 px-2 text-[11px] font-semibold" disabled={busy !== null} onClick={() => toggleHelper(true)} data-testid="dell-helper-update">
+              <Shield size={11} />
+              Update the helper
+            </button>
+          )}
           <div className="mt-1 border-t pt-1" style={{ borderColor: "var(--lb-track)" }}>
             <label className="flex cursor-pointer items-start justify-between gap-3 py-1 text-[12px]">
               <span className="min-w-0">
@@ -230,7 +245,7 @@ export function PowerView({ onBack, open }: { onBack: () => void; open: boolean 
                   <Shield size={11} className="lb-faint" />
                 </span>
                 <span className="block text-[10.5px] lb-faint">
-                  One administrator prompt now sets up a Windows task that can change only these four Dell settings. Turning it off removes it (one more prompt).
+                  One administrator prompt now sets up a Windows task that can change only the Dell settings on this page. Turning it off removes it (one more prompt).
                 </span>
               </span>
               <input type="checkbox" className="mt-0.5" checked={helper ?? false} disabled={busy !== null || helper === null} onChange={(e) => toggleHelper(e.target.checked)} style={{ accentColor: "var(--lb-accent)" }} />
