@@ -144,6 +144,41 @@ pub fn slept(gap: Duration) -> bool {
     gap >= Duration::from_secs(60)
 }
 
+/// Pure. The one small display Windows makes up when no real one is on (undocked with the lid closed: 1024x768,
+/// seen on the XPS 2026-12-20). Nothing is saved or put back for it.
+pub fn stand_in(screens: &[(R, u32)]) -> bool {
+    matches!(screens, [((_, _, w, h), _)] if *w <= 1024 && *h <= 768)
+}
+
+/// Pure. The screens' scales, left to right then top to bottom: « 96,144 ». Positions saved at one scale are not
+/// put back at another (px mean something else, and Explorer lays the icons out anew).
+pub fn scale_tag(screens: &[(R, u32)]) -> String {
+    let mut all: Vec<&(R, u32)> = screens.iter().collect();
+    all.sort_by_key(|(r, _)| (r.0, r.1));
+    all.iter().map(|(_, dpi)| dpi.to_string()).collect::<Vec<_>>().join(",")
+}
+
+/// Pure. What is different between two looks at the screens, for the log: « 2 -> 1 display(s) », « scale 96 ->
+/// 144 », « size or place ».
+pub fn difference(before: &[(R, u32)], now: &[(R, u32)]) -> String {
+    if before.len() != now.len() {
+        return format!("{} -> {} display(s)", before.len(), now.len());
+    }
+    let rects = |v: &[(R, u32)]| { let mut r: Vec<R> = v.iter().map(|m| m.0).collect(); r.sort(); r };
+    if rects(before) != rects(now) {
+        return "size or place".into();
+    }
+    if scale_tag(before) != scale_tag(now) {
+        return format!("scale {} -> {}", scale_tag(before), scale_tag(now));
+    }
+    "other displays of the same size".into()
+}
+
+/// Saved at this scale (or before scales were noted)?
+fn scale_fits(db: &Db, record: &str, scale: &str) -> bool {
+    db.kv_get(&format!("{record}~scale")).is_none_or(|was| was == scale)
+}
+
 /// Pure. « AW3423DWF + DELL U2720QM », or the one display's name.
 pub fn label_of(names: &[String]) -> String {
     let mut names: Vec<&str> = names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
@@ -516,13 +551,22 @@ pub fn start(app: AppHandle) {
                 continue;
             }
             if now != seen {
+                super::exit_log(&format!("setup layout: displays look different ({})", difference(&seen.0, &now.0)));
                 seen = now;
                 changed_at = Some(Instant::now());
                 last_look = None;
                 icons_look = None;
                 continue;
             }
+            // A made-up display while no real one is on: no setup of his, nothing to save or put back.
+            if stand_in(&seen.0) {
+                changed_at = Some(Instant::now());
+                last_look = None;
+                icons_look = None;
+                continue;
+            }
             let key = seen.1.clone();
+            let scale = scale_tag(&seen.0);
             if setup.is_none() && changed_at.is_none() {
                 // First look after start with the displays standing still. The displays go back to the layout he kept
                 // if they lost it; otherwise nothing is moved, the setup is noted.
@@ -569,12 +613,16 @@ pub fn start(app: AppHandle) {
                         changed_at = Some(Instant::now());
                         continue;
                     }
-                    let layout = saved(db, &key, desktop);
+                    let fits = (scale_fits(db, &layout_key(&key, desktop), &scale), scale_fits(db, &icons_key(&key), &scale));
+                    if fits != (true, true) {
+                        super::exit_log(&format!("setup layout: saved at another scale, not put back (windows {}, icons {})", !fits.0, !fits.1));
+                    }
+                    let layout = if fits.0 { saved(db, &key, desktop) } else { Vec::new() };
                     let done = win_layouts::apply(&layout);
                     let rescued = rescue_all();
                     // Explorer re-flows the icons a moment after the change, sometimes twice: looked at twice. An
                     // icon already on its saved spot is not written, so a desktop that is fine is only read.
-                    let icons = saved_icons(db, &key);
+                    let icons = if fits.1 { saved_icons(db, &key) } else { Vec::new() };
                     let mut icons_moved = (Some(0), Some(0));
                     if !icons.is_empty() {
                         let first = super::desktop_icons::place_named(icons.clone());
@@ -613,7 +661,7 @@ pub fn start(app: AppHandle) {
             tick = tick.wrapping_add(1);
             if tick % 6 == 0 {
                 if icons_owed {
-                    if still(&seen) && super::desktop_icons::place_named(saved_icons(db, &key)).is_some() {
+                    if still(&seen) && scale_fits(db, &icons_key(&key), &scale) && super::desktop_icons::place_named(saved_icons(db, &key)).is_some() {
                         icons_owed = false;
                         icons_look = None;
                         super::exit_log("setup layout: desktop icons put back on a later try");
@@ -622,6 +670,7 @@ pub fn start(app: AppHandle) {
                     if icons_look.as_ref() == Some(&now_icons) && icons_saved.as_ref() != Some(&now_icons) && still(&seen) {
                         if let Ok(text) = serde_json::to_string(&now_icons) {
                             if db.kv_set(&icons_key(&key), &text).is_ok() {
+                                let _ = db.kv_set(&format!("{}~scale", icons_key(&key)), &scale);
                                 icons_saved = Some(now_icons.clone());
                             }
                         }
@@ -647,6 +696,7 @@ pub fn start(app: AppHandle) {
             if last_look.as_ref() == Some(&now_places) && last_saved.as_ref() != Some(&now_places) && still(&seen) && desktop_now() == desktop {
                 if let Ok(text) = serde_json::to_string(&look) {
                     if db.kv_set(&layout_key(&key, desktop), &text).is_ok() {
+                        let _ = db.kv_set(&format!("{}~scale", layout_key(&key, desktop)), &scale);
                         last_saved = Some(now_places.clone());
                     }
                 }
@@ -745,4 +795,19 @@ mod tests {
         assert!(!same_outputs("aw3423dwf@3440x1440|built-in display@2880x1800", "built-in display@2880x1800"));
     }
 
+    #[test]
+    fn a_made_up_display_is_no_setup_and_a_scale_change_is_named() {
+        let dock = vec![((0, 0, 3440, 1440), 96), ((3440, -884, 2160, 3840), 144)];
+        let laptop = vec![((0, 0, 2880, 1800), 192)];
+        assert!(stand_in(&[((0, 0, 1024, 768), 96)]));
+        assert!(!stand_in(&laptop));
+        assert!(!stand_in(&dock));
+        // Scales read left to right, whatever order Windows lists the screens in.
+        assert_eq!(scale_tag(&dock), "96,144");
+        assert_eq!(scale_tag(&[dock[1], dock[0]]), "96,144");
+        assert_eq!(difference(&dock, &laptop), "2 -> 1 display(s)");
+        assert_eq!(difference(&laptop, &[((0, 0, 2880, 1800), 240)]), "scale 192 -> 240");
+        assert_eq!(difference(&laptop, &[((0, 0, 1920, 1200), 192)]), "size or place");
+        assert_eq!(difference(&laptop, &laptop), "other displays of the same size");
+    }
 }
