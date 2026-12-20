@@ -257,7 +257,9 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                 label="Power"
                 sub={power.mode ? POWER_MODE_SHORT[currentMode(power.mode)] : undefined}
                 on={power.mode ? currentMode(power.mode) === "performance" : null}
-                onToggle={() => !preview && power.cycle()}
+                // The tile opens the page; the mode is picked there (build 203; Richard, 2026-12-20: « i want to click on
+                // the power thing instead of changing from efficiency to power to balanced it opens up the tab »).
+                onToggle={() => setPage("power")}
                 onMore={() => setPage("power")}
               />
             </div>

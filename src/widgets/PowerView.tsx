@@ -25,6 +25,13 @@ type DellCache = { values: Record<string, string>; at: number } | null;
 export const currentMode = (m: PowerModeState | null) => (m ? (m.onAc ? m.ac : m.dc) : "unknown");
 
 /** Windows' mode, loaded while `active`; `cycle` moves the current source's mode to the next one. */
+const MODE_EVENT = "lb-power-mode";
+
+/**
+ * Windows' mode, loaded while `active`. A change shows at once (and is taken back if Windows refuses), and every
+ * user of this hook hears of it: the tile and the page each hold one, and the tile used to show the old mode
+ * until the flyout was opened again.
+ */
 export function usePowerMode(active: boolean) {
   const [mode, setMode] = useState<PowerModeState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -32,24 +39,29 @@ export function usePowerMode(active: boolean) {
     if (!active) return;
     let alive = true;
     void ipc.powerMode().then((m) => alive && setMode(m)).catch(() => undefined);
+    const heard = (e: Event) => setMode((e as CustomEvent<PowerModeState>).detail);
+    window.addEventListener(MODE_EVENT, heard);
     return () => {
       alive = false;
+      window.removeEventListener(MODE_EVENT, heard);
     };
   }, [active]);
-  const set = (id: PowerModeName) =>
-    ipc.setPowerMode(id).then(
+  const tell = (m: PowerModeState) => window.dispatchEvent(new CustomEvent(MODE_EVENT, { detail: m }));
+  const set = (id: PowerModeName) => {
+    const before = mode;
+    if (before) tell({ ...before, [before.onAc ? "ac" : "dc"]: id });
+    return ipc.setPowerMode(id).then(
       (m) => {
-        setMode(m);
+        tell(m);
         setError(null);
       },
-      (e) => setError(errorMessage(e)),
+      (e) => {
+        if (before) tell(before);
+        setError(errorMessage(e));
+      },
     );
-  const cycle = () => {
-    const now = currentMode(mode);
-    const i = ORDER.indexOf(now as PowerModeName);
-    void set(ORDER[(i + 1) % ORDER.length]);
   };
-  return { mode, set, cycle, error };
+  return { mode, set, error };
 }
 
 function ago(ms: number): string {
@@ -141,6 +153,17 @@ export function PowerView({ onBack, open }: { onBack: () => void; open: boolean 
       .catch((e) => setDellError(errorMessage(e)))
       .finally(() => setBusy(null));
   };
+  // With the helper a read costs no prompt: the values are fetched when the page opens and after a Windows mode
+  // change (Dell moves its thermal mode with it while the two are synced), so the page never shows stale ones.
+  const refresh = () => void ipc.dellSettings().then((d) => setCache({ values: d.values, at: Date.now() })).catch(() => undefined);
+  useEffect(() => {
+    if (open && installed && helper) refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, installed, helper]);
+  const setWindows = (id: PowerModeName) =>
+    void set(id).then(() => {
+      if (installed && helper && synced) window.setTimeout(refresh, 1500);
+    });
   const change = (name: string, value: string) => {
     setBusy(name);
     setDellError(null);
@@ -163,7 +186,7 @@ export function PowerView({ onBack, open }: { onBack: () => void; open: boolean 
         <div className="mb-1 text-[11px] lb-muted">
           {mode ? (mode.onAc ? "Plugged in" : "On battery") : "…"}: for the source the laptop is on now{synced ? ". Dell's thermal mode follows it" : ""}
         </div>
-        <Segmented testId="power-view-mode" options={ORDER.map((id) => [id, POWER_MODE_SHORT[id]])} value={now} onChange={(v) => void set(v as PowerModeName)} disabled={!mode} />
+        <Segmented testId="power-view-mode" options={ORDER.map((id) => [id, POWER_MODE_SHORT[id]])} value={now} onChange={(v) => setWindows(v as PowerModeName)} disabled={!mode} />
         {mode && <PanelRow label={mode.onAc ? "On battery" : "Plugged in"} value={POWER_MODE_LONG[other]} />}
         {mode?.onAc && mode.ac === "efficiency" && (
           <div className="mt-1 text-[11.5px]" style={{ color: "var(--lb-amber)" }}>
