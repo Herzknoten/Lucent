@@ -117,7 +117,32 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
     } else {
         run_elevated(&format!("/configure -name={name} -value={value}"))?
     };
-    if text.contains("SuccessResult") { Ok(()) } else { Err(text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Dell Optimizer did not confirm").trim().to_string()) }
+    if !text.contains("SuccessResult") {
+        return Err(text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Dell Optimizer did not confirm").trim().to_string());
+    }
+    // do-cli says « SuccessResult » even for a setting this PC does not have (the XPS 16 has no Dynamic Charge, and
+    // turning it on showed nothing, 2026-12-20): with the helper, where a read costs no prompt, the change is read
+    // back. Without it a second administrator prompt would be the price, so the answer is taken as given.
+    if helper_enabled() {
+        let get = Request { id: 0, op: "get".into(), name: String::new(), value: String::new() };
+        let mut verdict = took(&parse(&via_helper(&get)?), name, value);
+        if matches!(&verdict, Err(why) if !why.starts_with("Not offered")) {
+            // Dell can take a moment to report the new value.
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            verdict = took(&parse(&via_helper(&get)?), name, value);
+        }
+        verdict?;
+    }
+    Ok(())
+}
+
+/// Pure: did a change show up in what Dell reports afterwards?
+pub fn took(values: &std::collections::BTreeMap<String, String>, name: &str, value: &str) -> Result<(), String> {
+    match values.get(name) {
+        None => Err("Not offered by Dell on this PC: Dell Optimizer does not list this setting".into()),
+        Some(now) if now.eq_ignore_ascii_case(value) => Ok(()),
+        Some(now) => Err(format!("Dell Optimizer still reports {now}: the change did not take")),
+    }
 }
 
 // ---------------------------------------------------------------- the optional helper task (no prompt per change)
@@ -324,5 +349,14 @@ mod tests {
         assert!(helper_args(&req("set", "SystemPowerConfiguration.ThermalMode", "Cool /reset")).is_err());
         assert!(helper_args(&req("set", "Other.Setting", "True")).is_err());
         assert!(helper_args(&req("run", "", "")).is_err());
+    }
+
+    #[test]
+    fn a_change_counts_only_when_dell_reports_it_afterwards() {
+        // The XPS 16 (2026-12-20): thermal mode and the sync are reported, Dynamic Charge is not.
+        let v = parse("1:\n   Name: SystemPowerConfiguration.ThermalMode\n   Value: Quiet\n\n");
+        assert!(took(&v, "SystemPowerConfiguration.ThermalMode", "quiet").is_ok());
+        assert!(took(&v, "SystemPowerConfiguration.ThermalMode", "Cool").unwrap_err().contains("still reports Quiet"));
+        assert!(took(&v, "DynamicCharge.State", "True").unwrap_err().starts_with("Not offered"));
     }
 }
