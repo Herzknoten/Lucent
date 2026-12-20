@@ -9,8 +9,8 @@ use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    IEnumIDList, IFolderView, IShellBrowser, IShellWindows, ILGetSize, SID_STopLevelBrowser, SVGIO_ALLVIEW, SVSI_POSITIONITEM, SWC_DESKTOP,
-    SWFO_NEEDDISPATCH, ShellWindows,
+    IEnumIDList, IFolderView, IShellBrowser, IShellFolder, IShellWindows, ILGetSize, SHGDN_FORPARSING, SHGDN_INFOLDER, SHGDNF, SID_STopLevelBrowser, SVGIO_ALLVIEW,
+    SVSI_POSITIONITEM, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows, StrRetToStrW,
 };
 use windows::core::Interface;
 
@@ -105,9 +105,167 @@ impl Layout {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Positions by name (build 192): one icon layout per display setup, see setup_layouts.rs
+// ---------------------------------------------------------------------------------------------
+
+/// One desktop icon by its name in the desktop folder (« Chrome.lnk », a file name, a shell item's parsing name) and
+/// where it sits, in the desktop view's own coordinates. Names, unlike ID lists, are the same after a restart.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Named {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Pure. Which current icons move, and where: (index in `current`, x, y). Icons pair with saved ones of the same
+/// name, in order when a name occurs twice (a shortcut on both the user's and the public desktop); an icon with no
+/// saved place, or already on it, is left alone.
+pub fn moves(current: &[Named], saved: &[Named]) -> Vec<(usize, i32, i32)> {
+    let mut used = vec![false; saved.len()];
+    let mut out = Vec::new();
+    for (i, icon) in current.iter().enumerate() {
+        if let Some(j) = saved.iter().enumerate().position(|(j, s)| !used[j] && s.name.eq_ignore_ascii_case(&icon.name)) {
+            used[j] = true;
+            if (saved[j].x, saved[j].y) != (icon.x, icon.y) {
+                out.push((i, saved[j].x, saved[j].y));
+            }
+        }
+    }
+    out
+}
+
+/// Pure. A tidy grid for `names`: sorted by name (case ignored), filling columns top to bottom from `origin`, as
+/// many rows as fit `height` at this `spacing`. One position per name, in the order of `names`.
+pub fn grid(names: &[String], origin: (i32, i32), height: i32, spacing: (i32, i32)) -> Vec<(i32, i32)> {
+    let (sx, sy) = (spacing.0.max(1), spacing.1.max(1));
+    let rows = (height / sy).max(1) as usize;
+    let mut order: Vec<usize> = (0..names.len()).collect();
+    order.sort_by_key(|&i| names[i].to_lowercase());
+    let mut out = vec![(0, 0); names.len()];
+    for (slot, i) in order.into_iter().enumerate() {
+        out[i] = (origin.0 + (slot / rows) as i32 * sx, origin.1 + (slot % rows) as i32 * sy);
+    }
+    out
+}
+
+/// Every desktop item: its ID list (owned by the caller: `CoTaskMemFree`), its name and where it sits.
+unsafe fn items(view: &IFolderView) -> Vec<(*mut ITEMIDLIST, Named)> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(folder) = view.GetFolder::<IShellFolder>() else { return out };
+        let Ok(list) = view.Items::<IEnumIDList>(SVGIO_ALLVIEW) else { return out };
+        loop {
+            let mut one = [std::ptr::null_mut::<ITEMIDLIST>()];
+            let mut fetched = 0u32;
+            if list.Next(&mut one, Some(&mut fetched)).is_err() || fetched == 0 || out.len() >= 10_000 {
+                break;
+            }
+            let pidl = one[0];
+            let mut raw = std::mem::zeroed();
+            let mut text = windows::core::PWSTR::null();
+            let named = folder.GetDisplayNameOf(pidl, SHGDNF(SHGDN_FORPARSING.0 | SHGDN_INFOLDER.0), &mut raw).is_ok() && StrRetToStrW(&mut raw, Some(pidl), &mut text).is_ok() && !text.is_null();
+            let name = if named { text.to_string().unwrap_or_default() } else { String::new() };
+            if !text.is_null() {
+                CoTaskMemFree(Some(text.0 as _));
+            }
+            match (view.GetItemPosition(pidl), name.is_empty()) {
+                (Ok(point), false) => out.push((pidl, Named { name, x: point.x, y: point.y })),
+                _ => CoTaskMemFree(Some(pidl as _)),
+            }
+        }
+    }
+    out
+}
+
+unsafe fn release(list: Vec<(*mut ITEMIDLIST, Named)>) {
+    for (pidl, _) in list {
+        unsafe { CoTaskMemFree(Some(pidl as _)) };
+    }
+}
+
+/// Where every desktop icon sits, by name; `None` when auto-arrange is on or the desktop view is unreachable.
+pub fn named() -> Option<Vec<Named>> {
+    on_desktop(|view| unsafe {
+        if auto_arranged(view) {
+            return None;
+        }
+        let list = items(view);
+        let out: Vec<Named> = list.iter().map(|(_, n)| n.clone()).collect();
+        release(list);
+        (!out.is_empty()).then_some(out)
+    })
+}
+
+/// Puts the icons that have a saved place back on it. Returns how many moved; `None` when auto-arrange is on or the
+/// desktop view is unreachable.
+pub fn place_named(saved: Vec<Named>) -> Option<usize> {
+    on_desktop(move |view| unsafe {
+        if auto_arranged(view) {
+            return None;
+        }
+        let list = items(view);
+        let current: Vec<Named> = list.iter().map(|(_, n)| n.clone()).collect();
+        let mut moved = 0;
+        for (i, x, y) in moves(&current, &saved) {
+            let p = list[i].0 as *const ITEMIDLIST;
+            if view.SelectAndPositionItems(1, &p, Some(&POINT { x, y }), SVSI_POSITIONITEM.0 as u32).is_ok() {
+                moved += 1;
+            }
+        }
+        release(list);
+        Some(moved)
+    })
+}
+
+/// « Tidy now » for the icons: all of them into a grid sorted by name, from `origin` (the desktop view's
+/// coordinates), `height` px tall, at the view's own icon spacing. Returns how many there are.
+pub fn tidy(origin: (i32, i32), height: i32) -> Option<usize> {
+    on_desktop(move |view| unsafe {
+        if auto_arranged(view) {
+            return None;
+        }
+        let mut spacing = POINT::default();
+        if view.GetSpacing(&mut spacing).is_err() || spacing.x <= 0 || spacing.y <= 0 {
+            return None;
+        }
+        let list = items(view);
+        let names: Vec<String> = list.iter().map(|(_, n)| n.name.clone()).collect();
+        for ((pidl, _), (x, y)) in list.iter().zip(grid(&names, origin, height, (spacing.x, spacing.y))) {
+            let p = *pidl as *const ITEMIDLIST;
+            let _ = view.SelectAndPositionItems(1, &p, Some(&POINT { x, y }), SVSI_POSITIONITEM.0 as u32);
+        }
+        let n = list.len();
+        release(list);
+        Some(n)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn icon(name: &str, x: i32, y: i32) -> Named {
+        Named { name: name.into(), x, y }
+    }
+
+    #[test]
+    fn icons_go_back_by_name_and_only_the_ones_that_moved() {
+        let saved = [icon("Chrome.lnk", 0, 0), icon("Notes.txt", 0, 100), icon("Chrome.lnk", 0, 200), icon("Gone.lnk", 500, 500)];
+        // Explorer re-flowed them; a new file appeared; the second Chrome shortcut is where it was saved.
+        let current = [icon("notes.txt", 300, 0), icon("New.pdf", 0, 0), icon("Chrome.lnk", 0, 100), icon("Chrome.lnk", 0, 200)];
+        assert_eq!(moves(&current, &saved), vec![(0, 0, 100), (2, 0, 0)]);
+        assert_eq!(moves(&saved, &saved), vec![]);
+    }
+
+    #[test]
+    fn the_tidy_grid_fills_columns_in_name_order() {
+        let names: Vec<String> = ["zoom", "Arc", "chrome", "Brave", "delta"].iter().map(|s| s.to_string()).collect();
+        // 250 px tall at 100 px a row: two rows per column, starting at (10, 900).
+        assert_eq!(grid(&names, (10, 900), 250, (80, 100)), vec![(170, 900), (10, 900), (90, 900), (10, 1000), (90, 1000)]);
+        // A height smaller than one row still gives one row.
+        assert_eq!(grid(&names[..2], (0, 0), 10, (80, 100)), vec![(80, 0), (0, 0)]);
+    }
 
     /// Live round trip on this PC's desktop: positions read, written back unchanged, read again (moves nothing).
     #[test]

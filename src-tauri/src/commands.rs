@@ -2215,10 +2215,16 @@ pub async fn setup_layouts_set(app: AppHandle, key: String, enabled: bool) -> Re
     crate::win32::setup_layouts::set_enabled(&app.state::<AppState>().db, &key, enabled)
 }
 
-/// « Tidy now »: (windows placed, windows open).
+/// « Tidy now »: (windows placed, windows open, desktop icons put in a grid when `icons` and they can be moved).
 #[tauri::command]
-pub async fn setup_layouts_tidy() -> Result<(usize, usize), String> {
-    blocking(|| Ok(crate::win32::setup_layouts::tidy())).await
+pub async fn setup_layouts_tidy(app: AppHandle, icons: Option<bool>) -> Result<(usize, usize, Option<usize>), String> {
+    blocking(move || Ok(crate::win32::setup_layouts::tidy_all(&app.state::<AppState>().db, icons.unwrap_or(false)))).await
+}
+
+/// Puts the desktop icons back where they were before the last « Tidy now ».
+#[tauri::command]
+pub async fn setup_layouts_undo_icons(app: AppHandle) -> Result<usize, String> {
+    blocking(move || crate::win32::setup_layouts::undo_icon_tidy(&app.state::<AppState>().db)).await
 }
 
 /// The smallest visible size each window accepts (`[hwnd, width, height, scale]`), so the popup can say which

@@ -18,7 +18,7 @@
 //! - `lucent://diag/threads`: which of Herzbar's threads use the CPU (`%APPDATA%\lucent\threads.txt`)
 //! - `lucent://updates/mode?quiet=1|0`, `lucent://updates/check` (quiet updates, `self_update`)
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub const SCHEME: &str = "herzbar";
 /// The former name's scheme keeps working (build 143): links written before the rename, and the helper session's.
@@ -306,8 +306,9 @@ fn perform(app: &AppHandle, action: Action) -> Result<(), String> {
             crate::win32::tile::summon()?;
         }
         Action::Tidy => {
-            std::thread::spawn(|| {
-                crate::win32::setup_layouts::tidy();
+            let h = app.clone();
+            std::thread::spawn(move || {
+                crate::win32::setup_layouts::tidy_all(&h.state::<crate::AppState>().db, true);
             });
         }
         Action::Arrange => {

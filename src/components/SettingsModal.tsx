@@ -2249,20 +2249,45 @@ function SetupLayoutRows() {
     <div data-testid="setup-layouts">
       <Row
         label="Windows follow the display setup"
-        hint={note ?? "Herzbar remembers where your windows sit on each set of displays and puts them back when that setup returns. Windows left off-screen are pulled back."}
+        hint={note ?? "Herzbar remembers where your windows and desktop icons sit on each set of displays and puts them back when that setup returns. Windows left off-screen are pulled back."}
       >
         <button
           type="button"
           data-testid="setup-tidy"
           className="lb-focus rounded-full border-none px-3 py-1 text-[12px]"
           style={{ background: "var(--lb-card)", color: "var(--lb-text)", cursor: "pointer" }}
-          onClick={() => void ipc.setupLayoutsTidy().then(([placed, open]) => setNote(`Tidied ${placed} of ${open} open windows.`)).catch((e) => setNote(errorMessage(e)))}
+          onClick={() => void ipc.setupLayoutsTidy(false).then(([placed, open]) => setNote(`Tidied ${placed} of ${open} open windows.`)).catch((e) => setNote(errorMessage(e)))}
         >
-          Tidy now
+          Tidy windows
+        </button>
+        <button
+          type="button"
+          data-testid="setup-tidy-icons"
+          className="lb-focus ms-1.5 rounded-full border-none px-3 py-1 text-[12px]"
+          style={{ background: "var(--lb-card)", color: "var(--lb-text)", cursor: "pointer" }}
+          title="Windows into grids and the desktop icons into a grid sorted by name on the main display"
+          onClick={() =>
+            void ipc
+              .setupLayoutsTidy(true)
+              .then(([placed, open, icons]) => setNote(`Tidied ${placed} of ${open} open windows${icons === null ? "; the desktop icons were left alone (auto arrange is on)" : ` and ${icons} desktop icons`}.`))
+              .catch((e) => setNote(errorMessage(e)))
+          }
+        >
+          Tidy windows and icons
+        </button>
+        <button
+          type="button"
+          data-testid="setup-undo-icons"
+          className="lb-focus ms-1.5 rounded-full border-none px-3 py-1 text-[12px]"
+          style={{ background: "var(--lb-card)", color: "var(--lb-text)", cursor: "pointer" }}
+          title="Put the desktop icons back where they were before the last tidy"
+          onClick={() => void ipc.setupLayoutsUndoIcons().then((n) => setNote(`${n} desktop icons put back.`)).catch((e) => setNote(errorMessage(e)))}
+        >
+          Undo icons
         </button>
       </Row>
       {setups.map((s) => (
-        <Row key={s.key} label={`${s.label}${s.current ? " (connected now)" : ""}`} hint={s.windows > 0 ? `${s.windows} windows remembered` : "Nothing remembered yet"}>
+        <Row key={s.key} label={`${s.label}${s.current ? " (connected now)" : ""}`} hint={s.windows + s.icons > 0 ? `${s.windows} windows and ${s.icons} desktop icons remembered` : "Nothing remembered yet"}>
           <Toggle
             label={`Window layout on ${s.label}`}
             checked={s.enabled}

@@ -484,6 +484,7 @@ pub fn run() {
             commands::setup_layouts_list,
             commands::setup_layouts_set,
             commands::setup_layouts_tidy,
+            commands::setup_layouts_undo_icons,
             commands::arrange_min_sizes,
             commands::bug_report_snapshot,
             commands::open_bug_report,

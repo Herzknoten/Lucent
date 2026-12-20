@@ -131,7 +131,8 @@ export const ipc = {
   arrangeGroupSummon: () => invoke<number>("arrange_group_summon"),
   setupLayoutsList: () => invoke<SetupLayout[]>("setup_layouts_list"),
   setupLayoutsSet: (key: string, enabled: boolean) => invoke<void>("setup_layouts_set", { key, enabled }),
-  setupLayoutsTidy: () => invoke<[number, number]>("setup_layouts_tidy"),
+  setupLayoutsTidy: (icons = false) => invoke<[number, number, number | null]>("setup_layouts_tidy", { icons }),
+  setupLayoutsUndoIcons: () => invoke<number>("setup_layouts_undo_icons"),
   /** `[hwnd, minWidth, minHeight, scale]` for each window that answers: the smallest visible size it accepts. */
   arrangeMinSizes: (hwnds: number[]) => invoke<[number, number, number, number][]>("arrange_min_sizes", { hwnds }),
   /** Moves each window onto its frame (a cell span of a grid over a screen); resolves to how many moved. */
@@ -669,6 +670,7 @@ export interface SetupLayout {
   label: string;
   enabled: boolean;
   windows: number;
+  icons: number;
   current: boolean;
 }
 
