@@ -7,6 +7,7 @@
  */
 import { AlignVerticalJustifyCenter, Camera, CameraOff, Contrast, Info, Monitor as MonitorIcon, Moon, RotateCcw, Settings, Sun } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc } from "../lib/ipc";
 import type { AlignPair, BrightnessSchedule, DisplayMonitor, DisplaysState, MonitorDetails } from "../lib/ipc";
@@ -366,6 +367,18 @@ function AlignCard({ state, busy, act }: { state: DisplaysState; busy: boolean; 
   const nudge = (by: number) => {
     if (picked && pair) void show(picked[0], picked[1], pair.markA, pair.markB + by);
   };
+  // The handle on the second line was dragged and let go: the mark follows by that many px.
+  const nudgeNow = useRef(nudge);
+  nudgeNow.current = nudge;
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    void listen<number>("align:dragged", (e) => nudgeNow.current(Math.round(e.payload))).then((un) => (gone ? un() : (off = un)));
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, []);
   const apply = () => {
     if (!picked || !pair) return;
     act(ipc.displayAlign(picked[0], picked[1], pair.markA, pair.markB));
@@ -403,7 +416,7 @@ function AlignCard({ state, busy, act }: { state: DisplaysState; busy: boolean; 
       {picked && (
         <div ref={box} tabIndex={0} className="lb-focus flex flex-col gap-1.5 rounded-md outline-none" onKeyDown={onKey} onWheel={(e) => nudge(e.deltaY > 0 ? 1 : -1)} data-testid="av-align-box">
           <span className="text-[11px] leading-snug lb-muted">
-            An amber line is on each screen at the edge they share. Move the one on {name(picked[1])} until both look like one straight line, then apply. Arrow keys or scroll move it 1 px, Shift 10 px.
+            An amber line is on each screen at the edge they share. Move the one on {name(picked[1])} until both look like one straight line, then apply. Drag the square handle on that line, or use the arrow keys or scroll for 1 px (Shift 10 px).
           </span>
           {pair && <span className="text-[10.5px] tabular-nums lb-faint">{`Line at ${pair.markB} of ${pair.lenB} px`}</span>}
           <div className="flex flex-wrap items-center gap-1">

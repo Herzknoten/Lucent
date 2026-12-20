@@ -2585,7 +2585,13 @@ pub async fn display_layout_restore(state: State<'_, AppState>) -> Result<(), St
 pub async fn display_align_guides(app: AppHandle, a: String, b: String, mark_a: Option<i32>, mark_b: Option<i32>) -> Result<crate::win32::displays::AlignPair, String> {
     let pair = blocking(move || crate::win32::displays::align_pair(&a, &b, mark_a.zip(mark_b))).await?;
     let lines = pair.lines.map(|[x, y, w, h]| crate::win32::display_align::Rect { x, y, w, h });
-    app.run_on_main_thread(move || crate::win32::align_guides::show(lines)).map_err(|e| e.to_string())?;
+    let page = app.clone();
+    app.run_on_main_thread(move || {
+        crate::win32::align_guides::show(lines, move |by| {
+            let _ = page.emit("align:dragged", by);
+        })
+    })
+    .map_err(|e| e.to_string())?;
     Ok(pair)
 }
 
