@@ -509,9 +509,9 @@ pub fn layout_snapshot() -> Vec<(String, SavedDisplay)> {
         .collect()
 }
 
-/// The connected displays by name, size and place, without the brightness and mode queries of `state()`: cheap
-/// enough to ask every few seconds (setup_layouts.rs). Names are picked the way `state()` picks them.
-pub fn setup_snapshot() -> Vec<SavedDisplay> {
+/// The connected displays (GDI device, then name, size and place), without the brightness and mode queries of
+/// `state()`: cheap enough to ask every few seconds (setup_layouts.rs). Names are picked the way `state()` picks them.
+pub fn setup_snapshot_devices() -> Vec<(String, SavedDisplay)> {
     let targets = targets();
     let (current, layout) = layout_now();
     current
@@ -521,9 +521,58 @@ pub fn setup_snapshot() -> Vec<SavedDisplay> {
             let target = targets.iter().find(|(d, _)| d.eq_ignore_ascii_case(device)).map(|(_, t)| t);
             let internal = target.is_some_and(|t| t.internal);
             let name = target.map(|t| t.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| if internal { "Built-in display".into() } else { device.trim_start_matches(r"\\.\").to_string() });
-            SavedDisplay { name, w: r.w, h: r.h, x: r.x, y: r.y }
+            (device.clone(), SavedDisplay { name, w: r.w, h: r.h, x: r.x, y: r.y })
         })
         .collect()
+}
+
+pub fn setup_snapshot() -> Vec<SavedDisplay> {
+    setup_snapshot_devices().into_iter().map(|(_, d)| d).collect()
+}
+
+/// True while a display change waits for « Keep » (its undo is armed): nothing else should move the displays.
+pub fn change_pending() -> bool {
+    PENDING.lock().is_some()
+}
+
+/// Pure. « DELL U2720QM y 0 -> -884 » for each display a restore moves.
+pub fn moves_text(now: &[(String, SavedDisplay)], after: &[(String, i32, i32)]) -> String {
+    let parts: Vec<String> = now
+        .iter()
+        .zip(after)
+        .filter(|((_, d), (_, x, y))| d.x != *x || d.y != *y)
+        .map(|((_, d), (_, x, y))| {
+            let mut bits = Vec::new();
+            if d.x != *x {
+                bits.push(format!("x {} -> {x}", d.x));
+            }
+            if d.y != *y {
+                bits.push(format!("y {} -> {y}", d.y));
+            }
+            format!("{} {}", d.name.trim(), bits.join(", "))
+        })
+        .collect();
+    parts.join("; ")
+}
+
+/// Puts a layout he kept back for good, by itself (build 194; Richard, 2026-12-20: after a restart or the monitors
+/// dropping off, the second screen was back at the top and he had to line it up again). No undo is armed: this is
+/// the layout he confirmed. `Ok(None)`: it is in place already, or is for other displays. Refused while another
+/// display change waits for « Keep ».
+pub fn restore_kept(saved: &[SavedDisplay]) -> Result<Option<String>, String> {
+    use super::display_align::{Rect, problem};
+    if change_pending() {
+        return Ok(None);
+    }
+    let now = setup_snapshot_devices();
+    let Some(after) = restore_plan(&now, saved) else { return Ok(None) };
+    let rects: Vec<Rect> = now.iter().zip(&after).map(|((_, d), (_, x, y))| Rect { x: *x, y: *y, w: d.w, h: d.h }).collect();
+    if let Some(why) = problem(&rects) {
+        return Err(why.to_string());
+    }
+    let text = moves_text(&now, &after);
+    set_positions_raw(&after)?;
+    Ok(Some(text))
 }
 
 /// Puts a saved layout back (checked, and undone after `REVERT_AFTER` unless confirmed).
@@ -657,6 +706,16 @@ mod tests {
     use super::{path_index, shift_for_primary, tidy_resolutions};
     use super::{SavedDisplay, restore_plan};
     use windows::Win32::Foundation::LUID;
+
+    #[test]
+    fn a_restore_says_which_display_moved_and_how() {
+        let d = |name: &str, x: i32, y: i32| SavedDisplay { name: name.into(), w: 100, h: 100, x, y };
+        let now = vec![("D1".to_string(), d("AW3423DWF", 0, 0)), ("D2".to_string(), d("DELL U2720QM", 3440, 0))];
+        let after = vec![("D1".to_string(), 0, 0), ("D2".to_string(), 3440, -884)];
+        assert_eq!(super::moves_text(&now, &after), "DELL U2720QM y 0 -> -884");
+        let both = vec![("D1".to_string(), 0, 0), ("D2".to_string(), 3450, -10)];
+        assert_eq!(super::moves_text(&now, &both), "DELL U2720QM x 3440 -> 3450, y 0 -> -10");
+    }
 
     #[test]
     fn path_found_by_adapter_and_target() {

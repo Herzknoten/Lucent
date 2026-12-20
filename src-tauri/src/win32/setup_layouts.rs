@@ -386,6 +386,35 @@ fn remember(db: &Db, setup: &str, label: &str) {
 // The watcher
 // ---------------------------------------------------------------------------------------------
 
+/// The display layout he kept for the displays connected now (`display_layouts`, written by « Keep » in the display
+/// panel), when they do not sit that way: put back, at most twice in ten minutes (a layout Windows will not hold must
+/// not be tried forever). True when the displays were moved: the watcher then waits for them to settle again.
+fn align_displays(db: &Db, tries: &mut Vec<Instant>) -> bool {
+    tries.retain(|t| t.elapsed() < Duration::from_secs(600));
+    if tries.len() >= 2 {
+        return false;
+    }
+    let now = displays::setup_snapshot();
+    let all: serde_json::Map<String, serde_json::Value> = match db.kv_get("display_layouts").and_then(|j| serde_json::from_str(&j).ok()) {
+        Some(all) => all,
+        None => return false,
+    };
+    let Some(kept) = all.get(&displays::layout_key(&now)).cloned().and_then(|v| serde_json::from_value::<Vec<displays::SavedDisplay>>(v).ok()) else { return false };
+    match displays::restore_kept(&kept) {
+        Ok(Some(moved)) => {
+            tries.push(Instant::now());
+            super::exit_log(&format!("display layout: put back saved alignment ({moved})"));
+            true
+        }
+        Ok(None) => false,
+        Err(why) => {
+            tries.push(Instant::now());
+            super::exit_log(&format!("display layout: saved alignment not put back ({why})"));
+            false
+        }
+    }
+}
+
 /// What the watcher compares from one look to the next: each monitor's rect and DPI (not its work area: Herzbar's
 /// own bar changes that) and the setup key, so a different monitor of the same size on the same port is a change.
 fn observe() -> (Vec<(R, u32)>, String, String) {
@@ -415,6 +444,7 @@ pub fn start(app: AppHandle) {
         let mut icons_owed = false;
         // (last seen in front, first seen in front) of a fullscreen app.
         let mut game: Option<(Instant, Instant)> = None;
+        let mut align_tries: Vec<Instant> = Vec::new();
         loop {
             std::thread::sleep(TICK);
             let Some(state) = app.try_state::<crate::AppState>() else { continue };
@@ -455,7 +485,12 @@ pub fn start(app: AppHandle) {
             }
             let key = seen.1.clone();
             if setup.is_none() && changed_at.is_none() {
-                // First look after start with the displays standing still: nothing is moved, the setup is noted.
+                // First look after start with the displays standing still. The displays go back to the layout he kept
+                // if they lost it; otherwise nothing is moved, the setup is noted.
+                if enabled(db, &key) && !super::dwm_guard::quiet() && align_displays(db, &mut align_tries) {
+                    changed_at = Some(Instant::now());
+                    continue;
+                }
                 remember(db, &key, &seen.2);
                 desktop = desktop_now();
                 last_saved = Some(places(&saved(db, &key, desktop)));
@@ -478,6 +513,11 @@ pub fn start(app: AppHandle) {
                 icons_owed = false;
                 if enabled(db, &key) {
                     if !still(&seen) {
+                        changed_at = Some(Instant::now());
+                        continue;
+                    }
+                    // The displays first: windows and icons then land on the corrected geometry, after it settled.
+                    if align_displays(db, &mut align_tries) {
                         changed_at = Some(Instant::now());
                         continue;
                     }
