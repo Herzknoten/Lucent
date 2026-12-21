@@ -40,7 +40,7 @@ export function healthIssues(input: HealthInput): HealthIssue[] {
     for (const f of input.sync.folders) {
       if (f.paused) continue;
       const name = f.label || f.id;
-      if (f.errors > 0 || f.state === "error") out.push({ id: `folder-error:${f.id}`, title: `Sync errors in ${name}`, detail: f.errors > 0 ? `${f.errors} item${f.errors === 1 ? "" : "s"} could not sync` : "The folder stopped with an error" });
+      if ((f.errors > 0 || f.state === "error") && !onlyOpenElsewhere(f)) out.push({ id: `folder-error:${f.id}`, title: `Sync errors in ${name}`, detail: f.errors > 0 ? `${f.errors} item${f.errors === 1 ? "" : "s"} could not sync` : "The folder stopped with an error" });
       const since = input.stalledSince[f.id];
       if (since !== undefined && input.nowMs - since >= STALL_MS) {
         out.push({ id: `folder-stuck:${f.id}`, title: `${name} looks stuck`, detail: `Syncing at ${Math.round(f.completion ?? 0)}% with no progress for ${Math.round((input.nowMs - since) / 60_000)} min` });
@@ -68,6 +68,15 @@ export function trackStalls(prev: Record<string, { pct: number; since: number }>
  * Herzbar does, leaves the tile without a click (build 198; Richard, 2026-12-20: after a start it only showed
  * healthy once he clicked it).
  */
+/**
+ * A folder whose one error is a file that another app holds open (a document open in Word): it syncs when he closes
+ * it, so it is no health item (build 208; on 2026-12-20 the tile went amber and back every few minutes while a pitch
+ * was open in Word). Only the first error's text is known, so two or more errors still count.
+ */
+export function onlyOpenElsewhere(f: { errors: number; state: string; errorText: string | null }): boolean {
+  return f.state !== "error" && f.errors === 1 && /being used by another process/i.test(f.errorText ?? "");
+}
+
 export function nextCheckMs(bad: boolean, badInARow: number): number {
   const steady = 5 * 60_000;
   return bad ? Math.min(steady, 15_000 * 2 ** Math.max(0, badInARow - 1)) : steady;

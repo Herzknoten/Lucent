@@ -2968,3 +2968,19 @@ html[data-window="sticky"] body {
     animation: none;
   }
 }
+
+/* One midline for the whole bar (build 208; Richard, 2026-12-20: the battery percentage sat lower than its icon, and
+   it looked off throughout). A line of text is centred by its line box, and in Segoe UI the digits and capitals sit
+   below the middle of that box, so text beside an icon read bottom-aligned. Every single line of text that sits in
+   a centred row is trimmed to its capitals (cap height to baseline): centring the box then centres the ink, with the
+   font's own metrics. Two-line stacks are left as they are (the pair is centred as one block), as is the sessions
+   count, a fixed-height chip. A trimmed box must not cut descenders, so those rows clip sideways only. */
+.lb-pill .lb-card .flex.items-center:not(.flex-col, .flex-col > *) > :where(span, div):not(:has(div, svg, img, canvas, button)):not(.lb-sessions-count),
+.lb-pill .lb-card .lb-readout > div > :only-child {
+  text-box: trim-both cap alphabetic;
+}
+.lb-pill .lb-card .flex.items-center:not(.flex-col, .flex-col > *) > .truncate:not(:has(div, svg, img, canvas, button)):not(.lb-sessions-count),
+.lb-pill .lb-card .lb-readout > div > .truncate:only-child {
+  overflow-x: clip;
+  overflow-y: visible;
+}

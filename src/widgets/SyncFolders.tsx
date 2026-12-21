@@ -6,6 +6,7 @@
 import { ChevronDown, ChevronUp, FolderOpen, GripVertical, Lock, Pause, Pin, Play, Plus, Presentation, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PanelHeader, PanelLinks, PanelSection } from "../components/ui";
+import { onlyOpenElsewhere } from "../lib/health";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useLocalState } from "../lib/hooks";
 import type { SyncthingDevice, SyncthingEdit, SyncthingFolder, SyncthingOverview } from "../types/lucent";
@@ -128,11 +129,16 @@ function Row({ f, busy, act, onEdit }: { f: SyncthingFolder; busy: boolean; act:
           <Tone tone={st.tone}>{st.text}</Tone>
           {checked && !f.edit ? ` · checked ${checked}` : ""}
         </div>
-        {f.errorText && (
-          <div className="truncate text-[10.5px]" style={{ color: "var(--lb-red)" }} title={f.errorText} data-testid="sync-folder-error">
-            {f.errorText}
-          </div>
-        )}
+        {f.errorText &&
+          (onlyOpenElsewhere(f) ? (
+            <div className="truncate text-[10.5px] lb-faint" title={f.errorText} data-testid="sync-folder-open-elsewhere">
+              1 file open in another app; it syncs when closed
+            </div>
+          ) : (
+            <div className="truncate text-[10.5px]" style={{ color: "var(--lb-red)" }} title={f.errorText} data-testid="sync-folder-error">
+              {f.errorText}
+            </div>
+          ))}
       </div>
       {!f.locked && (
         <>
