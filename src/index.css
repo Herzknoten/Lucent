@@ -2115,6 +2115,10 @@ html[data-blink="1"] .lb-stack-pulse {
   height: 18px;
   stroke-width: 1.78;
 }
+/* Charging: the bolt stands outside, left of the battery (build 207), on a canvas a third wider. */
+.lb-pill[data-full] [data-zone="4"] .lb-card svg.lb-glyph-battery[data-battery-charging] {
+  width: 24px;
+}
 .lb-pill[data-full] [data-zone="4"] .lb-caption,
 .lb-pill[data-full] [data-zone="4"] .lb-spark {
   display: none;

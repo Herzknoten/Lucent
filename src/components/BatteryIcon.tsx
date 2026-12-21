@@ -1,5 +1,5 @@
 /**
- * The battery mark, filled in proportion to the charge like the one in the Windows taskbar, with a bolt while it
+ * The battery mark, filled in proportion to the charge like the one in the Windows taskbar, with a bolt beside it while it
  * charges (build 200; Richard, 2026-12-20: « i also want a continuous battery icon just like how original windows is
  * like »). Before, three stock icons stood for under 30, 30 to 70 and over 70 percent.
  */
@@ -24,22 +24,17 @@ export function batteryIconFor(percent: number | null, charging: boolean): Lucid
   const have = made.get(key);
   if (have) return have;
   const width = batteryFill(whole);
-  const id = `lb-bat-${whole ?? "x"}-${charging ? 1 : 0}`;
   const Icon = forwardRef<SVGSVGElement, Props>(function BatteryIcon({ size = 24, strokeWidth = 2, ...rest }, ref) {
+    // Charging: the bolt stands to the left of the battery, outside it (build 207; Richard, 2026-12-20, after
+    // seeing it inside at the left). The mark is a third wider then, so the battery itself keeps its size.
+    const wide = charging ? 8 : 0;
+    const px = typeof size === "number" ? size : parseFloat(size) || 24;
     return (
-      <svg ref={ref} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" data-battery-fill={width} {...rest}>
-        {charging && (
-          <mask id={id}>
-            <rect x="0" y="0" width="24" height="24" fill="white" />
-            <path d="M11.5 5.5 7 12.6h4l-1.5 5.9 5.5-7.6h-4z" transform="translate(-3.8 3) scale(0.75)" fill="black" stroke="black" strokeWidth="3.4" />
-          </mask>
-        )}
-        <g mask={charging ? `url(#${id})` : undefined}>
-          <rect x="2" y="7" width="16" height="10" rx="2" />
-          <line x1="22" y1="11" x2="22" y2="13" />
-          {width > 0 && <rect x="4" y="9" width={width} height="6" rx="0.6" fill="currentColor" stroke="none" />}
-        </g>
-        {charging && <path d="M11.5 5.5 7 12.6h4l-1.5 5.9 5.5-7.6h-4z" transform="translate(-3.8 3) scale(0.75)" fill="currentColor" stroke="none" />}
+      <svg ref={ref} width={(px * (24 + wide)) / 24} height={px} viewBox={`${-wide} 0 ${24 + wide} 24`} fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" data-battery-fill={width} data-battery-charging={charging ? "" : undefined} {...rest}>
+        <rect x="2" y="7" width="16" height="10" rx="2" />
+        <line x1="22" y1="11" x2="22" y2="13" />
+        {width > 0 && <rect x="4" y="9" width={width} height="6" rx="0.6" fill="currentColor" stroke="none" />}
+        {charging && <path d="M11.5 5.5 7 12.6h4l-1.5 5.9 5.5-7.6h-4z" transform="translate(-13.3 1.2) scale(0.9)" fill="currentColor" stroke="none" />}
       </svg>
     );
   });

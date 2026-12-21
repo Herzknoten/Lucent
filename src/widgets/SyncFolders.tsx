@@ -105,7 +105,12 @@ function IconButton(props: { label: string; onClick: () => void; disabled?: bool
 
 function Row({ f, busy, act, onEdit }: { f: SyncthingFolder; busy: boolean; act: (what: () => Promise<unknown>) => void; onEdit: () => void }) {
   const st = folderState(f);
-  const last = ago(f.lastFileAt) ?? ago(f.lastScan);
+  // The line says when Syncthing last looked, not when a file last changed: an idle, healthy folder read « 8 h
+  // ago » and looked stale (build 207; Richard, 2026-12-20: « it says last updated 8 hrs ago but should be just
+  // now »). The last change is in the tooltip.
+  const checked = ago(f.lastScan);
+  const changed = ago(f.lastFileAt);
+  const detail = [f.edit ? editText(f.edit) : null, changed ? `Last file change ${changed}` : "No file change recorded"].filter(Boolean).join(" · ");
   return (
     <div
       className={`lb-row flex items-center gap-1.5 rounded-lg px-1.5 py-1 ${f.locked ? "" : "cursor-pointer"}`}
@@ -119,9 +124,9 @@ function Row({ f, busy, act, onEdit }: { f: SyncthingFolder; busy: boolean; act:
           {f.locked && <Lock size={11} className="shrink-0 lb-faint" aria-label="syncfit's folder: read only" />}
           <span className="truncate">{f.label}</span>
         </div>
-        <div className="truncate text-[11px] lb-muted" title={f.edit ? editText(f.edit) : undefined}>
+        <div className="truncate text-[11px] lb-muted" title={detail} data-testid="sync-folder-when">
           <Tone tone={st.tone}>{st.text}</Tone>
-          {last && !f.edit ? ` · ${last}` : ""}
+          {checked && !f.edit ? ` · checked ${checked}` : ""}
         </div>
         {f.errorText && (
           <div className="truncate text-[10.5px]" style={{ color: "var(--lb-red)" }} title={f.errorText} data-testid="sync-folder-error">
