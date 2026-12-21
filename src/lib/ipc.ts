@@ -336,6 +336,7 @@ export const ipc = {
   displaySetOrientation: (device: string, orientation: number) => invoke<void>("display_set_orientation", { device, orientation }),
   displaySetTopology: (topology: string) => invoke<void>("display_set_topology", { topology }),
   displaySetPrimary: (device: string) => invoke<void>("display_set_primary", { device }),
+  displayArrange: (places: [string, number, number][]) => invoke<void>("display_arrange", { places }),
   displaySetHdr: (device: string, on: boolean) => invoke<void>("display_set_hdr", { device, on }),
   displayDetach: (device: string) => invoke<void>("display_detach", { device }),
   stickyList: () => invoke<Sticky[]>("sticky_list"),

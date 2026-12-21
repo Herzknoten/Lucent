@@ -2552,6 +2552,12 @@ pub async fn display_align(a: String, b: String, mark_a: i32, mark_b: i32) -> Re
     blocking(move || crate::win32::displays::align(&a, &b, mark_a, mark_b)).await
 }
 
+/// « Arrange displays »: (device, x, y) for each display he moved in the diagram. Undone in 15 s unless kept.
+#[tauri::command]
+pub async fn display_arrange(places: Vec<(String, i32, i32)>) -> Result<(), String> {
+    blocking(move || crate::win32::displays::arrange(&places)).await
+}
+
 #[tauri::command]
 pub async fn display_set_primary(device: String) -> Result<(), String> {
     blocking(move || crate::win32::displays::set_primary(&device)).await

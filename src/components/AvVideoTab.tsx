@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc } from "../lib/ipc";
+import { relation, settle } from "../lib/displayArrange";
 import type { AlignPair, BrightnessSchedule, DisplayMonitor, DisplaysState, MonitorDetails } from "../lib/ipc";
 import { Disclosure, Divider, EmptyNote, GhostButton, PanelCard, Segmented, Select, SettingRow, SliderRow, Switch } from "./panelKit";
 
@@ -438,6 +439,121 @@ function AlignCard({ state, busy, act }: { state: DisplaysState; busy: boolean; 
   );
 }
 
+/**
+ * « Arrange displays » (build 213; Richard, 2026-12-18: a Windows equivalent of Dispa inside Herzbar): the displays
+ * as a diagram, each one dragged to where it really stands. A dragged display ends flush against a neighbour and
+ * snaps into line when close (lib/displayArrange.ts); the arrow keys move the picked one a pixel at a time. Nothing
+ * changes until « Apply », and the change is undone unless he keeps it, like every display change here.
+ */
+function ArrangeCard({ state, busy, act }: { state: DisplaysState; busy: boolean; act: (p: Promise<unknown>) => void }) {
+  const real = state.monitors;
+  const key = real.map((m) => `${m.device}:${m.x},${m.y},${m.width},${m.height}`).join("|");
+  const [draft, setDraft] = useState<Record<string, { x: number; y: number }>>({});
+  const [picked, setPicked] = useState<string | null>(null);
+  const drag = useRef<{ device: string; px: number; py: number; x: number; y: number } | null>(null);
+  // The displays changed under the diagram (applied, undone, plugged): start from what is there.
+  useEffect(() => setDraft({}), [key]);
+
+  const boxes = real.map((m) => ({ device: m.device, name: m.name, primary: m.primary, x: draft[m.device]?.x ?? m.x, y: draft[m.device]?.y ?? m.y, w: m.width, h: m.height }));
+  const [minX, minY] = [Math.min(...boxes.map((b) => b.x)), Math.min(...boxes.map((b) => b.y))];
+  const [maxX, maxY] = [Math.max(...boxes.map((b) => b.x + b.w)), Math.max(...boxes.map((b) => b.y + b.h))];
+  const WIDTH = 296;
+  const scale = Math.min(WIDTH / Math.max(1, maxX - minX), 150 / Math.max(1, maxY - minY));
+  const others = (device: string) => boxes.filter((b) => b.device !== device);
+  const place = (device: string, x: number, y: number, near: number) => {
+    const me = boxes.find((b) => b.device === device);
+    if (!me) return;
+    const to = settle({ x, y, w: me.w, h: me.h }, others(device), near);
+    setDraft((d) => ({ ...d, [device]: { x: to.x, y: to.y } }));
+  };
+  const moved = real.filter((m) => draft[m.device] && (draft[m.device].x !== m.x || draft[m.device].y !== m.y));
+  const sel = boxes.find((b) => b.device === picked) ?? null;
+  const onKey = (e: React.KeyboardEvent) => {
+    if (!sel) return;
+    const step = e.shiftKey ? 10 : 1;
+    const by = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (!by) return;
+    e.preventDefault();
+    // No snapping on the keys: a pixel is a pixel.
+    place(sel.device, sel.x + by[0], sel.y + by[1], 0);
+  };
+
+  return (
+    <PanelCard
+      testId="av-arrange"
+      icon={<MonitorIcon size={14} />}
+      title="Arrange displays"
+      actions={
+        <>
+          {moved.length > 0 && (
+            <GhostButton onClick={() => setDraft({})} testId="av-arrange-reset">
+              Reset
+            </GhostButton>
+          )}
+          <GhostButton
+            tone="accent"
+            disabled={busy || moved.length === 0 || state.pending > 0}
+            onClick={() => act(ipc.displayArrange(moved.map((m) => [m.device, draft[m.device].x, draft[m.device].y])))}
+            testId="av-arrange-apply"
+          >
+            Apply
+          </GhostButton>
+        </>
+      }
+    >
+      <div
+        tabIndex={0}
+        onKeyDown={onKey}
+        className="lb-focus relative mx-auto mt-2 touch-none select-none rounded-md outline-none"
+        style={{ width: (maxX - minX) * scale, height: (maxY - minY) * scale }}
+        data-testid="av-arrange-map"
+      >
+        {boxes.map((b) => (
+          <div
+            key={b.device}
+            data-testid="av-arrange-display"
+            data-picked={picked === b.device ? "" : undefined}
+            onPointerDown={(e) => {
+              if (busy || state.pending > 0) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              drag.current = { device: b.device, px: e.clientX, py: e.clientY, x: b.x, y: b.y };
+              setPicked(b.device);
+            }}
+            onPointerMove={(e) => {
+              const d = drag.current;
+              if (!d || d.device !== b.device) return;
+              // Close enough to a line to snap: 10 px on screen, whatever the diagram's scale.
+              place(b.device, d.x + (e.clientX - d.px) / scale, d.y + (e.clientY - d.py) / scale, 10 / scale);
+            }}
+            onPointerUp={() => (drag.current = null)}
+            onPointerCancel={() => (drag.current = null)}
+            className="absolute flex cursor-grab flex-col items-center justify-center overflow-hidden rounded-[4px] text-center"
+            style={{
+              left: (b.x - minX) * scale,
+              top: (b.y - minY) * scale,
+              width: b.w * scale,
+              height: b.h * scale,
+              background: picked === b.device ? "color-mix(in srgb, var(--lb-accent) 30%, transparent)" : "var(--lb-card)",
+              boxShadow: `inset 0 0 0 1px ${picked === b.device ? "var(--lb-accent)" : "var(--lb-card-border, rgba(255,255,255,0.25))"}`,
+            }}
+          >
+            <span className="w-full truncate px-1 text-[10.5px] font-semibold leading-tight">{b.name}</span>
+            <span className="text-[9.5px] leading-tight lb-ptext-2 tabular-nums">
+              {b.w}×{b.h}
+              {b.primary ? " · main" : ""}
+            </span>
+          </div>
+        ))}
+      </div>
+      <div className="mt-1.5 text-[11px] lb-ptext-2" data-testid="av-arrange-caption">
+        {sel
+          ? `${sel.name}: ${relation(sel, others(sel.device))} · at ${sel.x}, ${sel.y}. Arrow keys move it 1 px (Shift: 10).`
+          : "Drag a display to where it really stands. It snaps into line; nothing changes until Apply."}
+      </div>
+    </PanelCard>
+  );
+}
+
 function MonitorCard({ m, state, busy, act, setBrightness }: { m: DisplayMonitor; state: DisplaysState; busy: boolean; act: (p: Promise<unknown>) => void; setBrightness: (m: DisplayMonitor, v: number) => void }) {
   const { t } = useI18n();
   const res = `${m.width}x${m.height}`;
@@ -599,6 +715,7 @@ export function Displays({ open, openPage }: { open: boolean; openPage: (uri: st
       )}
       {header}
       {state && state.monitors.some((m) => m.brightnessId) && <BrightnessCard linkable={state.monitors.filter((m) => m.brightnessId).length > 1} linked={linked} setLinked={setLinked} />}
+      {state && state.monitors.length > 1 && <ArrangeCard state={state} busy={busy} act={act} />}
       {state && state.monitors.length > 1 && <AlignCard state={state} busy={busy} act={act} />}
       {state?.monitors.map((m) => <MonitorCard key={m.device} m={m} state={state} busy={busy} act={act} setBrightness={setBrightness} />)}
     </>

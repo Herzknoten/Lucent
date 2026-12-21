@@ -621,6 +621,46 @@ pub fn restore_kept(saved: &[SavedDisplay]) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+/// Pure. The layout after placing displays where the diagram has them: `places` are (device, x, y) for the ones that
+/// moved, the rest stay; everything is then shifted so the main display (the one at 0,0 now) is at 0,0 again, as
+/// Windows requires. `None` when nothing would move.
+pub fn arrange_plan(now: &[(String, SavedDisplay)], places: &[(String, i32, i32)]) -> Option<Vec<(String, i32, i32)>> {
+    let mut after: Vec<(String, i32, i32)> = now
+        .iter()
+        .map(|(dev, d)| places.iter().find(|(p, _, _)| p == dev).map_or((dev.clone(), d.x, d.y), |(_, x, y)| (dev.clone(), *x, *y)))
+        .collect();
+    let main = now.iter().position(|(_, d)| d.x == 0 && d.y == 0).unwrap_or(0);
+    let (dx, dy) = after.get(main).map_or((0, 0), |m| (m.1, m.2));
+    for a in &mut after {
+        a.1 -= dx;
+        a.2 -= dy;
+    }
+    now.iter().zip(&after).any(|((_, d), (_, x, y))| d.x != *x || d.y != *y).then_some(after)
+}
+
+/// « Arrange displays » (build 213; Richard, 2026-12-18: a Windows equivalent of Dispa in Herzbar): the displays go
+/// where he dragged them in the diagram. Checked like every layout (no overlap, none left apart), and undone after
+/// `REVERT_AFTER` unless he keeps it.
+pub fn arrange(places: &[(String, i32, i32)]) -> Result<(), String> {
+    use super::display_align::{Rect, problem};
+    if change_pending() {
+        return Err("keep or undo the last display change first".into());
+    }
+    let now = setup_snapshot_devices();
+    let after = arrange_plan(&now, places).ok_or("the displays already sit this way")?;
+    let rects: Vec<Rect> = now.iter().zip(&after).map(|((_, d), (_, x, y))| Rect { x: *x, y: *y, w: d.w, h: d.h }).collect();
+    if let Some(why) = problem(&rects) {
+        return Err(why.to_string());
+    }
+    let before: Vec<(String, i32, i32)> = now.iter().map(|(dev, d)| (dev.clone(), d.x, d.y)).collect();
+    set_positions_raw(&after)?;
+    super::exit_log(&format!("display layout arranged: {}", moves_text(&now, &after)));
+    arm(Box::new(move || {
+        let _ = set_positions_raw(&before);
+    }));
+    Ok(())
+}
+
 /// Puts a saved layout back (checked, and undone after `REVERT_AFTER` unless confirmed).
 pub fn restore(saved: &[SavedDisplay]) -> Result<(), String> {
     use super::display_align::{Rect, problem};
@@ -803,5 +843,18 @@ mod tests {
         let twins = vec![d("U2720QM", 3840, 2160, 0, 0), d("U2720QM", 3840, 2160, 3840, 300)];
         let now = vec![("a".to_string(), d("U2720QM", 3840, 2160, 0, 0)), ("b".to_string(), d("U2720QM", 3840, 2160, 3840, 0))];
         assert_eq!(restore_plan(&now, &twins), None);
+    }
+
+    #[test]
+    fn arranged_displays_keep_the_main_one_at_the_origin() {
+        let d = |name: &str, w, h, x, y| SavedDisplay { name: name.into(), w, h, x, y };
+        let now = vec![("D1".to_string(), d("aw", 3440, 1440, 0, 0)), ("D2".to_string(), d("dell", 2160, 3840, 3440, 0))];
+        // The second display dragged up by 884 px: only it moves.
+        assert_eq!(super::arrange_plan(&now, &[("D2".into(), 3440, -884)]), Some(vec![("D1".into(), 0, 0), ("D2".into(), 3440, -884)]));
+        // The main display dragged to the right of the other one: the other ends up at negative x, main stays at 0,0.
+        assert_eq!(super::arrange_plan(&now, &[("D1".into(), 5600, 0)]), Some(vec![("D1".into(), 0, 0), ("D2".into(), -2160, 0)]));
+        // Nothing moved, or an unknown device: no change to apply.
+        assert_eq!(super::arrange_plan(&now, &[("D2".into(), 3440, 0)]), None);
+        assert_eq!(super::arrange_plan(&now, &[("D9".into(), 1, 1)]), None);
     }
 }
