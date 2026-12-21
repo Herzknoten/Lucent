@@ -446,6 +446,7 @@ pub fn run() {
             commands::sticky_show_all,
             commands::disk_free,
             commands::health_note,
+            commands::layout_note,
             commands::window_layout_save,
             commands::window_layout_restore,
             commands::monitor_profile_save,

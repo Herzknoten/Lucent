@@ -353,6 +353,7 @@ export const ipc = {
   windowLayoutSave: (slot: "desk" | "away") => invoke<number>("window_layout_save", { slot }),
   windowLayoutRestore: (slot: "desk" | "away") => invoke<[number, number]>("window_layout_restore", { slot }),
   healthNote: (kinds: string[]) => invoke<void>("health_note", { kinds }),
+  layoutNote: (text: string) => invoke<void>("layout_note", { text }),
   diskFree: () => invoke<{ freeGb: number; totalGb: number }>("disk_free"),
   joinMeeting: (url: string) => invoke<void>("join_meeting", { url }),
   stickySetOnTop: (id: string, onTop: boolean) => invoke<Sticky[]>("sticky_set_on_top", { id, onTop }),

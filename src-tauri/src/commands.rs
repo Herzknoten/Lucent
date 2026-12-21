@@ -2804,6 +2804,18 @@ pub fn health_note(kinds: Vec<String>) {
     }
 }
 
+/// Diagnostic (build 209): the bar's own measurements of one tile (numbers and CSS keywords only), so an alignment
+/// seen on the real screen can be read from the log without a screenshot. A handful of lines per run at most.
+#[tauri::command]
+pub fn layout_note(text: String) {
+    static LEFT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(6);
+    if LEFT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) <= 0 {
+        return;
+    }
+    let text: String = text.chars().filter(|c| c.is_ascii_alphanumeric() || " .,:=-+%()/".contains(*c)).take(400).collect();
+    crate::win32::exit_log(&format!("layout: {text}"));
+}
+
 /// Window layouts (build 135): `slot` is "desk" or "away". Returns how many windows were saved.
 #[tauri::command]
 pub async fn window_layout_save(app: AppHandle, slot: String) -> Result<usize, String> {

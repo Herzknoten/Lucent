@@ -138,6 +138,42 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const percent = last?.batteryPercent ?? null;
   const charging = last?.charging ?? false;
   const BatIcon = batteryIconFor(percent, charging);
+  // Diagnostic (build 209): where the battery mark and its percentage really sit on this screen, once, to the log.
+  // Richard still saw the number low on 208 although the preview measured it centred.
+  const measured = useRef(false);
+  useEffect(() => {
+    if (preview || measured.current || percent === null) return;
+    const timer = window.setTimeout(() => {
+      const icon = ref.current?.querySelector<SVGSVGElement>("svg.lb-glyph-battery");
+      const label = icon?.nextElementSibling as HTMLElement | null;
+      const card = ref.current?.getBoundingClientRect();
+      if (!icon || !label || !card) return;
+      measured.current = true;
+      const [i, l, cs] = [icon.getBoundingClientRect(), label.getBoundingClientRect(), getComputedStyle(label)];
+      const probe = document.createElement("span");
+      probe.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+      label.appendChild(probe);
+      const baseline = probe.getBoundingClientRect().bottom;
+      probe.remove();
+      const ctx = document.createElement("canvas").getContext("2d");
+      let ink = NaN;
+      if (ctx) {
+        ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        const m = ctx.measureText(label.textContent ?? "0");
+        ink = baseline - (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
+      }
+      const mid = card.top + card.height / 2;
+      const n = (v: number) => v.toFixed(2);
+      const body = icon.querySelector("rect")?.getBoundingClientRect();
+      void ipc
+        .layoutNote(
+          `battery dpr=${window.devicePixelRatio} card h=${n(card.height)} icon box=${n(i.top + i.height / 2 - mid)} h=${n(i.height)} w=${n(i.width)} body=${body ? n(body.top + body.height / 2 - mid) : "-"} label box=${n(l.top + l.height / 2 - mid)} h=${n(l.height)} baseline=${n(baseline - mid)} ink=${n(ink - mid)} trim=${cs.getPropertyValue("text-box-trim")} edge=${cs.getPropertyValue("text-box-edge")} size=${cs.fontSize} lh=${cs.lineHeight} weight=${cs.fontWeight} display=${cs.display} charging=${charging}`,
+        )
+        .catch(() => undefined);
+    }, 8000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preview, percent === null]);
   // Build 160: a keyboard or mouse at 20% or less puts a red dot on the battery icon.
   const [lowAccessories, setLowAccessories] = useState<[string, number][]>([]);
   useEffect(() => {
