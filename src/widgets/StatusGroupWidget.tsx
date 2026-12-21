@@ -247,7 +247,9 @@ export function StatusGroupWidget({ span }: WidgetProps) {
             <span className="relative flex items-center gap-0.5" title={lowAccessories.length ? lowAccessories.map(([n, b]) => `${n}: ${b}%`).join("\n") : undefined}>
               {lowAccessories.length > 0 && <span data-testid="accessory-low-dot" className="absolute -end-0.5 -top-0.5 h-[6px] w-[6px] rounded-full" style={{ background: "var(--lb-red)" }} />}
               <BatIcon size={16} strokeWidth={2} className="lb-glyph-battery" style={{ color: charging || (percent ?? 100) <= 15 ? batteryColor(last ?? undefined) : undefined }} />
-              <span className={`${showPercent ? "" : "lb-caption "}text-[11px] font-semibold tabular-nums`}>{percent}%</span>
+              <span className={`${showPercent ? "" : "lb-caption "}font-semibold tabular-nums`} style={{ fontSize: "var(--lb-small, 11px)" }}>
+                {percent}%
+              </span>
             </span>
           )}
         </div>

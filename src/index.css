@@ -2110,14 +2110,17 @@ html[data-blink="1"] .lb-stack-pulse {
 /* Optical size: Lucide's battery body fills about 2/3 of its box while the Wi-Fi fan fills most of it, so at the same
    16 px the battery read smaller (Richard, 2026-12-09). At 18 px its body is about as wide as the Wi-Fi fan (13-14 px),
    as Segoe Fluent's battery glyph spans its whole 16 px em; the stroke is thinned to keep the same line weight. */
+/* 20 px since build 211: measured on the XPS, the body and the percentage's digits were both 8 px tall, so centred
+   and bottom-aligned looked the same and Richard read the pair as sharing a baseline. A body a little taller than
+   the digits brackets them, which is what reads as centred. */
 .lb-pill[data-full] [data-zone="4"] .lb-card svg.lb-glyph-battery {
-  width: 18px;
-  height: 18px;
-  stroke-width: 1.78;
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.6;
 }
 /* Charging: the bolt stands outside, left of the battery (build 207), on a canvas a third wider. */
 .lb-pill[data-full] [data-zone="4"] .lb-card svg.lb-glyph-battery[data-battery-charging] {
-  width: 24px;
+  width: 26.67px;
 }
 .lb-pill[data-full] [data-zone="4"] .lb-caption,
 .lb-pill[data-full] [data-zone="4"] .lb-spark {
