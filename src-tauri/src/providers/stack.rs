@@ -357,10 +357,7 @@ pub async fn todoist_close(token: &str, id: &str) -> R<()> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
         return Err("invalid task id".into());
     }
-    let resp = CLIENT
-        .post(format!("https://api.todoist.com/api/v1/tasks/{id}/close"))
-        .bearer_auth(token)
-        .send()
+    let resp = super::api_poller::send(CLIENT.post(format!("https://api.todoist.com/api/v1/tasks/{id}/close")).bearer_auth(token))
         .await
         .map_err(|e| format!("network error: {e}"))?;
     if resp.status().is_success() { Ok(()) } else { Err(format!("HTTP {}", resp.status().as_u16())) }
@@ -372,11 +369,7 @@ pub async fn todoist_quick_add(token: &str, text: &str) -> R<()> {
     if text.is_empty() || text.chars().count() > 500 {
         return Err("a task needs 1 to 500 characters".into());
     }
-    let resp = CLIENT
-        .post("https://api.todoist.com/api/v1/tasks/quick")
-        .bearer_auth(token)
-        .json(&json!({ "text": text }))
-        .send()
+    let resp = super::api_poller::send(CLIENT.post("https://api.todoist.com/api/v1/tasks/quick").bearer_auth(token).json(&json!({ "text": text })))
         .await
         .map_err(|e| format!("network error: {e}"))?;
     if resp.status().is_success() { Ok(()) } else { Err(format!("HTTP {}", resp.status().as_u16())) }

@@ -85,8 +85,41 @@ impl Ctx {
 // HTTP helpers
 // ---------------------------------------------------------------------------------------------
 
+/// The same client over IPv4 only (bound to 0.0.0.0, so IPv6 addresses are never tried).
+static CLIENT_V4: Lazy<Client> = Lazy::new(|| {
+    Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(concat!("Herzbar/", env!("CARGO_PKG_VERSION"), " (Windows)"))
+        .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+        .build()
+        .expect("build IPv4 HTTP client")
+});
+
+/// Sends `req`; when the connection itself cannot be made (refused, reset, a TLS handshake cut off), once more over
+/// IPv4 only. On the XPS, 2026-12-20, api.todoist.com reset every IPv6 TLS handshake while IPv4 answered, and the
+/// Todoist tile showed « network error » for as long as that lasted. Nothing has been sent when a connection fails,
+/// so a POST is not repeated.
+pub(crate) async fn send(req: RequestBuilder) -> Result<reqwest::Response, reqwest::Error> {
+    let again = req.try_clone().and_then(|r| r.build().ok());
+    match req.send().await {
+        Err(e) if e.is_connect() => match again {
+            Some(r) => {
+                static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                let host = r.url().host_str().unwrap_or("?").to_string();
+                let out = CLIENT_V4.execute(r).await;
+                if out.is_ok() && !TOLD.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    crate::win32::exit_log(&format!("network: {host} answered over IPv4 after the first connection failed (told once per run)"));
+                }
+                out
+            }
+            None => Err(e),
+        },
+        other => other,
+    }
+}
+
 pub(crate) async fn send_json(req: RequestBuilder) -> R<Value> {
-    let resp = req.send().await.map_err(|e| format!("network error: {e}"))?;
+    let resp = send(req).await.map_err(|e| format!("network error: {e}"))?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
