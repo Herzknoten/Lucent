@@ -1103,6 +1103,8 @@ export interface SyncthingFolder {
   edit: SyncthingEdit | null;
   /** Syncthing's first file error (« path: message ») when errors > 0. */
   errorText: string | null;
+  /** Every listed error is a file another app holds open. */
+  errorsOpenElsewhere?: boolean;
 }
 
 /** An open (or just closed) Office document whose edits Herzbar pushes through Syncthing (« Sync my edits »). */

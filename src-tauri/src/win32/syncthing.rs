@@ -187,6 +187,8 @@ pub struct Folder {
     pub edit: Option<Edit>,
     /// Syncthing's first file error here (« path: message »), with errors > 0.
     pub error_text: Option<String>,
+    /// Every listed error is a file another app holds open (a document open in Word): it syncs when closed.
+    pub errors_open_elsewhere: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -244,6 +246,7 @@ pub fn folder_row(cfg: &Value, status: Option<&Value>, stats: Option<&Value>, my
         auto_pause: auto && !owned_by_syncfit(&id),
         edit: None,
         error_text: None,
+        errors_open_elsewhere: false,
         id,
     }
 }
@@ -291,6 +294,7 @@ pub async fn overview(app: &AppHandle) -> R<Overview> {
         if row.errors > 0 {
             if let Ok(v) = call(Method::GET, &format!("/rest/folder/errors?folder={}", enc(&id)), None).await {
                 row.error_text = first_error(&v);
+                row.errors_open_elsewhere = all_open_elsewhere(&v);
             }
         }
         folders.push(row);
@@ -313,6 +317,12 @@ pub async fn overview(app: &AppHandle) -> R<Overview> {
         .collect();
     refresh_watch(app, &folders);
     Ok(Overview { folders, devices })
+}
+
+/// Pure: /rest/folder/errors lists something, and all of it is « being used by another process ».
+pub fn all_open_elsewhere(v: &Value) -> bool {
+    let Some(list) = v.get("errors").and_then(Value::as_array) else { return false };
+    !list.is_empty() && list.iter().all(|e| s(e, "error").to_lowercase().contains("being used by another process"))
 }
 
 /// Pure: « path: message » of the first entry of /rest/folder/errors.
@@ -1325,6 +1335,12 @@ mod tests {
         assert_eq!(first_error(&v).as_deref(), Some("Deck.pptx: permission denied"));
         assert_eq!(first_error(&json!({"errors": []})), None);
         assert_eq!(first_error(&json!({"errors": null})), None);
+        // The XPS, 2026-12-20: a pitch open in Word. Two such files are still nothing to act on; one real error is.
+        let open = "hashing: open C:\\x\\Pitch.docx: The process cannot access the file because it is being used by another process.";
+        assert!(all_open_elsewhere(&json!({"errors": [{"path": "Pitch.docx", "error": open}, {"path": "~$Pitch.docx", "error": open}]})));
+        assert!(!all_open_elsewhere(&json!({"errors": [{"path": "Pitch.docx", "error": open}, {"path": "Deck.pptx", "error": "permission denied"}]})));
+        assert!(!all_open_elsewhere(&json!({"errors": []})));
+        assert!(!all_open_elsewhere(&json!({"errors": null})));
     }
 
     #[test]

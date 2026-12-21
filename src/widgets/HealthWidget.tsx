@@ -6,7 +6,7 @@
 import { Activity, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
-import { healthIssues, nextCheckMs, trackStalls, type HealthIssue } from "../lib/health";
+import { confirmed, healthIssues, nextCheckMs, trackStalls, type HealthIssue } from "../lib/health";
 import { errorMessage, ipc } from "../lib/ipc";
 import { usePreview } from "../lib/hooks";
 import type { WidgetProps } from "../types/lucent";
@@ -18,6 +18,7 @@ export function HealthWidget({ span }: WidgetProps) {
   const [issues, setIssues] = useState<HealthIssue[]>([]);
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
   const logged = useRef<string | null>(null);
+  const seenErrors = useRef<string[]>([]);
   const stalls = useRef<Record<string, { pct: number; since: number }>>({});
 
   const check = async () => {
@@ -29,7 +30,9 @@ export function HealthWidget({ span }: WidgetProps) {
     ]);
     stalls.current = trackStalls(stalls.current, sync, nowMs);
     const stalledSince = Object.fromEntries(Object.entries(stalls.current).map(([id, s]) => [id, s.since]));
-    const found = healthIssues({ sync, syncError, disk, stalledSince, nowMs });
+    const all = confirmed(healthIssues({ sync, syncError, disk, stalledSince, nowMs }), seenErrors.current);
+    seenErrors.current = all.seen;
+    const found = all.issues;
     setIssues(found);
     // One log line per change of state, kinds only.
     const kinds = found.map((i) => i.id.split(":")[0]);
@@ -38,7 +41,8 @@ export function HealthWidget({ span }: WidgetProps) {
       void ipc.healthNote(kinds).catch(() => undefined);
     }
     setCheckedAt(nowMs);
-    return found.length > 0;
+    // A folder error seen for the first time is looked at again shortly before it counts.
+    return found.length > 0 || all.pending;
   };
   useEffect(() => {
     if (preview) return;

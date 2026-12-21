@@ -73,8 +73,20 @@ export function trackStalls(prev: Record<string, { pct: number; since: number }>
  * it, so it is no health item (build 208; on 2026-12-20 the tile went amber and back every few minutes while a pitch
  * was open in Word). Only the first error's text is known, so two or more errors still count.
  */
-export function onlyOpenElsewhere(f: { errors: number; state: string; errorText: string | null }): boolean {
-  return f.state !== "error" && f.errors === 1 && /being used by another process/i.test(f.errorText ?? "");
+export function onlyOpenElsewhere(f: { errors: number; state: string; errorText: string | null; errorsOpenElsewhere?: boolean }): boolean {
+  if (f.state === "error" || f.errors < 1) return false;
+  // The backend read the whole list (build 210); before that only the first error's text was known.
+  return f.errorsOpenElsewhere ?? (f.errors === 1 && /being used by another process/i.test(f.errorText ?? ""));
+}
+
+/**
+ * Pure. Folder errors count once they were there on two looks in a row: Syncthing reports a count a moment before
+ * its error list is readable, and a file busy for one scan is gone on the next (the tile still flipped once on
+ * 2026-12-20 with a document open in Word). `before` holds the ids of the folder errors seen last time.
+ */
+export function confirmed(found: HealthIssue[], before: string[]): { issues: HealthIssue[]; seen: string[]; pending: boolean } {
+  const fresh = (i: HealthIssue) => i.id.startsWith("folder-error:") && !before.includes(i.id);
+  return { issues: found.filter((i) => !fresh(i)), seen: found.filter((i) => i.id.startsWith("folder-error:")).map((i) => i.id), pending: found.some(fresh) };
 }
 
 export function nextCheckMs(bad: boolean, badInARow: number): number {
