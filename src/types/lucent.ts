@@ -853,7 +853,10 @@ export interface TelemetrySample {
   netDownBps: number;
   hasBattery: boolean;
   batteryPercent: number | null;
+  /** The battery is filling. */
   charging: boolean;
+  /** On mains power; with `charging` false, a charge limit is holding the battery. Absent before build 214. */
+  onAc?: boolean;
   diskFreeGb: number;
   diskTotalGb: number;
   keyboardLayout: string;

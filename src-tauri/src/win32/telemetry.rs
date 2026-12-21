@@ -63,7 +63,10 @@ pub struct TelemetrySample {
     pub net_down_bps: f64,
     pub has_battery: bool,
     pub battery_percent: Option<u8>,
+    /// The battery is filling. Not the same as `on_ac`: plugged in with a charge limit holding it is not charging.
     pub charging: bool,
+    /// On mains power.
+    pub on_ac: bool,
     pub disk_free_gb: f64,
     pub disk_total_gb: f64,
     pub keyboard_layout: String,
@@ -331,15 +334,36 @@ pub fn disk() -> (f64, f64) {
     (free as f64 / gb, total as f64 / gb)
 }
 
-fn battery() -> (bool, Option<u8>, bool) {
+/// Pure. The charging state to show, given what was shown and what Windows says now (build 214). Plugging in or
+/// out shows at once. While plugged in, Windows' « charging » bit can lag or flap for a moment when a charge limit
+/// starts or stops holding the battery, so bolt and plug swap only once the new reading has held for `HOLD` samples
+/// in a row. `streak` counts the samples that disagreed with what is shown.
+pub fn charging_shown(shown: (bool, bool), now: (bool, bool), streak: &mut u8) -> (bool, bool) {
+    const HOLD: u8 = 3;
+    let now = (now.0, now.0 && now.1);
+    if now == shown || now.0 != shown.0 {
+        *streak = 0;
+        return now;
+    }
+    *streak += 1;
+    if *streak >= HOLD {
+        *streak = 0;
+        return now;
+    }
+    shown
+}
+
+/// Battery present, percent, on mains power, charging (BatteryFlag 8). On mains and not charging is its own state:
+/// a charge limit (Dell, the firmware or Windows' smart charging) holds the battery (Richard, 2026-12-21).
+fn battery() -> (bool, Option<u8>, bool, bool) {
     let mut status = SYSTEM_POWER_STATUS::default();
     if unsafe { GetSystemPowerStatus(&mut status) }.is_err() {
-        return (false, None, false);
+        return (false, None, false, false);
     }
     // BatteryFlag 128 = no system battery, 255 = unknown.
     let has_battery = status.BatteryFlag != 128 && status.BatteryFlag != 255;
     let percent = if has_battery && status.BatteryLifePercent <= 100 { Some(status.BatteryLifePercent) } else { None };
-    (has_battery, percent, status.ACLineStatus == 1)
+    (has_battery, percent, status.ACLineStatus == 1, has_battery && status.BatteryFlag & 8 != 0)
 }
 
 /// One installed keyboard in the Keyboard tile's list.
@@ -786,6 +810,8 @@ pub fn start(app: AppHandle) {
             let mut pdh: Option<Pdh> = None;
             let gpu = gpu_adapter();
             let mut tick: u64 = 0;
+            let mut power_shown = (false, false);
+            let mut power_streak = 0u8;
             loop {
                 // Wildcard counters list the instances alive when added: rebuild now and then so
                 // GPU engines of apps started later are counted.
@@ -810,7 +836,9 @@ pub fn start(app: AppHandle) {
                 }
                 let (ram_used, ram_total, ram_pct) = memory();
                 let (up, down) = net.sample();
-                let (has_battery, battery_percent, charging) = battery();
+                let (has_battery, battery_percent, on_ac_now, charging_now) = battery();
+                power_shown = charging_shown(power_shown, (on_ac_now, charging_now), &mut power_streak);
+                let (on_ac, charging) = power_shown;
                 let sample = TelemetrySample {
                     ts: chrono::Utc::now().timestamp_millis(),
                     cpu_percent: cpu.sample(),
@@ -823,6 +851,7 @@ pub fn start(app: AppHandle) {
                     has_battery,
                     battery_percent,
                     charging,
+                    on_ac,
                     disk_free_gb: disk_cache.0,
                     disk_total_gb: disk_cache.1,
                     keyboard_layout: sentinel::keyboard_label(),
@@ -1342,5 +1371,30 @@ mod network_tests {
         println!("network: {kind} {name:?}");
         assert!(matches!(kind, "ethernet" | "wifi" | "disconnected"));
         assert_eq!(kind == "disconnected", name.is_none());
+    }
+}
+
+#[cfg(test)]
+mod charging_tests {
+    use super::charging_shown;
+
+    #[test]
+    fn plug_and_bolt_swap_only_after_the_reading_holds_but_the_cable_shows_at_once() {
+        let mut streak = 0;
+        // Plugged in: shown at once, charging.
+        let mut shown = charging_shown((false, false), (true, true), &mut streak);
+        assert_eq!(shown, (true, true));
+        // A charge limit starts holding: one stray sample changes nothing, three in a row do.
+        shown = charging_shown(shown, (true, false), &mut streak);
+        assert_eq!(shown, (true, true));
+        shown = charging_shown(shown, (true, true), &mut streak);
+        assert_eq!((shown, streak), ((true, true), 0));
+        for expect in [(true, true), (true, true), (true, false)] {
+            shown = charging_shown(shown, (true, false), &mut streak);
+            assert_eq!(shown, expect);
+        }
+        // Unplugged: at once, and a charging bit without mains never counts as charging.
+        shown = charging_shown(shown, (false, true), &mut streak);
+        assert_eq!(shown, (false, false));
     }
 }

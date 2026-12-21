@@ -207,6 +207,7 @@ export function sampleTelemetry(): TelemetrySample[] {
     hasBattery: true,
     batteryPercent: 81,
     charging: false,
+    onAc: false,
     diskFreeGb: 1281,
     diskTotalGb: 1863,
     keyboardLayout: "ENG",

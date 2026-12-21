@@ -366,7 +366,7 @@ export function BatteryPanel({
   const last = history[history.length - 1];
   const percent = details?.percent ?? last?.batteryPercent ?? null;
   const charging = details?.charging ?? last?.charging ?? false;
-  const onAc = details?.onAc ?? charging;
+  const onAc = details?.onAc ?? last?.onAc ?? charging;
   const state = batteryState(percent, onAc, charging);
   const left = details?.secondsLeft ?? null;
   const [range, setRange] = useGraphRange("battery");
@@ -472,7 +472,7 @@ export function BatteryPanel({
 }
 
 function batteryIcon(s: TelemetrySample): LucideIcon {
-  return batteryIconFor(s.batteryPercent, !!s.charging);
+  return batteryIconFor(s.batteryPercent, !!s.charging, !!s.onAc && !s.charging);
 }
 
 /** Network tile: the connection it measures (Wi-Fi, Ethernet or offline), icon + tooltip. */

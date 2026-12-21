@@ -137,7 +137,10 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const netText = networkType === "ethernet" ? adapter ?? "Ethernet" : networkType === "disconnected" ? t("network.offline") : adapter ?? t("toggle.wifi");
   const percent = last?.batteryPercent ?? null;
   const charging = last?.charging ?? false;
-  const BatIcon = batteryIconFor(percent, charging);
+  // Plugged in, not charging (a charge limit holds it): its own mark, a plug, in the plain colour (build 214).
+  const plugged = !charging && (last?.onAc ?? false);
+  const BatIcon = batteryIconFor(percent, charging, plugged);
+  const powerState = charging ? "charging" : plugged ? "plugged" : "battery";
   // Diagnostic (build 209): where the battery mark and its percentage really sit on this screen, once, to the log.
   // Richard still saw the number low on 208 although the preview measured it centred.
   const measured = useRef(false);
@@ -167,7 +170,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
       const body = icon.querySelector("rect")?.getBoundingClientRect();
       void ipc
         .layoutNote(
-          `battery dpr=${window.devicePixelRatio} card h=${n(card.height)} icon box=${n(i.top + i.height / 2 - mid)} h=${n(i.height)} w=${n(i.width)} body=${body ? n(body.top + body.height / 2 - mid) : "-"} label box=${n(l.top + l.height / 2 - mid)} h=${n(l.height)} baseline=${n(baseline - mid)} ink=${n(ink - mid)} trim=${cs.getPropertyValue("text-box-trim")} edge=${cs.getPropertyValue("text-box-edge")} size=${cs.fontSize} lh=${cs.lineHeight} weight=${cs.fontWeight} display=${cs.display} charging=${charging}`,
+          `battery dpr=${window.devicePixelRatio} card h=${n(card.height)} icon box=${n(i.top + i.height / 2 - mid)} h=${n(i.height)} w=${n(i.width)} body=${body ? n(body.top + body.height / 2 - mid) : "-"} label box=${n(l.top + l.height / 2 - mid)} h=${n(l.height)} baseline=${n(baseline - mid)} ink=${n(ink - mid)} trim=${cs.getPropertyValue("text-box-trim")} edge=${cs.getPropertyValue("text-box-edge")} size=${cs.fontSize} lh=${cs.lineHeight} weight=${cs.fontWeight} display=${cs.display} charging=${charging} state=${powerState}`,
         )
         .catch(() => undefined);
     }, 8000);
@@ -190,7 +193,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
     void ipc.openTarget(uri).catch(() => undefined);
   };
   const radio = (key: "wifi" | "bluetooth") => ({ on: state(key), busy: busy === key, onToggle: () => void toggle(key) });
-  const title = [netText, audio.available ? (audio.muted ? t("volume.mute") : `${audio.volume}%`) : null, percent !== null ? `${percent}%${charging ? " ⚡" : ""}` : null].filter(Boolean).join(" · ");
+  const title = [netText, audio.available ? (audio.muted ? t("volume.mute") : `${audio.volume}%`) : null, percent !== null ? `${percent}%${charging ? " ⚡" : plugged ? " · plugged in, not charging" : ""}` : null].filter(Boolean).join(" · ");
 
   return (
     <>
@@ -244,7 +247,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
             </span>
           )}
           {percent !== null && (
-            <span className="relative flex items-center gap-0.5" title={lowAccessories.length ? lowAccessories.map(([n, b]) => `${n}: ${b}%`).join("\n") : undefined}>
+            <span className="relative flex items-center gap-0.5" title={[plugged ? "Plugged in, not charging (a charge limit is holding the battery)" : null, ...lowAccessories.map(([n, b]) => `${n}: ${b}%`)].filter(Boolean).join("\n") || undefined}>
               {lowAccessories.length > 0 && <span data-testid="accessory-low-dot" className="absolute -end-0.5 -top-0.5 h-[6px] w-[6px] rounded-full" style={{ background: "var(--lb-red)" }} />}
               <BatIcon size={16} strokeWidth={2} className="lb-glyph-battery" style={{ color: charging || (percent ?? 100) <= 15 ? batteryColor(last ?? undefined) : undefined }} />
               <span className={`${showPercent ? "" : "lb-caption "}font-semibold tabular-nums`} style={{ fontSize: "var(--lb-small, 11px)" }}>
@@ -376,7 +379,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
                   onClick={() => setPage("battery")}
                 >
                   <BatIcon size={15} style={{ color: charging ? "var(--lb-green)" : undefined }} />
-                  {percent}% · {batteryState(percent, charging, charging).toLowerCase()}
+                  {percent}% · {batteryState(percent, charging || plugged, charging).toLowerCase()}
                   <ChevronRight size={12} className="opacity-70" />
                 </button>
               )}
