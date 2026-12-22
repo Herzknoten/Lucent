@@ -22,7 +22,7 @@ import {
   WifiOff,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { BluetoothView, WifiView } from "../components/SystemMenu";
 import { BarReadout, RangePicker, useBarZone, PANEL_WIDTH, PanelGraph, AxisGraph, rangeStart, PanelHeader, PanelLinks, PanelMirrorGraph, PanelRow, PanelSection, Popover, ProgressBar, Sparkline, StableValue, WidgetCard, usageColor } from "../components/ui";
 import { useI18n, type Translate, type TranslationKey } from "../i18n";
@@ -585,6 +585,20 @@ function MonitorBlock(props: { icon: LucideIcon; color: string; title: string; v
   );
 }
 
+/** One line of the sensors list; a reading the PC does not give is faint words, never an empty value. */
+function SensorRow({ name, value, color, title }: { name: string; value: string; color?: string; title?: string }) {
+  const missing = value === "not reported";
+  return (
+    <li className="flex items-center gap-2 text-[11.5px]" title={title}>
+      <span className="min-w-0 flex-1 truncate lb-muted">{name}</span>
+      <span className={`shrink-0 tabular-nums ${missing ? "lb-faint" : "font-semibold"}`} style={missing ? undefined : { color }}>{value}</span>
+    </li>
+  );
+}
+
+/** « NVIDIA GeForce RTX 5070 Laptop GPU » → « RTX 5070 »: with two GPUs the full names hid which reading a row is. */
+const shortGpu = (name: string) => name.replace(/\((R|TM)\)/gi, "").replace(/\b(NVIDIA|GeForce|Intel|AMD|Radeon|Laptop|GPU|Graphics)\b/gi, "").replace(/\s+/g, " ").trim() || name;
+
 const CHART_W = 168;
 
 /** « Libérer la RAM »: trims other apps' working sets (not the foreground app); shows what was freed. */
@@ -632,6 +646,10 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
   if (!last) return <div className="py-6 text-center text-[12px] lb-muted">{t("common.loading")}</div>;
   const cores = details?.cores ?? [];
   const temps = details?.temps ?? [];
+  const gpus = details?.gpus ?? [];
+  const warmest = [...temps.map((z) => z.celsius), ...gpus.flatMap((g) => g.tempC ?? [])];
+  const hottest = warmest.length > 0 ? Math.max(...warmest) : null;
+  const gpuLoad = (g: (typeof gpus)[number]) => g.load ?? (last.gpuPercent === null ? null : gpus.length === 1 ? last.gpuPercent : 0);
   const topMax = details?.topMemory[0]?.bytes ?? 1;
   return (
     <div data-testid="system-monitor">
@@ -657,6 +675,24 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
             <ClearRamButton />
           </div>
         </MonitorBlock>
+        {details && (
+          <MonitorBlock icon={Thermometer} color="var(--lb-amber)" title="Temperatures and fans" value={hottest === null ? "" : `${Math.round(hottest)}°C`} wide>
+            <ul className="grid grid-cols-2 gap-x-3 gap-y-1" data-testid="monitor-temps">
+              {temps.map((z, i) => (
+                <SensorRow key={`${z.name}-${i}`} name={z.name} value={`${Math.round(z.celsius)}°C`} color={tempColor(z.celsius, 80, 95)} />
+              ))}
+              {gpus.map((g, i) => (
+                <Fragment key={`gpu-${i}`}>
+                  <SensorRow name={gpus.length > 1 ? shortGpu(g.name) : "GPU"} title={g.name} value={g.tempC === null ? "not reported" : `${Math.round(g.tempC)}°C`} color={g.tempC === null ? undefined : tempColor(g.tempC, 80, 95)} />
+                  <SensorRow name={gpus.length > 1 ? `${shortGpu(g.name)} load` : "GPU load"} title={g.name} value={((load) => (load === null ? "not reported" : formatPercent(load)))(gpuLoad(g))} />
+                  {g.fanRpm !== null && <SensorRow name={gpus.length > 1 ? `${shortGpu(g.name)} fan` : "GPU fan"} title={g.name} value={g.fanRpm === 0 ? "stopped" : `${g.fanRpm.toLocaleString()} rpm`} />}
+                </Fragment>
+              ))}
+              {!gpus.some((g) => g.fanRpm !== null) && <SensorRow name="Fan" title="This PC does not report its fan speed to Windows" value="not reported" />}
+            </ul>
+            {temps.length === 0 && <div className="mt-1 text-[10.5px] lb-faint">This PC reports no temperature zones to Windows.</div>}
+          </MonitorBlock>
+        )}
         {last.gpuPercent !== null && (
           <MonitorBlock icon={Gpu} color="var(--lb-green)" title={details?.gpuName ?? t("metric.gpu")} value={formatPercent(last.gpuPercent)}>
             <AxisGraph values={gpu} width={CHART_W} height={34} color="var(--lb-green)" max={100} from={rangeStart(range)} />
@@ -700,18 +736,6 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
             <div className="text-[11px] lb-faint">{t("common.loading")}</div>
           )}
         </MonitorBlock>
-        {temps.length > 0 && (
-          <MonitorBlock icon={Thermometer} color="var(--lb-amber)" title={t("monitor.temps")} value={`${Math.round(temps[0].celsius)}°C`} wide>
-            <ul className="grid grid-cols-2 gap-x-3 gap-y-1" data-testid="monitor-temps">
-              {temps.map((z, i) => (
-                <li key={`${z.name}-${i}`} className="flex items-center gap-2 text-[11.5px]">
-                  <span className="min-w-0 flex-1 truncate lb-muted">{z.name}</span>
-                  <span className="shrink-0 font-semibold tabular-nums" style={{ color: tempColor(z.celsius, 80, 95) }}>{Math.round(z.celsius)}°C</span>
-                </li>
-              ))}
-            </ul>
-          </MonitorBlock>
-        )}
         <MonitorBlock icon={HardDrive} color="var(--lb-accent)" title={t("monitor.disks")} value="" wide>
           <ul className="flex flex-col gap-1.5">
             {(details?.drives ?? [{ root: "", freeGb: last.diskFreeGb, totalGb: last.diskTotalGb }]).map((d) => {

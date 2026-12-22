@@ -822,6 +822,8 @@ export interface SystemDetails {
   drives: { root: string; freeGb: number; totalGb: number; tempC?: number | null }[];
   /** Thermal zones under their firmware names, hottest first. */
   temps?: { name: string; celsius: number }[];
+  /** Every GPU; `tempC` and `fanRpm` only when its driver reports them. Absent before build 215. */
+  gpus?: { name: string; load: number | null; tempC: number | null; fanRpm: number | null }[];
   gpuName: string | null;
 }
 

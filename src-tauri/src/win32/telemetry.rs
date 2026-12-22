@@ -904,6 +904,8 @@ const DRIVE_FIXED: u32 = 3;
 
 static CORES: Lazy<Mutex<Vec<f64>>> = Lazy::new(|| Mutex::new(Vec::new()));
 static ZONES: Lazy<Mutex<Vec<TempReading>>> = Lazy::new(|| Mutex::new(Vec::new()));
+/// Load per adapter from the last GPU collection, keyed by the LUID as the counters write it (lower case).
+static GPU_LOADS: Lazy<Mutex<std::collections::HashMap<String, f64>>> = Lazy::new(|| Mutex::new(std::collections::HashMap::new()));
 
 /// PDH queries owned by the telemetry thread (rate counters need the previous sample). Two of them (perf,
 /// 2026-12-09): the GPU engine wildcard has hundreds of instances and made every 1 Hz collection costly, so it has its
@@ -962,7 +964,10 @@ impl Pdh {
             return (None, None, Vec::new(), Vec::new());
         }
         let gpu_ok = with_gpu && unsafe { PdhCollectQueryData(self.gpu_query) } == 0;
-        let gpu = self.gpu.filter(|_| gpu_ok).map(|c| pdh_array(c, PDH_FMT_DOUBLE)).filter(|v| !v.is_empty()).map(|v| gpu_busy(&v));
+        let gpu = self.gpu.filter(|_| gpu_ok).map(|c| pdh_array(c, PDH_FMT_DOUBLE)).filter(|v| !v.is_empty()).map(|v| {
+            *GPU_LOADS.lock() = gpu_loads(&v);
+            gpu_busy(&v)
+        });
         let read = |c: Option<PDH_HCOUNTER>| c.filter(|_| gpu_ok).map(|c| pdh_array(c, FMT_DOUBLE_NOCAP));
         let vram = read(self.vram).and_then(|dedicated| adapter_memory(dedicated, if integrated { read(self.vram_shared).unwrap_or_default() } else { Vec::new() }));
         let cores = self.cores.map(|c| per_core(pdh_array(c, PDH_FMT_DOUBLE))).unwrap_or_default();
@@ -1012,6 +1017,92 @@ fn gpu_busy(instances: &[(String, f64)]) -> f64 {
         *engines.entry(engine).or_default() += value;
     }
     engines.into_values().fold(0.0, f64::max).clamp(0.0, 100.0)
+}
+
+/// The adapter an engine instance belongs to: `luid_0x00000000_0x0000d1c3`, lower case.
+fn instance_luid(name: &str) -> Option<String> {
+    let rest = &name[name.find("luid_")?..];
+    Some(rest[..rest.find("_phys_")?].to_ascii_lowercase())
+}
+
+/// `gpu_busy` for each adapter on its own (a laptop can have an integrated and a separate GPU).
+fn gpu_loads(instances: &[(String, f64)]) -> std::collections::HashMap<String, f64> {
+    let mut per: std::collections::HashMap<String, Vec<(String, f64)>> = std::collections::HashMap::new();
+    for (name, value) in instances {
+        if let Some(luid) = instance_luid(name) {
+            per.entry(luid).or_default().push((name.clone(), *value));
+        }
+    }
+    per.into_iter().map(|(luid, list)| (luid, gpu_busy(&list))).collect()
+}
+
+/// Pure. What the display driver says about its GPU: (°C, fan rpm). The raw temperature is in tenths of a degree and 0
+/// means the driver does not fill it. A fan at 0 rpm is a stopped fan only if the driver names a top speed for it.
+fn gpu_reading(tenths: u32, rpm: u32, max_rpm: u32) -> (Option<f64>, Option<u32>) {
+    let celsius = (tenths > 0 && tenths < 1500).then(|| f64::from(tenths) / 10.0);
+    let fan = ((rpm > 0 || max_rpm > 0) && rpm < 20_000).then_some(rpm);
+    (celsius, fan)
+}
+
+/// Temperature and fan of one GPU from the graphics kernel (Task Manager's source), without elevation or any extra driver.
+fn gpu_sensors(luid: windows::Win32::Foundation::LUID) -> (Option<f64>, Option<u32>) {
+    use windows::Wdk::Graphics::Direct3D::{
+        D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTER_PERFDATACAPS, D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, D3DKMTCloseAdapter,
+        D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_ADAPTERPERFDATA_CAPS,
+    };
+    unsafe {
+        let mut open = D3DKMT_OPENADAPTERFROMLUID { AdapterLuid: luid, hAdapter: 0 };
+        if D3DKMTOpenAdapterFromLuid(&mut open).is_err() {
+            return (None, None);
+        }
+        let mut now = D3DKMT_ADAPTER_PERFDATA::default();
+        let mut caps = D3DKMT_ADAPTER_PERFDATACAPS::default();
+        let mut query = D3DKMT_QUERYADAPTERINFO {
+            hAdapter: open.hAdapter,
+            Type: KMTQAITYPE_ADAPTERPERFDATA,
+            pPrivateDriverData: (&raw mut now).cast(),
+            PrivateDriverDataSize: size_of::<D3DKMT_ADAPTER_PERFDATA>() as u32,
+        };
+        let read = D3DKMTQueryAdapterInfo(&mut query).is_ok();
+        query.Type = KMTQAITYPE_ADAPTERPERFDATA_CAPS;
+        query.pPrivateDriverData = (&raw mut caps).cast();
+        query.PrivateDriverDataSize = size_of::<D3DKMT_ADAPTER_PERFDATACAPS>() as u32;
+        let max_rpm = if D3DKMTQueryAdapterInfo(&mut query).is_ok() { caps.MaxFanRPM } else { 0 };
+        let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter });
+        if read { gpu_reading(now.Temperature, now.FanRPM, max_rpm) } else { (None, None) }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuReading {
+    pub name: String,
+    /// 0..100, when this GPU ran anything in the last collection.
+    pub load: Option<f64>,
+    pub temp_c: Option<f64>,
+    pub fan_rpm: Option<u32>,
+}
+
+/// Every real GPU with its load and, when its driver reports them, its temperature and fan.
+fn gpus() -> Vec<GpuReading> {
+    let loads = GPU_LOADS.lock().clone();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return out };
+        let mut i = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(i) {
+            i += 1;
+            let Ok(desc) = adapter.GetDesc1() else { continue };
+            let luid = format!("luid_0x{:08x}_0x{:08x}", desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart);
+            if desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 || !seen.insert(luid.clone()) {
+                continue;
+            }
+            let (temp_c, fan_rpm) = gpu_sensors(desc.AdapterLuid);
+            out.push(GpuReading { name: from_wide(&desc.Description), load: loads.get(&luid).copied(), temp_c, fan_rpm });
+        }
+    }
+    out
 }
 
 /// `\Processor(*)` instances "0", "1", … in core order; "_Total" dropped.
@@ -1088,6 +1179,7 @@ pub struct SystemDetails {
     pub gpu_name: Option<String>,
     /// Thermal zones, hottest first (drive temperatures ride on `drives`).
     pub temps: Vec<TempReading>,
+    pub gpus: Vec<GpuReading>,
 }
 
 /// `chrome`, `chrome#1`, … grouped; `_Total` and `Idle` dropped; biggest first.
@@ -1200,7 +1292,7 @@ pub fn top_processes(top: usize) -> TopProcesses {
 /// Flyout snapshot: polled every 2 s while the system monitor flyout is open.
 pub fn details() -> SystemDetails {
     static GPU_NAME: Lazy<Option<String>> = Lazy::new(|| gpu_adapter().map(|g| g.0));
-    SystemDetails { cores: CORES.lock().clone(), top_memory: top_memory(), drives: drives(), gpu_name: GPU_NAME.clone(), temps: ZONES.lock().clone() }
+    SystemDetails { cores: CORES.lock().clone(), top_memory: top_memory(), drives: drives(), gpu_name: GPU_NAME.clone(), temps: ZONES.lock().clone(), gpus: gpus() }
 }
 
 #[cfg(test)]
@@ -1220,6 +1312,26 @@ mod monitor_tests {
         ];
         assert_eq!(gpu_busy(&samples), 55.0);
         assert_eq!(gpu_busy(&[inst("pid_1_luid_x_eng_0", 80.0), inst("pid_2_luid_x_eng_0", 70.0)]), 100.0);
+    }
+
+    #[test]
+    fn each_adapter_has_its_own_load() {
+        let loads = gpu_loads(&[
+            inst("pid_10_luid_0x00000000_0x0000D1C3_phys_0_eng_0_engtype_3D", 30.0),
+            inst("pid_22_luid_0x00000000_0x0000D1C3_phys_0_eng_0_engtype_3D", 25.0),
+            inst("pid_10_luid_0x00000000_0x0001AB00_phys_0_eng_0_engtype_3D", 4.0),
+        ]);
+        assert_eq!(loads.get("luid_0x00000000_0x0000d1c3"), Some(&55.0));
+        assert_eq!(loads.get("luid_0x00000000_0x0001ab00"), Some(&4.0));
+        assert_eq!(loads.len(), 2);
+    }
+
+    #[test]
+    fn a_gpu_driver_that_reports_nothing_shows_nothing_and_a_stopped_fan_reads_zero() {
+        assert_eq!(gpu_reading(523, 1850, 5200), (Some(52.3), Some(1850)));
+        assert_eq!(gpu_reading(0, 0, 0), (None, None));
+        assert_eq!(gpu_reading(410, 0, 5200), (Some(41.0), Some(0)));
+        assert_eq!(gpu_reading(u32::MAX, u32::MAX, 0), (None, None));
     }
 
     #[test]
