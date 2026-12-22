@@ -816,6 +816,7 @@ pub fn start(app: AppHandle) {
             let mut power_streak = 0u8;
             let mut heat: Option<f64> = None;
             let mut heat_streak = 0u8;
+            let mut alerts = Alerts::default();
             loop {
                 // Wildcard counters list the instances alive when added: rebuild now and then so
                 // GPU engines of apps started later are counted.
@@ -881,6 +882,7 @@ pub fn start(app: AppHandle) {
                     let _ = app.emit("telemetry:sample", &sample);
                 }
                 record_history(&sample);
+                alerts.step(&app, &sample);
                 if tick % 300 == 0 && tick > 0 {
                     crate::history::save(&app.state::<crate::AppState>().db);
                 }
@@ -1240,6 +1242,60 @@ pub struct SystemDetails {
     /// Thermal zones, hottest first (drive temperatures ride on `drives`).
     pub temps: Vec<TempReading>,
     pub gpus: Vec<GpuReading>,
+}
+
+/// The lasting problems (`system_alerts`), stepped with every sample.
+#[derive(Default)]
+struct Alerts {
+    cpu: super::system_alerts::Episode,
+    memory: super::system_alerts::Episode,
+    drives: std::collections::HashMap<String, super::system_alerts::Episode>,
+    drives_at: i64,
+    sent: std::collections::HashMap<String, i64>,
+}
+
+const DRIVES_EVERY_MS: i64 = 5 * 60_000;
+const SEND_EVERY_MS: i64 = 60_000;
+
+impl Alerts {
+    fn step(&mut self, app: &AppHandle, s: &TelemetrySample) {
+        let rule = app.state::<crate::AppState>().settings.read().automations.system_alerts.clone();
+        if !rule.enabled {
+            *self = Self::default();
+            return;
+        }
+        let hold = (rule.minutes.clamp(0.5, 60.0) * 60_000.0) as i64;
+        if let Some(temp) = s.cpu_temp_c {
+            if let Some(since) = self.cpu.step(s.ts, temp >= rule.cpu_temp_c, temp < rule.cpu_temp_c - 5.0, hold) {
+                self.send(app, s.ts, "cpu", since, temp, || s.heat_limit.map(|_| "slowed".to_string()));
+            }
+        }
+        if let Some(since) = self.memory.step(s.ts, s.ram_percent >= rule.memory_percent, s.ram_percent < rule.memory_percent - 5.0, hold) {
+            self.send(app, s.ts, "memory", since, s.ram_percent, || top_memory().first().map(|p| format!("{}|{:.1}", p.name, p.bytes / GIB)));
+        }
+        if s.ts - self.drives_at >= DRIVES_EVERY_MS {
+            self.drives_at = s.ts;
+            for d in drives() {
+                let (full, room) = super::system_alerts::drive_state(d.free_gb, d.total_gb, rule.disk_free_gb);
+                if let Some(since) = self.drives.entry(d.root.clone()).or_default().step(s.ts, full, room, 0) {
+                    self.send(app, s.ts, &format!("disk {}", d.root), since, d.free_gb, || Some(format!("{:.0}", d.total_gb)));
+                }
+            }
+        }
+    }
+
+    /// Once a minute while it lasts. `detail` is only worked out when something is sent.
+    fn send(&mut self, app: &AppHandle, now: i64, key: &str, since: i64, value: f64, detail: impl FnOnce() -> Option<String>) {
+        let sent = self.sent.get(key).copied().unwrap_or(0);
+        if now - sent < SEND_EVERY_MS {
+            return;
+        }
+        if sent < since {
+            crate::win32::exit_log(&format!("alert: {key} at {value:.0}"));
+        }
+        self.sent.insert(key.to_string(), now);
+        let _ = app.emit("system:alert", serde_json::json!({ "key": key, "since": since, "value": value, "detail": detail() }));
+    }
 }
 
 /// `chrome`, `chrome#1`, … grouped; `_Total` and `Idle` dropped; biggest first.

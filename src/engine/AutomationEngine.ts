@@ -1,4 +1,4 @@
-// Four cross-widget automation rules, driven entirely by EventBus traffic.
+// Cross-widget automation rules, driven by EventBus traffic, and alerts for lasting PC problems (`system:alert`).
 // Runs in the dock window; toasts are delivered to the toast window through `toast:push`.
 // Each rule is individually toggleable with thresholds from Settings › Automations, and fires at
 // most once per logical occurrence (dedupe keys persist across restarts).
@@ -7,7 +7,7 @@ import { meetingQuiet } from "../lib/meeting";
 import { bus } from "./EventBus";
 import { startPrayerScheduler } from "./PrayerScheduler";
 import { getHub } from "./DataHub";
-import { ipc } from "../lib/ipc";
+import { ipc, subscribe } from "../lib/ipc";
 import { formatDayTime, formatMoney, formatPercent, formatRelativeDay, formatTime } from "../lib/format";
 import { getLang, t, translateDynamic } from "../i18n";
 import type {
@@ -17,6 +17,7 @@ import type {
   MediaState,
   ProviderId,
   RevenueData,
+  SystemAlert,
   ToastSpec,
   UpcomingEvent,
 } from "../types/lucent";
@@ -56,6 +57,23 @@ export function aiAlertLevel(percent: number, rule: AutomationSettings["aiLimitW
   return null;
 }
 
+/** Pure. What a lasting problem's toast says. */
+export function systemAlertText(a: SystemAlert, now: number): { title: string; subtitle: string } {
+  if (a.key === "cpu") {
+    const minutes = Math.max(1, Math.round((now - a.since) / 60_000));
+    return {
+      title: `CPU hot for ${minutes} min: ${Math.round(a.value)}°C`,
+      subtitle: a.detail === "slowed" ? "Windows is slowing it down because of the heat" : "Click the CPU tile to see what is busy",
+    };
+  }
+  if (a.key === "memory") {
+    const [app, gb] = (a.detail ?? "").split("|");
+    return { title: `Memory almost full: ${Math.round(a.value)}%`, subtitle: app && gb ? `${app} uses the most: ${gb} GB` : "Click the CPU tile to see what uses it" };
+  }
+  const free = a.value < 10 ? a.value.toFixed(1) : String(Math.round(a.value));
+  return { title: `Drive ${a.key.replace("disk ", "")} is almost full`, subtitle: `${free} GB left${a.detail ? ` of ${a.detail} GB` : ""}` };
+}
+
 export interface RuleTestResult {
   ok: boolean;
   message: string;
@@ -74,6 +92,7 @@ class AutomationEngineImpl {
     this.offs.push(bus.on("calendar:tick", (tick) => this.onCalendarTick(tick)));
     this.offs.push(bus.on("ai:usage", ({ providerId, data }) => this.onAiUsage(providerId, data)));
     this.offs.push(bus.on("revenue:update", ({ providerId, data }) => this.onRevenue(providerId, data)));
+    this.offs.push(subscribe("system:alert", (a) => this.onSystemAlert(a)));
     this.offs.push(startPrayerScheduler((spec) => this.toast(spec), (key) => this.once(key)));
     return () => {
       this.offs.forEach((off) => off());
@@ -253,6 +272,18 @@ class AutomationEngineImpl {
     });
   }
 
+  // -------------------------------------------------------------- Rule 5: PC problems that last
+
+  private onSystemAlert(a: SystemAlert): void {
+    // Held back, not lost: it comes again every minute, so what still lasts after the meeting or the game shows then.
+    if (!this.rules?.systemAlerts?.enabled || meetingQuiet() || getHub().fullscreen) return;
+    // One toast per episode; a full drive (which lasts across restarts) once a day.
+    const day = new Date();
+    const episode = a.key.startsWith("disk") ? `${day.getFullYear()}-${day.getMonth() + 1}-${day.getDate()}` : a.since;
+    if (!this.once(`system:${a.key}:${episode}`)) return;
+    this.toast({ id: `system-${a.key}`, kind: "monitor", ...systemAlertText(a, Date.now()), durationMs: 14_000 });
+  }
+
   // -------------------------------------------------------------- Settings › "Test" buttons
 
   /** Fire a rule's toast with representative data so users can verify the pipeline end-to-end. */
@@ -278,6 +309,9 @@ class AutomationEngineImpl {
         this.fireAiWarning("Claude", "seven_day", "Weekly", 88, tomorrow4pm.getTime(), reset.toISOString());
         return { ok: true, message: t("toast.test.ai") };
       }
+      case "systemAlerts":
+        this.toast({ id: `system-test-${now}`, kind: "monitor", ...systemAlertText({ key: "cpu", since: now - 120_000, value: 94, detail: null }, now), durationMs: 10_000 });
+        return { ok: true, message: "Shown" };
       case "revenueMilestone":
         this.toast({ id: `revenue-test-${now}`, kind: "revenue", title: t("toast.revenue.title", { amount: formatMoney(3000) }), subtitle: t("toast.revenue.subtitle"), durationMs: 10_000 });
         return { ok: true, message: t("toast.test.revenue") };

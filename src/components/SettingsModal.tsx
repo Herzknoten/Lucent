@@ -1828,6 +1828,8 @@ function AutomationsTab({ s }: { s: Settings }) {
   const { t } = useI18n();
   const a = s.automations;
   const setA = (patch: Partial<AutomationSettings>) => update((x) => ({ ...x, automations: { ...x.automations, ...patch } }));
+  const sys = a.systemAlerts ?? { enabled: true, cpuTempC: 90, memoryPercent: 90, minutes: 2, diskFreeGb: 15 };
+  const setSys = (patch: Partial<AutomationSettings["systemAlerts"]>) => setA({ systemAlerts: { ...sys, ...patch } });
   return (
     <Bento>
       <Section title={t("settings.rule1")} description={t("settings.rule1Desc")}>
@@ -1882,6 +1884,24 @@ function AutomationsTab({ s }: { s: Settings }) {
             value={a.renewalReminder.keywords.join(", ")}
             onCommit={(v) => setA({ renewalReminder: { ...a.renewalReminder, keywords: v.split(",").map((k) => k.trim()).filter(Boolean) } })}
           />
+        </Row>
+      </Section>
+      <Section title="PC problems that last" description="One alert when the processor stays hot, memory stays almost full, or a drive is nearly full. Held back during meetings and full-screen apps.">
+        <Row label={t("common.enabled")}>
+          <TestButton rule="systemAlerts" />
+          <Toggle label={t("common.enabled")} checked={sys.enabled} onChange={(v) => setSys({ enabled: v })} />
+        </Row>
+        <Row label="CPU temperature (°C)">
+          <CommitInput type="number" width={70} value={sys.cpuTempC} onCommit={(v) => setSys({ cpuTempC: Math.max(60, Math.min(110, Number(v) || 90)) })} />
+        </Row>
+        <Row label="Memory used (%)">
+          <CommitInput type="number" width={70} value={sys.memoryPercent} onCommit={(v) => setSys({ memoryPercent: Math.max(50, Math.min(99, Number(v) || 90)) })} />
+        </Row>
+        <Row label="For at least (minutes)">
+          <CommitInput type="number" width={70} value={sys.minutes} onCommit={(v) => setSys({ minutes: Math.max(1, Math.min(60, Number(v) || 2)) })} />
+        </Row>
+        <Row label="Drive space left (GB)">
+          <CommitInput type="number" width={70} value={sys.diskFreeGb} onCommit={(v) => setSys({ diskFreeGb: Math.max(1, Math.min(500, Number(v) || 15)) })} />
         </Row>
       </Section>
       <Section title={t("settings.resetHistory")}>

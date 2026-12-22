@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AutomationSettings,
   GoogleCalendarInfo,
   UsbDrive,
   AccountStatus,
@@ -18,6 +19,7 @@ import type {
   SyncfitSend,
   TodoistData,
   SyncfitStatus,
+  SystemAlert,
   SyncthingOverview,
   SyncthingEdit,
   RecentItem,
@@ -519,6 +521,7 @@ export interface AppEvents {
   "syncthing:changed": null;
   /** Claude sessions as they change (this PC's watched, rec-dev's long-polled). */
   "claude:sessions": ClaudeSessionsData;
+  "system:alert": SystemAlert;
   "displays:changed": number;
   /** A taskbar window appeared, closed, minimized / restored or was retitled (shell hook). */
   "apps:windows": null;
@@ -537,7 +540,7 @@ export interface AppEvents {
   "apps-index-updated": number;
   "toast:push": ToastSpec;
   "settings:navigate": string;
-  "automation:test": { rule: "preMeetingPause" | "aiLimitWarning" | "revenueMilestone" | "renewalReminder" };
+  "automation:test": { rule: keyof AutomationSettings };
   "automation:test-result": { rule: string; ok: boolean; message: string };
   "automation:reset": null;
   /** The floating music player stopped moving: its outer rect, screen physical px (the dock checks for a drop). */

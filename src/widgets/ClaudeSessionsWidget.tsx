@@ -50,6 +50,17 @@ export function remoteOld(d: ClaudeSessionsData | null, now: number): string | n
   return `as of ${clockOrDay(d.remoteAt, now)}`;
 }
 
+/** Pure. How full a session's context is (build 217): « context 75% » of the point where it compacts, or the tokens when
+ *  that point is not known. Words only: amber and glow mean a session waits on him. */
+export function contextLabel(s: Pick<ClaudeSession, "contextTokens" | "compactsAt">): { text: string; soon: boolean; note: string } | null {
+  if (!s.contextTokens) return null;
+  const k = (n: number) => `${Math.round(n / 1000)}k`;
+  if (!s.compactsAt) return { text: `${k(s.contextTokens)} context`, soon: false, note: `${k(s.contextTokens)} tokens in its context` };
+  const percent = Math.min(100, Math.round((s.contextTokens / s.compactsAt) * 100));
+  const soon = percent >= 90;
+  return { text: soon ? `compacts soon, ${percent}%` : `context ${percent}%`, soon, note: `${k(s.contextTokens)} of ${k(s.compactsAt)} tokens; at 100% it compacts: it goes on from a summary of the conversation` };
+}
+
 function ago(s: number): string {
   if (s < 60) return "now";
   if (s < 3600) return `${Math.round(s / 60)} min`;
@@ -309,6 +320,7 @@ function CopyResume({ s }: { s: ClaudeSession }) {
 
 function Row({ s, child, old }: { s: ClaudeSession; child?: boolean; old: boolean }) {
   const look = dotState(s, useUnread());
+  const context = contextLabel(s);
   return (
     <div className="lb-session-line flex min-w-0 items-center" data-old={old ? "" : undefined}>
     <button
@@ -321,9 +333,16 @@ function Row({ s, child, old }: { s: ClaudeSession; child?: boolean; old: boolea
       <span className={child ? "lb-session-dot lb-session-sat shrink-0" : "lb-session-dot shrink-0"} data-state={look} />
       <span className="min-w-0 flex-1">
         <span className={`block truncate font-semibold ${child ? "text-[12px]" : "text-[12.5px]"}`}>{s.title}</span>
-        <span className="block truncate text-[11px] lb-muted">
-          {STATE_LABEL[look]} · {s.project}
-          {s.local ? " · this PC" : ""} · {ago(s.idleS)}
+        <span className="flex items-baseline gap-2 text-[11px] lb-muted">
+          <span className="min-w-0 flex-1 truncate">
+            {STATE_LABEL[look]} · {s.project}
+            {s.local ? " · this PC" : ""} · {ago(s.idleS)}
+          </span>
+          {context && (
+            <span className="shrink-0 tabular-nums" data-testid="session-context" title={context.note} style={context.soon ? { color: "var(--lb-text)", fontWeight: 700 } : undefined}>
+              {context.text}
+            </span>
+          )}
         </span>
       </span>
     </button>

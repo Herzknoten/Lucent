@@ -53,6 +53,7 @@ pub mod tray_icons;
 pub mod uninstall;
 pub mod usb;
 pub mod window_previews;
+pub mod system_alerts;
 pub mod telemetry;
 pub mod thread_cpu;
 pub mod tile;

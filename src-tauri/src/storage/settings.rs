@@ -61,6 +61,23 @@ impl Default for RenewalRule {
     }
 }
 
+/// Alerts for problems that last (`win32::system_alerts`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SystemAlertRule {
+    pub enabled: bool,
+    pub cpu_temp_c: f64,
+    pub memory_percent: f64,
+    /// How long the processor or the memory must stay over its limit.
+    pub minutes: f64,
+    pub disk_free_gb: f64,
+}
+impl Default for SystemAlertRule {
+    fn default() -> Self {
+        Self { enabled: true, cpu_temp_c: 90.0, memory_percent: 90.0, minutes: 2.0, disk_free_gb: 15.0 }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Automations {
@@ -68,6 +85,7 @@ pub struct Automations {
     pub ai_limit_warning: AiLimitRule,
     pub revenue_milestone: RevenueRule,
     pub renewal_reminder: RenewalRule,
+    pub system_alerts: SystemAlertRule,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -755,6 +773,8 @@ mod tests {
         assert_eq!(s.automations.pre_meeting_pause.minutes, 2);
         assert_eq!(s.automations.ai_limit_warning.threshold_percent, 85.0);
         assert_eq!(s.automations.ai_limit_warning.critical_percent, 95.0);
+        // Settings saved before build 217: the alerts are on.
+        assert!(s.automations.system_alerts.enabled && s.automations.system_alerts.cpu_temp_c == 90.0);
         // A custom lead time survives.
         let (s, _) = Settings::parse(r#"{"schema":2,"automations":{"preMeetingPause":{"enabled":true,"minutes":10}}}"#);
         assert_eq!(s.automations.pre_meeting_pause.minutes, 10);

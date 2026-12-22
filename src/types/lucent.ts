@@ -72,6 +72,16 @@ export interface AutomationSettings {
   aiLimitWarning: { enabled: boolean; thresholdPercent: number; criticalPercent: number; horizonHours: number };
   revenueMilestone: { enabled: boolean; milestones: number[] };
   renewalReminder: { enabled: boolean; hours: number; keywords: string[] };
+  /** Alerts for problems that last (build 217). */
+  systemAlerts: { enabled: boolean; cpuTempC: number; memoryPercent: number; minutes: number; diskFreeGb: number };
+}
+
+/** A problem that lasts, sent every minute while it does. `key`: "cpu", "memory" or "disk C:"; `since` (ms) names the episode. */
+export interface SystemAlert {
+  key: string;
+  since: number;
+  value: number;
+  detail: string | null;
 }
 
 export interface ProviderSettings {
@@ -923,7 +933,7 @@ export interface ToastSpec {
   id: string;
   title: string;
   subtitle?: string;
-  kind?: "calendar" | "ai" | "revenue" | "renewal" | "system" | "prayer";
+  kind?: "calendar" | "ai" | "revenue" | "renewal" | "system" | "prayer" | "monitor";
   actionLabel?: string;
   action?: ToastAction;
   /** Second pill (e.g. « Résilier » next to « Garder »). */
@@ -1024,6 +1034,9 @@ export interface ClaudeSession {
   approval?: { id: string; tool: string; summary: string; change?: string | null } | null;
   /** The command that opens it again in a terminal of its own machine (build 216). */
   resume?: string | null;
+  /** Tokens in its context after its last answer, and the number at which it compacts when that is known (build 217). */
+  contextTokens?: number | null;
+  compactsAt?: number | null;
 }
 
 export interface ClaudeSessionsData {

@@ -210,19 +210,18 @@ pub fn last_ask<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
 }
 
 /// The transcript's last 96 KB, newest line first, through `last_ask`; cached on the file's size and time.
-fn transcript_ask(sessions_dir: &std::path::Path, session_id: &str) -> Option<String> {
+fn transcript_tail(sessions_dir: &std::path::Path, session_id: &str) -> Option<Tail> {
     use std::io::{Read, Seek, SeekFrom};
-    type Cache = std::collections::HashMap<String, (u64, std::time::SystemTime, Option<String>)>;
+    type Cache = std::collections::HashMap<String, (u64, std::time::SystemTime, Tail)>;
     static CACHE: once_cell::sync::Lazy<parking_lot::Mutex<Cache>> = once_cell::sync::Lazy::new(Default::default);
     let projects = sessions_dir.parent()?.join("projects");
     let file = format!("{session_id}.jsonl");
     let path = std::fs::read_dir(&projects).ok()?.flatten().map(|d| d.path().join(&file)).find(|p| p.is_file())?;
     let meta = std::fs::metadata(&path).ok()?;
     let (len, modified) = (meta.len(), meta.modified().ok()?);
-    if let Some((l, m, ask)) = CACHE.lock().get(session_id) {
-        if *l == len && *m == modified {
-            return ask.clone();
-        }
+    let before = CACHE.lock().get(session_id).cloned();
+    if let Some((_, _, tail)) = before.as_ref().filter(|(l, m, _)| *l == len && *m == modified) {
+        return Some(tail.clone());
     }
     const TAIL: u64 = 96 * 1024;
     let mut f = std::fs::File::open(&path).ok()?;
@@ -231,14 +230,67 @@ fn transcript_ask(sessions_dir: &std::path::Path, session_id: &str) -> Option<St
     f.take(TAIL).read_to_end(&mut buf).ok()?;
     let text = String::from_utf8_lossy(&buf);
     // The first line may be cut: it fails to parse and is skipped.
-    let ask = last_ask(text.lines().rev());
+    // No answer in the tail (one huge tool result): the context is still what it was.
+    let context = context_tokens(text.lines().rev()).or(before.and_then(|(_, _, t)| t.context));
+    let tail = Tail { ask: last_ask(text.lines().rev()), context };
     let mut cache = CACHE.lock();
     if cache.len() > 64 {
         cache.clear();
     }
-    cache.insert(session_id.to_string(), (len, modified, ask.clone()));
-    ask
+    cache.insert(session_id.to_string(), (len, modified, tail.clone()));
+    Some(tail)
 }
+
+/// What the end of a transcript tells: his next step, and the tokens in its context.
+#[derive(Clone)]
+struct Tail {
+    ask: Option<String>,
+    context: Option<i64>,
+}
+
+/// Pure. The tokens in a session's context after its last answer, from its transcript's lines, newest first. A
+/// compaction after that answer replaced them by its summary. Helpers it started (sidechains) have their own context.
+fn context_tokens<'a>(lines: impl Iterator<Item = &'a str>) -> Option<i64> {
+    for line in lines {
+        if !line.contains("\"usage\"") && !line.contains("compact_boundary") {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_str::<Value>(line) else { continue };
+        if rec.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if rec.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
+            return Some(rec["compactMetadata"]["postTokens"].as_i64().unwrap_or(0));
+        }
+        let message = &rec["message"];
+        if rec.get("type").and_then(Value::as_str) != Some("assistant") || message["model"].as_str() == Some("<synthetic>") || !message["usage"].is_object() {
+            continue;
+        }
+        let of = |k: &str| message["usage"][k].as_i64().unwrap_or(0);
+        return Some(of("input_tokens") + of("cache_read_input_tokens") + of("cache_creation_input_tokens") + of("output_tokens"));
+    }
+    None
+}
+
+/// Claude Code compacts this far below its window (rec-dev's transcripts, 160 automatic compactions to 2026-12-22: at
+/// 967k of 1M, 367k of 400k, 167k of 200k).
+const COMPACT_RESERVE: i64 = 33_000;
+
+/// Pure. The tokens at which a session compacts, when that is known: its window is the one set for it, or the 1M one
+/// once it holds more than 200k. Below that without a setting the window could be either.
+fn compacts_at(window: Option<i64>, tokens: i64) -> Option<i64> {
+    let window = window.or((tokens > 200_000).then_some(1_000_000))?;
+    (tokens <= window).then_some(window - COMPACT_RESERVE).filter(|at| *at > 0)
+}
+
+/// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from an account's settings.json; only that value is kept.
+fn compact_window(sessions_dir: &std::path::Path) -> Option<i64> {
+    let text = std::fs::read_to_string(sessions_dir.parent()?.join("settings.json")).ok()?;
+    let settings: Value = serde_json::from_str(&text).ok()?;
+    let v = &settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"];
+    v.as_i64().or_else(|| v.as_str()?.trim().parse().ok()).filter(|n| *n > COMPACT_RESERVE)
+}
+
 
 /// One session file -> the widget's session, or None when its process is gone or the file is not a session.
 pub fn entry(meta: &Value, now_ms: i64, alive: impl Fn(u32, Option<i64>) -> bool, first: impl FnOnce(&str) -> Option<Opening>) -> Option<Value> {
@@ -371,6 +423,7 @@ pub fn sessions() -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for dir in sessions_dirs() {
         let Ok(read) = std::fs::read_dir(&dir) else { continue };
+        let window = compact_window(&dir);
         for s in read
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
@@ -380,9 +433,13 @@ pub fn sessions() -> Vec<Value> {
         {
             let mut s = s;
             let needs = matches!(s.get("state").and_then(Value::as_str), Some("waiting" | "done"));
-            if needs {
-                if let Some(id) = s.get("id").and_then(Value::as_str).map(str::to_string) {
-                    s["ask"] = transcript_ask(&dir, &id).map(Value::String).unwrap_or(Value::Null);
+            if let Some(tail) = s["id"].as_str().map(str::to_string).and_then(|id| transcript_tail(&dir, &id)) {
+                if needs {
+                    s["ask"] = json!(tail.ask);
+                }
+                if let Some(tokens) = tail.context.filter(|t| *t > 0) {
+                    s["contextTokens"] = json!(tokens);
+                    s["compactsAt"] = json!(compacts_at(window, tokens));
                 }
             }
             s["resume"] = resume_line(s["id"].as_str().unwrap_or(""), s["cwd"].as_str().unwrap_or(""), account_of(&dir).as_deref())
@@ -517,6 +574,29 @@ mod tests {
         let s = entry(&meta, now, |_, _| true, |_| Some(opening(wrapped))).unwrap();
         assert_eq!(s["title"], "Set up the nightly KB intake trigger for this session.");
         assert_eq!(s["parent"], "session_01L44FJAJbxb943oe3p4smGX");
+    }
+
+    #[test]
+    fn the_context_is_the_last_answers_and_a_compaction_replaces_it() {
+        let answer = |n: i64, extra: &str| format!(r#"{{"type":"assistant"{extra},"message":{{"model":"m","usage":{{"input_tokens":2,"cache_read_input_tokens":{n},"cache_creation_input_tokens":100,"output_tokens":8}}}}}}"#);
+        let compacted = r#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"preTokens":367000,"postTokens":24000}}"#.to_string();
+        let of = |lines: &[String]| context_tokens(lines.iter().rev().map(String::as_str));
+        assert_eq!(of(&[answer(1_000, ""), answer(274_000, "")]), Some(274_110));
+        // A helper's own context, and a cut first line, do not count.
+        assert_eq!(of(&["ge\":{\"usage\"".into(), answer(274_000, ""), answer(9_000, r#","isSidechain":true"#)]), Some(274_110));
+        assert_eq!(of(&[answer(366_000, ""), compacted.clone()]), Some(24_000));
+        assert_eq!(of(&[compacted, answer(30_000, "")]), Some(30_110));
+        assert_eq!(of(&[r#"{"type":"user"}"#.into()]), None);
+    }
+
+    #[test]
+    fn a_session_compacts_33k_below_its_window_when_the_window_is_known() {
+        assert_eq!(compacts_at(Some(400_000), 100_000), Some(367_000));
+        assert_eq!(compacts_at(None, 250_000), Some(967_000));
+        // Under 200k without a setting: a 200k window or a 1M one.
+        assert_eq!(compacts_at(None, 150_000), None);
+        // More than the set window holds: the setting is not this session's.
+        assert_eq!(compacts_at(Some(400_000), 500_000), None);
     }
 
     #[test]
