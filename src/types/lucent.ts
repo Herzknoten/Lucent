@@ -378,6 +378,8 @@ export interface ProviderResult<T = unknown> {
   data: T | null;
   error: string | null;
   fetchedAt: number;
+  /** When `data` was fetched: older than `fetchedAt` while the service fails and the last good data stays (build 216). */
+  dataAt?: number | null;
 }
 
 export interface UsageTier {
@@ -871,6 +873,8 @@ export interface TelemetrySample {
   gpuPercent: number | null;
   vramUsedGb: number | null;
   vramTotalGb: number | null;
+  /** Windows holds the processor back because of heat: its limit in percent, 0 when it names none. Null = not limited. */
+  heatLimit?: number | null;
 }
 
 export interface ScreenTimeApp {
@@ -1018,6 +1022,8 @@ export interface ClaudeSession {
   ask?: string | null;
   /** A permission prompt the bar can answer (build 158): its id, the tool and what it wants to do. */
   approval?: { id: string; tool: string; summary: string; change?: string | null } | null;
+  /** The command that opens it again in a terminal of its own machine (build 216). */
+  resume?: string | null;
 }
 
 export interface ClaudeSessionsData {
@@ -1025,6 +1031,8 @@ export interface ClaudeSessionsData {
   generatedAt: string;
   /** The status URL failed while this PC's sessions were still read. */
   remoteError?: string | null;
+  /** When the status URL last answered (ms). */
+  remoteAt?: number | null;
 }
 
 export interface TodoistData {

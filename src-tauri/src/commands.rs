@@ -1082,14 +1082,19 @@ pub async fn claude_sessions(app: AppHandle) -> Result<serde_json::Value, String
     let url = app.state::<AppState>().settings.read().providers.claude_sessions_url.clone();
     let local = tauri::async_runtime::spawn_blocking(crate::providers::claude_local::sessions).await.unwrap_or_default();
     let remote = if url.trim().is_empty() { Err("unconfigured".to_string()) } else { crate::providers::stack::claude_sessions(&url).await };
+    let configured = !matches!(&remote, Err(e) if e == "unconfigured");
+    // Not answering: its last rows stay, as in the pushed list, marked with `remoteAt`.
+    let last = if remote.is_err() && configured { crate::providers::claude_local::last_remote() } else { None };
     if let Err(e) = &remote
         && local.is_empty()
+        && last.is_none()
     {
         return Err(e.clone());
     }
     let remote_error = remote.as_ref().err().filter(|e| e.as_str() != "unconfigured").cloned();
-    let sessions = crate::providers::claude_local::merge(remote.as_ref().ok(), local);
-    Ok(serde_json::json!({ "sessions": sessions, "generatedAt": chrono::Utc::now().to_rfc3339(), "remoteError": remote_error }))
+    let sessions = crate::providers::claude_local::merge(remote.as_ref().ok().or(last.as_ref()), local);
+    let remote_at = if remote.is_ok() { Some(chrono::Utc::now().timestamp_millis()) } else { crate::providers::claude_local::remote_at() };
+    Ok(serde_json::json!({ "sessions": sessions, "generatedAt": chrono::Utc::now().to_rfc3339(), "remoteError": remote_error, "remoteAt": remote_at }))
 }
 
 /// Answers a Claude session's permission prompt from the bar (build 158).
@@ -1106,6 +1111,12 @@ pub async fn claude_approval_decide(app: AppHandle, id: String, allow: bool) -> 
 #[tauri::command]
 pub async fn drop_copy_paths(paths: Vec<String>) -> Result<(), String> {
     blocking(move || crate::win32::clipboard::copy_text(&crate::win32::drop_verbs::paths_text(&paths))).await
+}
+
+/// Claude sessions: put a session's resume command on the clipboard.
+#[tauri::command]
+pub async fn copy_text(text: String) -> Result<(), String> {
+    blocking(move || crate::win32::clipboard::copy_text(&text)).await
 }
 
 /// Drop verbs: copy the dropped files into the configured folder; returns how many.

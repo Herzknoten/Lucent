@@ -30,6 +30,7 @@ export function GithubWidget({ span }: WidgetProps) {
   return (
     <WidgetCard
       span={span}
+      stale={view.stale}
       title={view.error ?? t("github.contributions", { count: formatCount(d.total) })}
       onClick={() => !preview && void ipc.openTarget(d.notifications > 0 ? "https://github.com/notifications" : `https://github.com/${d.login}`)}
     >

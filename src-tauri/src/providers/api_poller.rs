@@ -36,11 +36,15 @@ pub struct ProviderResult {
     pub data: Option<Value>,
     pub error: Option<String>,
     pub fetched_at: i64,
+    /// When `data` was fetched: older than `fetched_at` while the service fails and the last good data is still shown.
+    pub data_at: Option<i64>,
 }
 
 impl ProviderResult {
     fn new(id: &str, status: &str, data: Option<Value>, error: Option<String>) -> Self {
-        Self { id: id.into(), status: status.into(), data, error, fetched_at: Utc::now().timestamp_millis() }
+        let now = Utc::now().timestamp_millis();
+        let data_at = data.is_some().then_some(now);
+        Self { id: id.into(), status: status.into(), data, error, fetched_at: now, data_at }
     }
 }
 
@@ -1553,6 +1557,7 @@ async fn fetch_one(ctx: &Ctx, id: &str) -> R<Outcome> {
 }
 
 const WEATHER_CACHE_KEY: &str = "weather_cache";
+const WEATHER_CACHE_AT_KEY: &str = "weather_cache_at";
 
 pub async fn refresh(app: &AppHandle, id: &str) -> ProviderResult {
     let settings = app.state::<AppState>().settings.read().clone();
@@ -1575,16 +1580,20 @@ pub async fn refresh(app: &AppHandle, id: &str) -> ProviderResult {
             Err(err) => {
                 // Keep showing the last good data alongside the error (weather: even after a
                 // restart while offline, from SQLite).
-                let previous = CACHE.lock().get(id).and_then(|p| p.data.clone()).or_else(|| {
-                    (id == "weather").then(|| ctx.kv_get(WEATHER_CACHE_KEY)).flatten().and_then(|s| serde_json::from_str(&s).ok())
+                let previous = CACHE.lock().get(id).and_then(|p| p.data.clone().map(|d| (d, p.data_at))).or_else(|| {
+                    let kept = (id == "weather").then(|| ctx.kv_get(WEATHER_CACHE_KEY)).flatten().and_then(|s| serde_json::from_str(&s).ok())?;
+                    Some((kept, ctx.kv_get(WEATHER_CACHE_AT_KEY).and_then(|s| s.parse().ok())))
                 });
-                ProviderResult::new(id, "error", previous, Some(err))
+                let (data, data_at) = previous.map_or((None, None), |(d, at)| (Some(d), at));
+                ProviderResult { data_at, ..ProviderResult::new(id, "error", data, Some(err)) }
             }
         }
     };
     if id == "weather" && result.status == "ok" {
         if let Some(data) = result.data.as_ref().and_then(|d| serde_json::to_string(d).ok()) {
-            let _ = app.state::<AppState>().db.kv_set(WEATHER_CACHE_KEY, &data);
+            let db = &app.state::<AppState>().db;
+            let _ = db.kv_set(WEATHER_CACHE_KEY, &data);
+            let _ = db.kv_set(WEATHER_CACHE_AT_KEY, &result.fetched_at.to_string());
         }
     }
     CACHE.lock().insert(id.to_string(), result.clone());

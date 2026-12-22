@@ -385,6 +385,7 @@ pub fn run() {
             commands::zoom_toggle,
             commands::display_count,
             commands::drop_copy_paths,
+            commands::copy_text,
             commands::drop_send_folder,
             commands::drop_taildrop,
             commands::syncfit_status,

@@ -15,7 +15,7 @@ export function GmailWidget({ span }: WidgetProps) {
   if (!view.data) return <ProviderState span={span} providerId="gmail" glyph={glyph} name="Gmail" status={view.status} error={view.error} />;
   const d = view.data;
   return (
-    <WidgetCard span={span} title={view.error ?? d.account} onClick={() => !preview && void ipc.openTarget("https://mail.google.com/mail/u/0/#inbox")}>
+    <WidgetCard span={span} stale={view.stale} title={view.error ?? d.account} onClick={() => !preview && void ipc.openTarget("https://mail.google.com/mail/u/0/#inbox")}>
       <div className="flex min-w-0 items-center gap-2">
         <div className="relative shrink-0">
           {glyph}

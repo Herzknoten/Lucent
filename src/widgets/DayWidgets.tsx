@@ -61,7 +61,7 @@ export function DayTimelineWidget({ span }: WidgetProps) {
   for (let h = Math.ceil(from / step) * step; h <= to; h += step) ticks.push(h);
 
   return (
-    <WidgetCard span={span} title={headline} onClick={view.data ? undefined : () => openSettings("calendar")} className={view.data ? "" : "cursor-pointer"}>
+    <WidgetCard span={span} title={headline} stale={view.stale} onClick={view.data ? undefined : () => openSettings("calendar")} className={view.data ? "" : "cursor-pointer"}>
       <div className="flex w-full min-w-0 flex-col justify-center gap-1">
         <div className="flex min-w-0 items-baseline gap-1.5 leading-tight">
           <span className="truncate font-semibold" style={{ fontSize: "var(--lb-small)" }}>{headline}</span>

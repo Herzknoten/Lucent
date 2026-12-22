@@ -7,9 +7,10 @@ import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BrandGlyph, PanelGraph, Popover, ProgressBar, ProviderState, RangePicker, WidgetCard, usageColor, useBarZone } from "../components/ui";
 import { useI18n, type I18n } from "../i18n";
-import { formatMoney, formatPercent, formatResetIn, formatTime, formatWeekdayShort } from "../lib/format";
+import { formatMoney, formatPercent, formatResetIn, formatTime, formatWeekdayShort, relativeDayWord } from "../lib/format";
 import { ipc } from "../lib/ipc";
 import { GRAPH_RANGES, useGraphRange, useMetricSeries, useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
+import { clockOrDay } from "../lib/stale";
 import { aiAlertLevel } from "../engine/AutomationEngine";
 import type { AiUsageData, ProviderId, UsageTier, WidgetProps } from "../types/lucent";
 
@@ -43,6 +44,13 @@ export function projection(tier: UsageTier, now: number): Projection | null {
   const pace = tier.percent / (now - start);
   const outAt = pace > 0 ? now + (100 - tier.percent) / pace : null;
   return { start, end, pace, outAt: outAt !== null && outAt < end ? outAt : null };
+}
+
+/** Pure. When this limit runs out, if that is before it resets (build 216). Not below 40 % (a window's first minutes
+ *  project anything), nor once it is used up: then the reset time is what matters. */
+export function runsOutAt(tier: UsageTier, now: number): number | null {
+  if (tier.percent < 40 || tier.percent >= 100) return null;
+  return projection(tier, now)?.outAt ?? null;
 }
 
 const when = (ms: number) => `${formatWeekdayShort(new Date(ms))} ${formatTime(new Date(ms))}`;
@@ -146,6 +154,9 @@ export function coarseReset(label: string): string {
   return `${Number(m[1]) + (up ? 1 : 0)}${m[2]}`;
 }
 
+const runOutNote = (tier: UsageTier, outAt: number, now: number, label: string) =>
+  `At this pace the ${label} limit runs out ${clockOrDay(outAt, now)}${tier.resetsAt ? `; it resets ${clockOrDay(Date.parse(tier.resetsAt), now)}` : ""}`;
+
 function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?: string; bare?: boolean }) {
   const { tier, now, long, balance, bare } = props;
   const i18n = useI18n();
@@ -154,18 +165,27 @@ function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?:
   const pace = aheadOfPace(tier, now);
   const full = balance ?? resetLabel(tier, now, long, i18n);
   const reset = bare && full && !balance ? coarseReset(full) : full;
+  const outAt = balance ? null : runsOutAt(tier, now);
+  // Beside Codex a run-out on another day keeps to the weekday.
+  const out = outAt === null ? null : bare && relativeDayWord(new Date(outAt), new Date(now)) !== "today" ? formatWeekdayShort(new Date(outAt)) : clockOrDay(outAt, now);
   return (
     <div className={`flex min-w-0 items-center ${bare ? "gap-1" : "gap-1.5"}`} style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
       {/* With Codex beside it (bare) nothing has a fixed width: on the compact bar the fixed columns pushed the
           percentage into the Codex label (build 180). The label gives way first. */}
       <span className={`truncate lb-muted ${bare ? "min-w-0 flex-1 pe-1" : "w-[44px] shrink-0"}`}>{label}</span>
       {bare ? null : <ProgressBar value={tier.percent} color={usageColor(tier.percent, `var(--lb-usage-ok, ${GREEN})`)} height={4} className="min-w-[14px] flex-1" />}
-      {pace && (
+      {pace && !(bare && out) && (
         <span className="shrink-0" title={i18n.t("ai.pace")}>
           <AlertTriangle size={9} style={{ color: "var(--lb-amber)" }} />
         </span>
       )}
-      {reset && <span className="shrink-0 tabular-nums lb-faint">{reset}</span>}
+      {out ? (
+        <span className="shrink-0 whitespace-nowrap font-semibold tabular-nums" style={{ color: "var(--lb-amber)" }} title={runOutNote(tier, outAt!, now, label)} data-testid="tier-out">
+          out {out}
+        </span>
+      ) : (
+        reset && <span className="shrink-0 tabular-nums lb-faint">{reset}</span>
+      )}
       <span className={`shrink-0 whitespace-nowrap text-end font-bold tabular-nums ${bare ? "" : "w-[32px]"}`}>{formatPercent(tier.percent)}</span>
     </div>
   );
@@ -302,6 +322,10 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
         ? t("ai.left", { amount: formatMoney(data.balance, data.currency ?? "USD") })
         : formatMoney(data.balance, data.currency ?? "USD");
   const toggle = () => !preview && setOpen((o) => !o);
+  const outNotes = data.tiers.flatMap((tier) => {
+    const outAt = runsOutAt(tier, now);
+    return outAt === null ? [] : [runOutNote(tier, outAt, now, td(`tier.${tier.key}`, tier.label))];
+  });
 
   let body;
   // With Codex beside it the tile is as wide as its text, not a fixed two units: the label sat far from its
@@ -310,6 +334,7 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   const hug = span === "2x1" && !!codex && codex.tiers.length > 0;
   if (span === "1x1") {
     const top = [...data.tiers].sort((a, b) => b.percent - a.percent)[0];
+    const outAt = top ? runsOutAt(top, now) : null;
     body = (
       <div className="flex w-full items-center gap-2">
         {glyph}
@@ -317,8 +342,8 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
           <div className="font-bold tabular-nums" style={{ fontSize: "var(--lb-large)", color: top ? usageColor(top.percent, "var(--lb-text)") : undefined }}>
             {top ? formatPercent(top.percent) : "–"}
           </div>
-          <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>
-            {top ? td(`tier.${top.key}`, top.label) : name}
+          <div className={`truncate ${outAt ? "font-semibold" : "lb-muted"}`} style={{ fontSize: "var(--lb-small)", color: outAt ? "var(--lb-amber)" : undefined }}>
+            {view.stale ?? (outAt ? `out ${clockOrDay(outAt, now)}` : top ? td(`tier.${top.key}`, top.label) : name)}
           </div>
         </div>
       </div>
@@ -360,7 +385,7 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
 
   return (
     <>
-      <WidgetCard span={span} cardRef={ref} alert={alert} title={view.error ?? t("ai.usage", { name })} onClick={toggle} hug={hug}>
+      <WidgetCard span={span} cardRef={ref} alert={alert} stale={view.stale} title={[view.error ?? t("ai.usage", { name }), ...outNotes].join("\n")} onClick={toggle} hug={hug}>
         {body}
       </WidgetCard>
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={340} testId={`ai-popover-${providerId}`}>

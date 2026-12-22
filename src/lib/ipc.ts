@@ -219,6 +219,7 @@ export const ipc = {
   meetingSet: (manual: boolean | null) => invoke<MeetingState>("meeting_set", { manual }),
   displayCount: () => invoke<number>("display_count"),
   dropCopyPaths: (paths: string[]) => invoke<void>("drop_copy_paths", { paths }),
+  copyText: (text: string) => invoke<void>("copy_text", { text }),
   dropSendFolder: (paths: string[]) => invoke<number>("drop_send_folder", { paths }),
   dropTaildrop: (paths: string[], device: string) => invoke<number>("drop_taildrop", { paths, device }),
   syncfitStatus: () => invoke<SyncfitStatus>("syncfit_status"),

@@ -282,6 +282,7 @@ pub fn entry(meta: &Value, now_ms: i64, alive: impl Fn(u32, Option<i64>) -> bool
         "id": id,
         "title": title,
         "project": project(cwd),
+        "cwd": cwd,
         "state": state,
         "since": null,
         "idleS": idle_ms / 1000,
@@ -384,12 +385,42 @@ pub fn sessions() -> Vec<Value> {
                     s["ask"] = transcript_ask(&dir, &id).map(Value::String).unwrap_or(Value::Null);
                 }
             }
+            s["resume"] = resume_line(s["id"].as_str().unwrap_or(""), s["cwd"].as_str().unwrap_or(""), account_of(&dir).as_deref())
+                .map(Value::String)
+                .unwrap_or(Value::Null);
+            if let Some(fields) = s.as_object_mut() {
+                fields.remove("cwd");
+            }
             if !out.iter().any(|o| o.get("id") == s.get("id")) {
                 out.push(s);
             }
         }
     }
     out
+}
+
+/// The account folder a session belongs to, when it is not the default `~/.claude` (which `claude` uses by itself).
+fn account_of(sessions_dir: &std::path::Path) -> Option<String> {
+    let config = sessions_dir.parent()?;
+    if config.file_name()? == ".claude" { None } else { Some(config.to_string_lossy().into_owned()) }
+}
+
+/// Pure. The PowerShell line that opens this session again in its own folder. None when a part could not be pasted
+/// safely: PowerShell reads curly single quotes as quotes too, and a line break would run what follows it.
+fn resume_line(id: &str, cwd: &str, account: Option<&str>) -> Option<String> {
+    let uuid = id.len() == 36 && id.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() });
+    let quoted = |s: &str| {
+        let ok = !s.is_empty() && !s.chars().any(|c| c.is_control() || matches!(c, '\u{2018}'..='\u{201b}'));
+        ok.then(|| format!("'{}'", s.replace('\'', "''")))
+    };
+    if !uuid {
+        return None;
+    }
+    let config = match account {
+        Some(a) => format!("$env:CLAUDE_CONFIG_DIR={}; ", quoted(a)?),
+        None => String::new(),
+    };
+    Some(format!("{config}cd -LiteralPath {}; claude --resume {id}", quoted(cwd)?))
 }
 
 /// The widget's list: rec-dev's sessions (if the endpoint answered) plus this PC's, waiting first, then working,
@@ -489,6 +520,23 @@ mod tests {
     }
 
     #[test]
+    fn a_resume_line_opens_the_session_in_its_folder_or_is_not_offered() {
+        let id = "0b1c2d3e-aaaa-4bbb-8ccc-0123456789ab";
+        assert_eq!(resume_line(id, "C:\\Users\\richa\\general", None).as_deref(), Some("cd -LiteralPath 'C:\\Users\\richa\\general'; claude --resume 0b1c2d3e-aaaa-4bbb-8ccc-0123456789ab"));
+        // A quote in the folder cannot end the string.
+        assert_eq!(resume_line(id, "C:\\it's; calc", None).unwrap(), format!("cd -LiteralPath 'C:\\it''s; calc'; claude --resume {id}"));
+        // Another account's folder is named first.
+        assert_eq!(resume_line(id, "C:\\x", Some("C:\\u\\.claude-work")).unwrap(), format!("$env:CLAUDE_CONFIG_DIR='C:\\u\\.claude-work'; cd -LiteralPath 'C:\\x'; claude --resume {id}"));
+        assert_eq!(resume_line(id, "", None), None);
+        assert_eq!(resume_line(id, "C:\\a\ncalc", None), None);
+        assert_eq!(resume_line(id, "C:\\a\u{2019}; calc", None), None);
+        assert_eq!(resume_line("abc; calc", "C:\\x", None), None);
+        assert_eq!(resume_line("0b1c2d3e-aaaa-4bbb-8ccc-0123456789a;", "C:\\x", None), None);
+        assert_eq!(account_of(std::path::Path::new("/u/.claude/sessions")), None);
+        assert_eq!(account_of(std::path::Path::new("/u/.claude-work/sessions")).as_deref(), Some("/u/.claude-work"));
+    }
+
+    #[test]
     fn a_pid_reused_after_the_session_started_is_not_the_session() {
         let started = 1_800_000_000_000;
         assert!(!reused(started - 300, started));
@@ -548,6 +596,8 @@ mod tests {
 static LOCAL: parking_lot::Mutex<Vec<Value>> = parking_lot::Mutex::new(Vec::new());
 static REMOTE: parking_lot::Mutex<Option<Value>> = parking_lot::Mutex::new(None);
 static REMOTE_ERROR: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+/// When rec-dev last answered (ms since 1970): how old its rows are while it does not.
+static REMOTE_AT: parking_lot::Mutex<Option<i64>> = parking_lot::Mutex::new(None);
 static SHOWN: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
 
 /// What the dots show (idle seconds tick and do not count).
@@ -556,12 +606,22 @@ pub fn signature(sessions: &[Value], remote_error: Option<&str>) -> String {
     format!("{}#{}", parts.join(";"), remote_error.unwrap_or(""))
 }
 
+/// When the status endpoint last answered (ms), or None.
+pub fn remote_at() -> Option<i64> {
+    *REMOTE_AT.lock()
+}
+
+/// The status endpoint's last good answer: what the list keeps showing while it does not answer.
+pub fn last_remote() -> Option<Value> {
+    REMOTE.lock().clone()
+}
+
 /// The merged list as the `claude_sessions` command answers it.
 pub fn snapshot() -> Value {
     let remote = REMOTE.lock().clone();
     let error = REMOTE_ERROR.lock().clone();
     let sessions = merge(remote.as_ref(), LOCAL.lock().clone());
-    json!({ "sessions": sessions, "generatedAt": chrono::Utc::now().to_rfc3339(), "remoteError": error })
+    json!({ "sessions": sessions, "generatedAt": chrono::Utc::now().to_rfc3339(), "remoteError": error, "remoteAt": remote_at() })
 }
 
 fn publish(app: &tauri::AppHandle) {
@@ -767,6 +827,7 @@ async fn poll_remote(app: tauri::AppHandle) {
         let url = app.state::<crate::AppState>().settings.read().providers.claude_sessions_url.clone();
         if url.trim().is_empty() {
             *REMOTE.lock() = None;
+            *REMOTE_AT.lock() = None;
             *REMOTE_ERROR.lock() = None;
             publish(&app);
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
@@ -781,6 +842,7 @@ async fn poll_remote(app: tauri::AppHandle) {
                 announce(&app, &v);
                 let next = v.get("sig").and_then(Value::as_str).map(String::from);
                 *REMOTE.lock() = Some(v);
+                *REMOTE_AT.lock() = Some(chrono::Utc::now().timestamp_millis());
                 *REMOTE_ERROR.lock() = None;
                 publish(&app);
                 // An older claude-status has no long poll: it answers at once, so ask again in a while.

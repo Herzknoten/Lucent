@@ -222,8 +222,8 @@ export function WeatherWidget({ span }: WidgetProps) {
   if (zone !== null) {
     return (
       <>
-        <WidgetCard span={span} cardRef={ref} hug title={title} onClick={() => !preview && setOpen((o) => !o)}>
-          <BarReadout icon={<WeatherGlyph code={d.code} isDay={d.isDay} size={16} onBar />} value={deg(d.current)} label={span === "1x1" ? undefined : t(conditionKey(d.code))} testId="weather-bar" />
+        <WidgetCard span={span} cardRef={ref} hug title={title} stale={view.stale} onClick={() => !preview && setOpen((o) => !o)}>
+          <BarReadout icon={<WeatherGlyph code={d.code} isDay={d.isDay} size={16} onBar />} value={deg(d.current)} label={span === "1x1" ? undefined : (view.stale ?? t(conditionKey(d.code)))} testId="weather-bar" />
         </WidgetCard>
         {popover}
       </>
@@ -237,6 +237,7 @@ export function WeatherWidget({ span }: WidgetProps) {
         cardRef={ref}
         className="gap-2 text-white"
         title={title}
+        stale={view.stale}
         onClick={() => !preview && setOpen((o) => !o)}
       >
         <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: sky, boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.12)", borderRadius: "inherit" }} />
@@ -248,7 +249,7 @@ export function WeatherWidget({ span }: WidgetProps) {
         ) : (
           <>
             <div className="relative min-w-0 flex-1 leading-tight">
-              <div className="truncate font-semibold">{t(conditionKey(d.code))}</div>
+              <div className="truncate font-semibold">{view.stale ?? t(conditionKey(d.code))}</div>
               <div className="truncate" style={{ fontSize: "var(--lb-small)", color: "rgb(255 255 255 / 0.78)" }}>{d.city}</div>
             </div>
             <span className="relative font-light tabular-nums" style={{ fontSize: "calc(var(--lb-large) + 4px)" }}>{deg(d.current)}</span>

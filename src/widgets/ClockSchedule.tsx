@@ -288,7 +288,7 @@ export function ClockSchedule() {
       </div>
 
       {view.data?.googleError && <div className="px-1.5 text-[11px]" style={{ color: "var(--lb-amber)" }}>{view.data.googleError}</div>}
-      {view.status === "error" && view.error && <div className="px-1.5 text-[11px]" style={{ color: "var(--lb-amber)" }}>{view.error}</div>}
+      {view.status === "error" && view.error && <div className="px-1.5 text-[11px]" style={{ color: "var(--lb-amber)" }}>{view.stale ? `Not updating, ${view.stale}: ` : ""}{view.error}</div>}
 
       {picking && google?.signedIn && (
         <div className="rounded-lg py-1" style={{ background: "var(--lb-track)" }}>

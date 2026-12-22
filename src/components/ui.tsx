@@ -2,7 +2,7 @@
 
 import { Component, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Settings2 } from "lucide-react";
+import { AlertTriangle, Clock, Settings2 } from "lucide-react";
 import { useHitRegion } from "../lib/hitRegions";
 import { ipc } from "../lib/ipc";
 import { useI18n } from "../i18n";
@@ -46,8 +46,11 @@ export function WidgetCard(props: {
   fit?: "icon" | "value";
   /** Any span: as wide as its content (the full bar's readouts), keeping the span's height. */
   hug?: boolean;
+  /** « as of 14:05 »: the data stopped updating. The content dims and a small clock marks it. */
+  stale?: string | null;
 }) {
-  const { span, children, onClick, onWheel, className = "", title, cardRef, padded = true, alert } = props;
+  const { span, children, onClick, onWheel, className = "", cardRef, padded = true, alert, stale } = props;
+  const title = stale ? `Not updating: this is ${stale === "old data" ? stale : `from ${stale.replace("as of ", "")}`}.${props.title ? `\n${props.title}` : ""}` : props.title;
   const fit = span === "1x1" ? props.fit : undefined;
   return (
     <div
@@ -56,6 +59,7 @@ export function WidgetCard(props: {
       onClick={onClick}
       onWheel={onWheel}
       data-alert={alert ?? undefined}
+      data-stale={stale ? "" : undefined}
       data-fit={fit}
       data-hug={props.hug ? "" : undefined}
       data-span={span}
@@ -63,6 +67,7 @@ export function WidgetCard(props: {
       style={fit || props.hug ? { height: spanCss(span).height } : spanCss(span)}
     >
       {children}
+      {stale && <Clock size={9} strokeWidth={2.8} className="lb-stale-mark" aria-label={stale} />}
     </div>
   );
 }

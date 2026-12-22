@@ -79,6 +79,8 @@ pub struct TelemetrySample {
     pub gpu_percent: Option<f64>,
     pub vram_used_gb: Option<f64>,
     pub vram_total_gb: Option<f64>,
+    /// Windows is holding the processor back because of heat: the limit it reports in percent (0 = it names none).
+    pub heat_limit: Option<f64>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -812,6 +814,8 @@ pub fn start(app: AppHandle) {
             let mut tick: u64 = 0;
             let mut power_shown = (false, false);
             let mut power_streak = 0u8;
+            let mut heat: Option<f64> = None;
+            let mut heat_streak = 0u8;
             loop {
                 // Wildcard counters list the instances alive when added: rebuild now and then so
                 // GPU engines of apps started later are counted.
@@ -822,6 +826,15 @@ pub fn start(app: AppHandle) {
                 let with_gpu = gpu_due(!GPU_DEMAND.lock().is_empty(), history_only, tick);
                 let (gpu_percent, vram_used, cores, zones) = pdh.as_ref().map(|p| p.sample(with_gpu, gpu.as_ref().is_some_and(|g| g.2))).unwrap_or_default();
                 let temp = zones.first().map(|z| z.celsius);
+                let was_hot = heat.is_some();
+                heat = heat_shown(heat, pdh.as_ref().and_then(|p| p.heat_limit()), &mut heat_streak);
+                if was_hot != heat.is_some() {
+                    let temp = temp.map_or("no temperature".to_string(), |t| format!("{t:.0} °C"));
+                    crate::win32::exit_log(&match heat {
+                        Some(limit) => format!("heat: Windows limits the processor (limit {limit:.0} %, {temp})"),
+                        None => format!("heat: limit lifted ({temp})"),
+                    });
+                }
                 *CORES.lock() = cores;
                 *ZONES.lock() = zones;
                 if tick % 5 == 0 {
@@ -861,6 +874,7 @@ pub fn start(app: AppHandle) {
                     gpu_percent,
                     vram_used_gb: vram_used.map(|b| b / GIB),
                     vram_total_gb: gpu.as_ref().map(|g| g.1 / GIB),
+                    heat_limit: heat,
                 };
                 // Perf: history-only samples (every 10 s, no tile showing telemetry) are recorded, not broadcast.
                 if !DEMAND.lock().iter().all(|l| l == "history") {
@@ -922,6 +936,9 @@ struct Pdh {
     /// without a cross-process WmiPrvSE query every 2 s.
     zone_tenths: Option<PDH_HCOUNTER>,
     zone_kelvin: Option<PDH_HCOUNTER>,
+    /// How far each zone holds its devices back (100 = not at all), and why (bit 1 heat, bit 2 electrical current).
+    zone_limit: Option<PDH_HCOUNTER>,
+    zone_reasons: Option<PDH_HCOUNTER>,
 }
 
 impl Pdh {
@@ -947,6 +964,8 @@ impl Pdh {
                 cores: add(query, w!("\\Processor(*)\\% Processor Time")),
                 zone_tenths: add(query, w!("\\Thermal Zone Information(*)\\High Precision Temperature")),
                 zone_kelvin: add(query, w!("\\Thermal Zone Information(*)\\Temperature")),
+                zone_limit: add(query, w!("\\Thermal Zone Information(*)\\% Passive Limit")),
+                zone_reasons: add(query, w!("\\Thermal Zone Information(*)\\Throttle Reasons")),
                 query,
                 gpu_query,
             };
@@ -975,6 +994,47 @@ impl Pdh {
         let temps = zone_temps(&zones(self.zone_tenths), &zones(self.zone_kelvin));
         (gpu, vram, cores, temps)
     }
+
+    /// The heat limit in the values `sample` just collected. The first reading is logged once per start, so a PC that
+    /// reports no limit at all can be told from one that is simply cool.
+    fn heat_limit(&self) -> Option<f64> {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        let read = |c: Option<PDH_HCOUNTER>| c.map(|c| pdh_array(c, FMT_DOUBLE_NOCAP)).unwrap_or_default();
+        let (limits, reasons) = (read(self.zone_limit), read(self.zone_reasons));
+        LOGGED.call_once(|| {
+            let list = |v: &[(String, f64)]| v.iter().map(|(n, x)| format!("{n}={x:.0}")).collect::<Vec<_>>().join(" ");
+            crate::win32::exit_log(&format!("heat: zone limits [{}] reasons [{}]", list(&limits), list(&reasons)));
+        });
+        heat_limit(&limits, &reasons)
+    }
+}
+
+/// Pure. The tightest limit a thermal zone puts on its devices because of heat, in percent (0 when none is named).
+/// With the reasons counter only zones that say « heat » count; without it, any limit from 1 to 99.
+fn heat_limit(limits: &[(String, f64)], reasons: &[(String, f64)]) -> Option<f64> {
+    let limit_of = |zone: &str| limits.iter().find(|(n, _)| n == zone).map(|(_, v)| *v);
+    let hot = |v: f64| v > 0.0 && (v as u32) & 1 == 1;
+    let found: Vec<f64> = if reasons.is_empty() {
+        limits.iter().map(|(_, v)| *v).filter(|v| (1.0..100.0).contains(v)).collect()
+    } else {
+        // A zone at 100 % holds nothing back, whatever reason it still names.
+        reasons.iter().filter(|(_, r)| hot(*r)).map(|(n, _)| limit_of(n).unwrap_or(0.0)).filter(|v| *v < 100.0).collect()
+    };
+    found.into_iter().reduce(f64::min)
+}
+
+/// Pure. The mark changes only after three samples in a row agree, so a limit that comes and goes does not flicker.
+fn heat_shown(shown: Option<f64>, now: Option<f64>, streak: &mut u8) -> Option<f64> {
+    if shown.is_some() == now.is_some() {
+        *streak = 0;
+        return now;
+    }
+    *streak += 1;
+    if *streak < 3 {
+        return shown;
+    }
+    *streak = 0;
+    now
 }
 
 impl Drop for Pdh {
@@ -1358,6 +1418,30 @@ mod monitor_tests {
         let zones = zone_temps(&[inst("\\_TZ.THM0", 3181.5), inst("\\_TZ.TZ01", 0.0)], &[inst("\\_TZ.THM0", 318.0), inst("\\_TZ.TZ01", 324.0), inst("\\_TZ.BAD", 5000.0)]);
         assert_eq!(zones.iter().map(|z| z.name.as_str()).collect::<Vec<_>>(), vec!["TZ01", "THM0"]);
         assert!((zones[0].celsius - 50.85).abs() < 1e-9 && (zones[1].celsius - 45.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_a_heat_limit_marks_the_processor_as_slowed() {
+        // Unconstrained, and limited for electrical current only (bit 2): no mark.
+        assert_eq!(heat_limit(&[inst("A", 100.0)], &[inst("A", 0.0)]), None);
+        assert_eq!(heat_limit(&[inst("A", 60.0)], &[inst("A", 2.0)]), None);
+        // Heat (bit 1), alone or with current: the tightest zone.
+        assert_eq!(heat_limit(&[inst("A", 80.0), inst("B", 55.0), inst("C", 20.0)], &[inst("A", 1.0), inst("B", 3.0), inst("C", 2.0)]), Some(55.0));
+        // A reason left over on a zone that limits nothing, and a reason without a limit.
+        assert_eq!(heat_limit(&[inst("A", 100.0)], &[inst("A", 1.0)]), None);
+        assert_eq!(heat_limit(&[], &[inst("A", 1.0)]), Some(0.0));
+        // Without the reasons counter: 0 is an unfilled counter, not a limit.
+        assert_eq!(heat_limit(&[inst("A", 0.0), inst("B", 100.0)], &[]), None);
+        assert_eq!(heat_limit(&[inst("A", 70.0)], &[]), Some(70.0));
+    }
+
+    #[test]
+    fn the_heat_mark_waits_for_three_samples_both_ways() {
+        let mut streak = 0;
+        let mut shown = None;
+        let steps = [Some(70.0), None, Some(70.0), Some(70.0), Some(60.0), None, None, Some(65.0), None, None, None];
+        let seen: Vec<Option<f64>> = steps.iter().map(|now| { shown = heat_shown(shown, *now, &mut streak); shown }).collect();
+        assert_eq!(seen, vec![None, None, None, None, Some(60.0), Some(60.0), Some(60.0), Some(65.0), Some(65.0), Some(65.0), None]);
     }
 
     #[test]

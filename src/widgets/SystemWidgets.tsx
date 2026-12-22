@@ -18,6 +18,7 @@ import {
   RadioTower,
   Thermometer,
   EthernetPort,
+  Flame,
   Wifi,
   WifiOff,
   type LucideIcon,
@@ -599,6 +600,12 @@ function SensorRow({ name, value, color, title }: { name: string; value: string;
 /** « NVIDIA GeForce RTX 5070 Laptop GPU » → « RTX 5070 »: with two GPUs the full names hid which reading a row is. */
 const shortGpu = (name: string) => name.replace(/\((R|TM)\)/gi, "").replace(/\b(NVIDIA|GeForce|Intel|AMD|Radeon|Laptop|GPU|Graphics)\b/gi, "").replace(/\s+/g, " ").trim() || name;
 
+/** « Slowed by heat » (build 216): Windows itself is limiting the processor, which a high temperature alone does not say. */
+function heatNote(last: TelemetrySample | undefined): string | null {
+  if (last?.heatLimit == null) return null;
+  return `Slowed by heat: Windows is holding the processor back${last.heatLimit > 0 ? ` (limit ${Math.round(last.heatLimit)}%)` : ""}`;
+}
+
 const CHART_W = 168;
 
 /** « Libérer la RAM »: trims other apps' working sets (not the foreground app); shows what was freed. */
@@ -690,6 +697,12 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
               ))}
               {!gpus.some((g) => g.fanRpm !== null) && <SensorRow name="Fan" title="This PC does not report its fan speed to Windows" value="not reported" />}
             </ul>
+            {heatNote(last) && (
+              <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: "var(--lb-amber)" }} data-testid="monitor-heat">
+                <Flame size={12} strokeWidth={2.6} className="shrink-0" />
+                {heatNote(last)}
+              </div>
+            )}
             {temps.length === 0 && <div className="mt-1 text-[10.5px] lb-faint">This PC reports no temperature zones to Windows.</div>}
           </MonitorBlock>
         )}
@@ -778,6 +791,21 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
   const values = history.map(spec.value).filter((v): v is number => v !== null);
   const max = last && spec.max ? spec.max(last) : undefined;
   const zone = useBarZone();
+  const heat = metric === "cpu" ? heatNote(last) : null;
+  const cpuTemp = metric === "cpu" && last?.cpuTempC != null ? `${Math.round(last.cpuTempC)}°C` : null;
+  const cpuTempShade = cpuTemp === null ? undefined : tempColor(last!.cpuTempC!, 80, 95);
+  // The CPU tile's second line: its temperature, and the heat mark (a flame and words, never colour alone).
+  const cpuLine = heat ? (
+    <span className="inline-flex items-center gap-[3px]" data-testid="cpu-tile-heat" style={{ color: "var(--lb-amber)" }}>
+      <Flame size={10} strokeWidth={2.8} className="shrink-0" />
+      {span === "1x1" ? (cpuTemp ?? "slowed") : `Slowed by heat${cpuTemp ? ` · ${cpuTemp}` : ""}`}
+    </span>
+  ) : cpuTemp ? (
+    <span data-testid="cpu-tile-temp" style={{ color: cpuTempShade === "var(--lb-text)" ? undefined : cpuTempShade }}>
+      {span === "1x1" ? "" : `${label} · `}
+      {cpuTemp}
+    </span>
+  ) : undefined;
   // The bar curve follows the range picked in its popup (the system monitor's, the battery or network panel's).
   const [barRange] = useGraphRange(metric === "battery" ? "battery" : metric === "network" ? "network" : "monitor");
   const historyName = HISTORY_NAME[metric];
@@ -806,13 +834,13 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
   if (zone === 2 && metric !== "network") {
     return (
       <>
-        <WidgetCard span={span} cardRef={cardRef} onClick={toggle} className={toggle ? "cursor-pointer" : ""} title={label} hug>
+        <WidgetCard span={span} cardRef={cardRef} onClick={toggle} className={toggle ? "cursor-pointer" : ""} title={heat ? `${label}\n${heat}` : label} hug>
           <div className="flex h-full items-center gap-2">
             <BarReadout
               icon={<Icon size={18} style={{ color }} />}
               // A fixed minimum width so 9% -> 10% does not shift the bar.
               value={<span className="inline-block min-w-[3.6ch]">{last ? spec.format(last, t) : "–"}</span>}
-              label={metric === "cpu" && last?.cpuTempC != null ? <span data-testid="cpu-tile-temp" style={{ color: tempColor(last.cpuTempC, 80, 95) === "var(--lb-text)" ? undefined : tempColor(last.cpuTempC, 80, 95) }}>{span === "1x1" ? "" : `${label} · `}{Math.round(last.cpuTempC)}°C</span> : span === "1x1" ? undefined : label}
+              label={cpuLine ?? (span === "1x1" ? undefined : label)}
               testId={`metric-bar-${metric}`}
             />
             {span !== "1x1" && barCurve.length > 1 && (
@@ -849,7 +877,7 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
 
   return (
     <>
-    <WidgetCard span={span} cardRef={cardRef} onClick={toggle} className={toggle ? "cursor-pointer" : ""} title={network ? `${label} · ${network.text}` : label} fit="value">
+    <WidgetCard span={span} cardRef={cardRef} onClick={toggle} className={toggle ? "cursor-pointer" : ""} title={network ? `${label} · ${network.text}` : heat ? `${label}\n${heat}` : label} fit="value">
       <div className={`flex min-w-0 items-center gap-2 ${span === "1x1" ? "" : "w-full"}`}>
         <Icon size={16} className="shrink-0" style={{ color: last?.networkType === "disconnected" && network ? "var(--lb-red)" : color }} />
         <div className="min-w-0 leading-tight">

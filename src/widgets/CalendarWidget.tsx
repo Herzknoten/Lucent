@@ -445,6 +445,7 @@ export function CalendarWidget({ span }: WidgetProps) {
         cardRef={ref}
         padded={false}
         className="gap-2 ps-1 pe-2.5"
+        stale={view.stale}
         title={next ? `${t("calendar.nextEvent")} · ${next.title}` : undefined}
         onClick={() => {
           if (!preview) setOpen((o) => !o);

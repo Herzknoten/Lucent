@@ -551,6 +551,9 @@ html[data-hidden="true"] *::after {
 }
 
 /* AI quota highlight (automation « Alerte de quota IA »): amber at the threshold, red when critical. */
+/* Data that stopped updating (build 216): dimmed, with a small clock, so an old number never looks current. */
+.lb-card[data-stale] > :not(.lb-stale-mark) { opacity: 0.55; }
+.lb-stale-mark { position: absolute; top: 3px; inset-inline-end: 3px; color: var(--lb-amber); pointer-events: none; }
 .lb-card[data-alert="warn"] {
   box-shadow: inset 0 0 0 1.5px rgba(255, 159, 10, 0.8), 0 0 14px rgba(255, 159, 10, 0.28);
 }
@@ -906,6 +909,7 @@ html[data-blink="1"] .lb-card[data-alert="critical"]::after {
 /* ---------------------------------------------------------------- Hover label (lib/tooltips.ts, replaces native tooltips) */
 
 .lb-tip {
+  white-space: pre-line;
   position: fixed;
   inset: 0 auto auto 0;
   z-index: 2147483647;
@@ -2372,6 +2376,9 @@ html[data-blink="1"] .lb-session-dot[data-state="working"] { opacity: 0.4; }
 /* Nested sessions: children are small satellites on the parent's lower right; an amber ring on the parent when a
    child waits on you. Same state palette, nothing new. */
 .lb-session-group { position: relative; display: inline-flex; }
+.lb-session-group[data-old], .lb-session-line[data-old] { opacity: 0.45; }
+.lb-session-copy { opacity: 0.35; transition: opacity 120ms; }
+.lb-session-line:hover > .lb-session-copy, .lb-session-copy:hover, .lb-session-copy:focus-visible, .lb-session-copy[data-done] { opacity: 1; }
 .lb-session-group[data-kids] { margin-inline-end: 4px; }
 .lb-session-sats { position: absolute; inset-inline-start: 6px; top: 6px; display: inline-flex; gap: 1px; }
 .lb-session-sat { width: 5px; height: 5px; }

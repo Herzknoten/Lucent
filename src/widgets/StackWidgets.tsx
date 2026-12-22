@@ -148,9 +148,9 @@ function useFlyout() {
   return { ref, open, setOpen, toggle, preview };
 }
 
-function Tile(props: { span: WidgetProps["span"]; cardRef: React.RefObject<HTMLDivElement | null>; title: string; onClick: () => void; alert?: "warn" | "critical" | null; fit?: "icon" | "value"; children: ReactNode }) {
+function Tile(props: { span: WidgetProps["span"]; cardRef: React.RefObject<HTMLDivElement | null>; title: string; onClick: () => void; alert?: "warn" | "critical" | null; fit?: "icon" | "value"; stale?: string | null; children: ReactNode }) {
   return (
-    <WidgetCard span={props.span} cardRef={props.cardRef} title={props.title} onClick={props.onClick} alert={props.alert} fit={props.fit ?? "icon"} className="cursor-pointer">
+    <WidgetCard span={props.span} stale={props.stale} cardRef={props.cardRef} title={props.title} onClick={props.onClick} alert={props.alert} fit={props.fit ?? "icon"} className="cursor-pointer">
       {props.children}
     </WidgetCard>
   );
@@ -250,7 +250,7 @@ export function TodoistWidget({ span, instance }: WidgetProps) {
 
   return (
     <>
-      <Tile span={span} cardRef={f.ref} onClick={f.toggle} title={view.error ?? `${remaining} due${overdue ? `, ${overdue} overdue` : ""}`}>
+      <Tile span={span} stale={view.stale} cardRef={f.ref} onClick={f.toggle} title={view.error ?? `${remaining} due${overdue ? `, ${overdue} overdue` : ""}`}>
         <div className="flex w-full min-w-0 items-center gap-2">
           <div className="relative">
             {glyph}
@@ -258,12 +258,12 @@ export function TodoistWidget({ span, instance }: WidgetProps) {
           </div>
           {span !== "1x1" &&
             (remaining === 0 ? (
-              <Lines top="All clear" bottom="Nothing due now" />
+              <Lines top="All clear" bottom={view.stale ?? "Nothing due now"} />
             ) : (
               <Lines
                 top={next?.content ?? `${remaining} tasks`}
                 bottom={
-                  <>
+                  view.stale ?? <>
                     <span style={{ color: overdue ? "var(--lb-red)" : undefined }}>{overdue ? `${overdue} overdue · ` : ""}</span>
                     {`${remaining} due`}
                   </>
@@ -355,7 +355,7 @@ export function PullRequestsWidget({ span }: WidgetProps) {
 
   return (
     <>
-      <Tile span={span} cardRef={f.ref} onClick={f.toggle} alert={d.failing > 0 ? "critical" : null} title={view.error ?? `${d.open} open PRs · ${caption}`}>
+      <Tile span={span} stale={view.stale} cardRef={f.ref} onClick={f.toggle} alert={d.failing > 0 ? "critical" : null} title={view.error ?? `${d.open} open PRs · ${caption}`}>
         <div className="flex w-full min-w-0 items-center gap-2">
           <div className="relative">
             {glyph}
@@ -438,7 +438,7 @@ export function AlertsWidget({ span }: WidgetProps) {
 
   return (
     <>
-      <Tile span={span} cardRef={f.ref} onClick={open} alert={top >= 5 ? "critical" : null} title={view.error ?? (unread.length ? `${unread.length} new alerts` : "No new alerts")}>
+      <Tile span={span} stale={view.stale} cardRef={f.ref} onClick={open} alert={top >= 5 ? "critical" : null} title={view.error ?? (unread.length ? `${unread.length} new alerts` : "No new alerts")}>
         <div className="flex w-full min-w-0 items-center gap-2">
           <div className="relative">
             {glyph}
@@ -452,7 +452,7 @@ export function AlertsWidget({ span }: WidgetProps) {
                 bottom={`${unread.length ? `${unread.length} new · ` : ""}${ago(latest.time)} ago`}
               />
             ) : (
-              <Lines top="Quiet" bottom="No alerts in 24h" />
+              <Lines top="Quiet" bottom={view.stale ?? "No alerts in 24h"} />
             ))}
         </div>
       </Tile>
@@ -526,7 +526,7 @@ export function StackFeedWidget({ span, instance }: WidgetProps) {
 
   return (
     <>
-      <Tile span={span} cardRef={f.ref} onClick={f.toggle} alert={status === "alert" ? "critical" : null} fit="value" title={feed?.error ?? d?.detail ?? name}>
+      <Tile span={span} stale={view.stale} cardRef={f.ref} onClick={f.toggle} alert={status === "alert" ? "critical" : null} fit="value" title={feed?.error ?? d?.detail ?? name}>
         <div className="flex w-full min-w-0 items-center gap-2">
           {glyph}
           <Lines

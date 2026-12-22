@@ -5,10 +5,12 @@
 // (gone from the bar 10 min after it finishes), and an indented row under the parent in the list. The parent's dot
 // takes an amber ring when a child waits on you, so a blocked child never hides behind a quiet parent.
 
+import { Check, Copy } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { GhostButton } from "../components/panelKit";
-import { ipc, subscribe } from "../lib/ipc";
+import { errorMessage, ipc, subscribe } from "../lib/ipc";
+import { clockOrDay } from "../lib/stale";
 import { usePolled, usePreview, useSettings } from "../lib/hooks";
 import { clearFinished, dotState, needsYou, noteSessions, openSession, useUnread } from "../lib/sessionsSignal";
 import { barChildren, childSummary, groupState, nest, type SessionNode } from "../lib/sessionNesting";
@@ -34,10 +36,19 @@ const SAMPLE: ClaudeSessionsData = {
     { id: "a1", title: "Installation message", project: "lucent", state: "waiting", since: null, idleS: 30, url: null, parent: "session_A", ask: "Bash: Install build 96 on the Dell", approval: { id: "p1", tool: "Bash", summary: "git push -u origin claude/approvals" } },
     { id: "a2", title: "Codex review of the calendar change", project: "general", state: "done", since: null, idleS: 200, url: null, parentTitle: "Herzbar fork with widgets" },
     { id: "b", title: "Recruiting digest fix", project: "src", state: "working", since: null, idleS: 4, url: null },
-    { id: "c", title: "FNCE 1000 review", project: "general", state: "done", since: null, idleS: 600, url: null },
+    { id: "c", title: "FNCE 1000 review", project: "general", state: "done", since: null, idleS: 600, url: null, resume: "cd ~/general && claude --resume 0b1c2d3e-aaaa-4bbb-8ccc-0123456789ab" },
     { id: "d", title: "Custom instructions audit", project: "remote", state: "idle", since: null, idleS: 9000, url: null },
   ],
 };
+
+/** rec-dev's rows are its last answer: after this long without another they count as old. */
+const REMOTE_OLD_MS = 2 * 60_000;
+
+/** Pure. « as of 14:05 » when the status URL fails and its rows are old, else null (build 216). */
+export function remoteOld(d: ClaudeSessionsData | null, now: number): string | null {
+  if (!d?.remoteError || !d.remoteAt || now - d.remoteAt < REMOTE_OLD_MS) return null;
+  return `as of ${clockOrDay(d.remoteAt, now)}`;
+}
 
 function ago(s: number): string {
   if (s < 60) return "now";
@@ -82,6 +93,8 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
     if (open) clearFinished();
   }, [open]);
   const all = data?.sessions ?? [];
+  // Judged at each answer: the list is asked for again every minute, and every 5 s while open.
+  const old = remoteOld(data, Date.now());
   useEffect(pulseInStep);
   const active = all.filter((s) => s.state !== "idle");
   const nodes = nest(all);
@@ -99,7 +112,7 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
     ? "Claude sessions: set the status URL in Settings, Integrations"
     : error && !data
       ? `Claude sessions: ${error}`
-      : `Claude sessions: ${waiting ? `${waiting} waiting on you, ` : ""}${active.filter((s) => s.state === "working").length} working, ${active.filter((s) => s.state === "done").length} finished`;
+      : `${old ? `rec-dev is not answering: its sessions are ${old}\n` : ""}Claude sessions: ${waiting ? `${waiting} waiting on you, ` : ""}${active.filter((s) => s.state === "working").length} working, ${active.filter((s) => s.state === "done").length} finished`;
 
   return (
     <>
@@ -108,7 +121,7 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
           {onBar.length === 0 ? (
             <span className="lb-session-dot" data-state={data ? "none" : "off"} />
           ) : (
-            onBar.slice(0, MAX_DOTS).map((n) => <GroupDot key={n.session.id} node={n} />)
+            onBar.slice(0, MAX_DOTS).map((n) => <GroupDot key={n.session.id} node={n} old={!!old && !n.session.local} />)
           )}
           {onBar.length > MAX_DOTS && <span className="text-[11px] font-semibold lb-muted">+{onBar.length - MAX_DOTS}</span>}
           {inbox.length > 0 && (
@@ -128,7 +141,7 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
             Win+Alt+C
           </span>
         </div>
-        {data?.remoteError && <div className="px-1 pb-1 text-[11px]" style={{ color: "var(--lb-red)" }}>rec-dev unreachable: {data.remoteError}</div>}
+        {data?.remoteError && <div className="px-1 pb-1 text-[11px]" style={{ color: "var(--lb-red)" }}>rec-dev unreachable{old ? `, its sessions are ${old}` : ""}: {data.remoteError}</div>}
         {unconfigured ? (
           <div className="px-2 py-3 text-[12px] lb-muted">Set the Claude sessions URL in Settings, Integrations.</div>
         ) : !data ? (
@@ -144,13 +157,13 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
                   <span className="lb-inbox-count">{inbox.length}</span>
                 </div>
                 {inbox.map((s) => (
-                  <InboxRow key={s.id} s={s} />
+                  <InboxRow key={s.id} s={s} old={!!old && !s.local} />
                 ))}
               </section>
             )}
             {inbox.length > 0 && <div className="px-2 pb-0.5 text-[11px] font-semibold lb-muted">All sessions</div>}
             {nodes.map((n) => (
-              <Group key={n.session.id} node={n} />
+              <Group key={n.session.id} node={n} old={!!old} />
             ))}
           </div>
         )}
@@ -160,14 +173,14 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
 }
 
 /** A top-level session's dot with its children as satellites (at most three). */
-function GroupDot({ node }: { node: SessionNode }) {
+function GroupDot({ node, old }: { node: SessionNode; old: boolean }) {
   const unread = useUnread();
   const kids = barChildren(node);
   const needs = (c: ClaudeSession) => c.state === "waiting";
   const childWaiting = !needs(node.session) && kids.some(needs);
   // A parent that is idle itself but has busy children still shows: as a hollow dot.
   return (
-    <span className="lb-session-group" data-kids={kids.length || undefined}>
+    <span className="lb-session-group" data-kids={kids.length || undefined} data-old={old ? "" : undefined}>
       <span className="lb-session-dot" data-state={dotState(node.session, unread)} data-child-waiting={childWaiting ? "" : undefined} />
       {kids.length > 0 && (
         <span className="lb-session-sats" aria-hidden>
@@ -235,12 +248,13 @@ function ApprovalBar({ s }: { s: ClaudeSession }) {
   );
 }
 
-function InboxRow({ s }: { s: ClaudeSession }) {
+function InboxRow({ s, old }: { s: ClaudeSession; old: boolean }) {
   const look = dotState(s, useUnread());
   return (
     <>
     <button
-      className="lb-row lb-focus flex w-full items-start gap-2.5 rounded-lg border-none bg-transparent px-2 py-1.5 text-start"
+      className="lb-row lb-session-line lb-focus flex w-full items-start gap-2.5 rounded-lg border-none bg-transparent px-2 py-1.5 text-start"
+      data-old={old ? "" : undefined}
       onClick={() => void openSession(s)}
       title={s.ask ? `${s.title}\n${s.ask}` : "Open in Claude"}
       data-testid="inbox-row"
@@ -261,11 +275,44 @@ function InboxRow({ s }: { s: ClaudeSession }) {
   );
 }
 
-function Row({ s, child }: { s: ClaudeSession; child?: boolean }) {
-  const look = dotState(s, useUnread());
+/** Copies the command that opens a finished session in a terminal (build 216). */
+function CopyResume({ s }: { s: ClaudeSession }) {
+  const preview = usePreview();
+  const [result, setResult] = useState<"copied" | string | null>(null);
+  useEffect(() => {
+    if (!result) return;
+    const timer = window.setTimeout(() => setResult(null), result === "copied" ? 1500 : 5000);
+    return () => window.clearTimeout(timer);
+  }, [result]);
+  if (!s.resume || (s.state !== "done" && s.state !== "idle")) return null;
+  const copy = () => {
+    if (preview) return;
+    void ipc.copyText(s.resume!).then(() => setResult("copied"), (e) => setResult(errorMessage(e)));
+  };
+  const failed = result !== null && result !== "copied";
   return (
     <button
-      className="lb-row lb-focus flex w-full items-center gap-2.5 rounded-lg border-none bg-transparent py-1.5 text-start"
+      type="button"
+      className="lb-session-copy lb-focus flex shrink-0 items-center gap-1 rounded-md border-none bg-transparent px-1.5 py-1 text-[10.5px] font-semibold"
+      style={{ color: failed ? "var(--lb-red)" : result ? "var(--lb-green)" : "var(--lb-text)" }}
+      data-done={result ? "" : undefined}
+      data-testid="session-copy"
+      aria-label="Copy resume command"
+      title={failed ? `Not copied: ${result}` : `Copy the command that continues it in a terminal on ${s.local ? "this PC" : "rec-dev"}. Close it where it is open first.\n${s.resume}`}
+      onClick={copy}
+    >
+      {result === "copied" ? <Check size={12} strokeWidth={2.6} /> : <Copy size={12} strokeWidth={2.2} />}
+      {result && <span role="status">{failed ? "Not copied" : "Copied"}</span>}
+    </button>
+  );
+}
+
+function Row({ s, child, old }: { s: ClaudeSession; child?: boolean; old: boolean }) {
+  const look = dotState(s, useUnread());
+  return (
+    <div className="lb-session-line flex min-w-0 items-center" data-old={old ? "" : undefined}>
+    <button
+      className="lb-row lb-focus flex min-w-0 flex-1 items-center gap-2.5 rounded-lg border-none bg-transparent py-1.5 text-start"
       onClick={() => void openSession(s)}
       title="Open in Claude"
       style={{ opacity: s.state === "idle" ? 0.6 : 1, paddingInline: child ? "6px 8px" : "8px" }}
@@ -280,11 +327,13 @@ function Row({ s, child }: { s: ClaudeSession; child?: boolean }) {
         </span>
       </span>
     </button>
+    <CopyResume s={s} />
+    </div>
   );
 }
 
 /** A session and, under it, the sessions it started: indented on a thin tree line, foldable. */
-function Group({ node }: { node: SessionNode }) {
+function Group({ node, old }: { node: SessionNode; old: boolean }) {
   const kids = node.children;
   const needsYou = kids.some((c) => c.state === "waiting");
   const [open, setOpen] = useState(() => kids.some((c) => c.state !== "idle"));
@@ -292,7 +341,7 @@ function Group({ node }: { node: SessionNode }) {
     <div className="flex flex-col">
       <div className="flex items-center">
         <div className="min-w-0 flex-1">
-          <Row s={node.session} />
+          <Row s={node.session} old={old && !node.session.local} />
         </div>
         {kids.length > 0 && (
           <button
@@ -311,7 +360,7 @@ function Group({ node }: { node: SessionNode }) {
       {open && kids.length > 0 && (
         <div className="lb-session-children" data-testid="session-children">
           {kids.map((c) => (
-            <Row key={c.id} s={c} child />
+            <Row key={c.id} s={c} child old={old && !c.local} />
           ))}
         </div>
       )}

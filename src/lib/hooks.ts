@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { getHub, setHub, useHub } from "../engine/DataHub";
 import { SAMPLE_MEDIA, SAMPLE_PROVIDER_DATA, sampleTelemetry } from "../widgets/samples";
 import { ipc } from "./ipc";
+import { staleLabel } from "./stale";
 import type { MediaState, ProviderId, ProviderResult, Settings, TelemetrySample } from "../types/lucent";
 
 /** True inside the widget picker: hooks fall back to sample data so previews are never empty. */
@@ -84,21 +85,25 @@ export interface ProviderView<T> {
   error: string | null;
   fetchedAt: number | null;
   isSample: boolean;
+  /** « as of 14:05 » when the service stopped answering and this is its last good data; null while current. */
+  stale: string | null;
 }
 
 export function useProvider<T>(id: ProviderId): ProviderView<T> {
   const preview = usePreview();
   const result = useHub((s) => s.providers[id]);
+  const pollMinutes = useHub((s) => s.settings?.providers?.pollMinutes ?? 5);
   return useMemo(() => {
     if (result?.data) {
-      return { status: result.status, data: result.data as T, error: result.error, fetchedAt: result.fetchedAt, isSample: false };
+      return { status: result.status, data: result.data as T, error: result.error, fetchedAt: result.fetchedAt, isSample: false, stale: staleLabel(result, pollMinutes, Date.now()) };
     }
     if (preview && SAMPLE_PROVIDER_DATA[id]) {
-      return { status: "simulated", data: SAMPLE_PROVIDER_DATA[id] as T, error: null, fetchedAt: null, isSample: true };
+      return { status: "simulated", data: SAMPLE_PROVIDER_DATA[id] as T, error: null, fetchedAt: null, isSample: true, stale: null };
     }
-    if (!result) return { status: "loading", data: null, error: null, fetchedAt: null, isSample: false };
-    return { status: result.status, data: null, error: result.error, fetchedAt: result.fetchedAt, isSample: false };
-  }, [result, preview, id]);
+    if (!result) return { status: "loading", data: null, error: null, fetchedAt: null, isSample: false, stale: null };
+    return { status: result.status, data: null, error: result.error, fetchedAt: result.fetchedAt, isSample: false, stale: null };
+    // Every failed refresh brings a new `result`, so the age is judged again each time.
+  }, [result, preview, id, pollMinutes]);
 }
 
 const SAMPLE_TELEMETRY = sampleTelemetry();
