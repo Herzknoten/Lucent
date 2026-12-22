@@ -96,9 +96,9 @@ export function ClaudeSessionsWidget({ span }: WidgetProps) {
     });
   }, [preview, setLive]);
   const data = preview ? SAMPLE : live;
-  // The bar edge glows green when a session finishes; opening the list counts as seen.
+  // The bar edge glows while a session waits on him; opening the list counts replies as seen.
   useEffect(() => {
-    if (!preview && live) noteSessions(live.sessions);
+    if (!preview && live) noteSessions(live.sessions, Date.now(), !!remoteOld(live, Date.now()));
   }, [live, preview]);
   useEffect(() => {
     if (open) clearFinished();

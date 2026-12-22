@@ -3,8 +3,9 @@
 //    now, notches every three hours, free stretches of 90 min or more faintly lit (room for deep work), the run-up to
 //    a meeting within the hour, a live meeting filling as it goes. Hovering grows it, shows the hours and a card for
 //    the moment under the cursor (the event, or how long is free); a click opens the event (Richard, 2026-12-10).
-//  * Edge glow: one soft colour for the most urgent signal: a meeting about to start (amber, breathing), a failed
-//    check on an open pull request (red), a focus session (accent), a Claude session waiting on him (amber like its dot, until he answers or has its window in front). Calm by default: nothing, most of the time.
+//  * Edge glow: amber like the dot, only while a Claude session waits on him (until he answers or has its window in
+//    front). Nothing else lights it (Richard, 2026-12-22: « so it really only edge glows when it needs a response »):
+//    a meeting shows on the timeline, a failed check on the pull requests tile, a focus session on its timer.
 // The glow sits on the bar's screen-side edge, the timeline on the inner one. Both switch off from the bar's menu
 // (« Bar extras ») or Settings › Bar features, and blank their text while presenting.
 
@@ -12,38 +13,13 @@ import { useEffect, useRef, useState } from "react";
 import { useHitRegion } from "../lib/hitRegions";
 import { useNow, useProvider, useSettings } from "../lib/hooks";
 import { ipc } from "../lib/ipc";
-import { readTimers } from "../lib/nowSlot";
 import { usePresenting } from "../lib/presenting";
 import { useSessionsWaiting } from "../lib/sessionsSignal";
-import type { CalendarData, CalendarEvent, DockPosition, GithubPrsData, TodoistData } from "../types/lucent";
+import type { CalendarData, CalendarEvent, DockPosition, TodoistData } from "../types/lucent";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DEEP_WORK = 90 * MIN;
-
-export type GlowSignal = { kind: "meeting" | "claude" | "ci" | "focus"; label: string } | null;
-
-/** The one signal the edge shows, most urgent first. */
-export function pickGlow(
-  events: CalendarEvent[],
-  prs: GithubPrsData | null,
-  focusing: boolean,
-  nowMs: number,
-  waiting: readonly string[] = [],
-): GlowSignal {
-  const soon = events.find((e) => {
-    if (e.allDay) return false;
-    const start = Date.parse(e.start);
-    return start > nowMs - MIN && start - nowMs <= 5 * MIN;
-  });
-  if (soon) return { kind: "meeting", label: soon.title };
-  // Only what waits on him (build 161): a finished session is not a reason to glow.
-  if (waiting.length > 0) return { kind: "claude", label: waiting.length === 1 ? `${waiting[0]} is waiting on you` : `${waiting.length} Claude sessions are waiting on you` };
-  const failing = prs?.prs.find((p) => p.ci === "fail");
-  if (failing) return { kind: "ci", label: failing.title };
-  if (focusing) return { kind: "focus", label: "Focus" };
-  return null;
-}
 
 function timeOf(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -64,20 +40,12 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
   const waiting = useSessionsWaiting();
   const nowMs = useNow(30_000);
   const calendar = useProvider<CalendarData>("calendar");
-  const prs = useProvider<GithubPrsData>("github_prs");
   // Build 131, deadlines on the timeline: Todoist tasks due at a set time today (date-only ones have no place on it).
   const todoist = useProvider<TodoistData>("todoist");
-  const glowOn = glowWanted && !presenting;
+  const glow = glowWanted && !presenting && waiting.length > 0;
 
   // The live bar never shows sample meetings; the design preview page does.
   const events = calendar.isSample && !location.pathname.includes("__preview") ? [] : calendar.data?.events ?? [];
-  let focusing = false;
-  if (glowOn) try {
-    focusing = readTimers(window.localStorage, nowMs).some((t) => t.label.startsWith("Focus") && (t.endsAt ?? 0) > nowMs);
-  } catch {
-    /* storage unavailable */
-  }
-  const glow = glowOn ? pickGlow(events, prs.isSample ? null : prs.data ?? null, focusing, nowMs, waiting) : null;
 
   const now = new Date(nowMs);
   const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -103,7 +71,7 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
     {/* The glow on the screen-side edge, the timeline on the inner one: they never overlap (Richard, 2026-12-09). */}
     {glow && (
       <div aria-hidden className="lb-edge pointer-events-none absolute inset-x-0" data-edge={position === "bottom" ? "bottom" : "top"}>
-        <div className="lb-edge-glow" data-glow={glow.kind} />
+        <div className="lb-edge-glow" />
       </div>
     )}
     {timelineOn && (

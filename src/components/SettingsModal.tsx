@@ -105,7 +105,7 @@ const TABS = NAV.flatMap((g) => g.items);
 /** Labels are translation keys, or plain English for the fork's own rows (not translated yet). */
 const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: TranslationKey | string }> = [
   { tab: "bar", label: "Day timeline", hint: "Today's meetings as a hairline along the bar's inner edge" },
-  { tab: "bar", label: "Edge glow", hint: "One soft colour for the most urgent signal" },
+  { tab: "bar", label: "Edge glow", hint: "Amber while a Claude session waits on you" },
   { tab: "bar", label: "Quiet bar", hint: "One text size, one-colour icons" },
   { tab: "bar", label: "Call devices", hint: "Microphone and output a call switches to" },
   { tab: "bar", label: "Presenting mode", hint: "Ctrl+Alt+Shift+P" },
@@ -558,7 +558,7 @@ function BarFeaturesTab({ s }: { s: Settings }) {
         <Row label="Day timeline" hint="Today's meetings as a hairline along the bar's inner edge, free stretches of 90 min or more lit faintly">
           <Toggle label="Day timeline" checked={s.barTimeline !== false} onChange={(v) => update((x) => ({ ...x, barTimeline: v }))} />
         </Row>
-        <Row label="Edge glow" hint="One soft colour for the most urgent signal: a meeting in 5 min, a Claude session waiting on you, a failing check, a focus session">
+        <Row label="Edge glow" hint="Amber only while a Claude session waits on your answer or approval">
           <Toggle label="Edge glow" checked={s.edgeGlow !== false} onChange={(v) => update((x) => ({ ...x, edgeGlow: v }))} />
         </Row>
         <Row label="Quiet bar" hint="One text size, icons in one colour at rest. Colour is kept for what needs you: warnings, overdue, muted">

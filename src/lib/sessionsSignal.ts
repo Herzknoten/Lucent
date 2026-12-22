@@ -52,8 +52,9 @@ function emit() {
 }
 
 /** Feed every poll; the first poll only learns the states (no glow for sessions that were already done). */
-export function noteSessions(sessions: ClaudeSession[], nowMs = Date.now()) {
+export function noteSessions(sessions: ClaudeSession[], nowMs = Date.now(), remoteIsOld = false) {
   latest = sessions;
+  latestRemoteOld = remoteIsOld;
   refreshWaiting();
   const first = lastState.size === 0;
   knownTitles = sessions.map((s) => s.title);
@@ -89,6 +90,8 @@ export function noteSessions(sessions: ClaudeSession[], nowMs = Date.now()) {
 }
 
 let latest: ClaudeSession[] | null = null;
+/** rec-dev stopped answering: its rows are old, so whether one still waits is not known. */
+let latestRemoteOld = false;
 let lastJump: { id: string; at: number } | null = null;
 /** A second press within this long goes to the next session instead of the same one. */
 const CYCLE_MS = 20_000;
@@ -188,14 +191,14 @@ export function dotState(s: ClaudeSession, unreadIds: ReadonlyMap<string, string
 // purpose is to tell me that it is waiting on me »; and the glow was green while every dot was grey). The edge now
 // glows for exactly what makes a dot amber: a session waiting on him. Not while that session's window is in front.
 let waitingTitles: readonly string[] = [];
-/** Pure: the titles the edge glows for. */
-export function glowTitles(sessions: ClaudeSession[], inFront: (title: string) => boolean): string[] {
+/** Pure: the titles the edge glows for. rec-dev's rows do not count while they are old (their dots are dimmed). */
+export function glowTitles(sessions: ClaudeSession[], inFront: (title: string) => boolean, remoteIsOld = false): string[] {
   return needsYou(sessions)
-    .filter((s) => !inFront(s.title))
+    .filter((s) => !inFront(s.title) && !(remoteIsOld && !s.local))
     .map((s) => s.title);
 }
 function refreshWaiting() {
-  const next = glowTitles(latest ?? [], showing);
+  const next = glowTitles(latest ?? [], showing, latestRemoteOld);
   if (next.length !== waitingTitles.length || next.some((t, i) => t !== waitingTitles[i])) {
     waitingTitles = next;
     emit();

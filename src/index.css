@@ -2321,11 +2321,12 @@ html[data-blink="1"] .lb-now-rec { opacity: 0.35; }
 .lb-timeline-card-title { font-size: 12px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
 .lb-timeline-card-detail { font-size: 11px; color: var(--lb-muted); overflow: hidden; text-overflow: ellipsis; }
 /* Edge glow (BarEdge): a bright 2 px line on the screen-side edge with a soft falloff into the bar, fading out at
-   both ends so it reads as light, not as a coloured band. It breathes smoothly (opacity only, composited): it shows a
-   few minutes at most, so the stepped animation used for endless ones is not needed and looked like flicker
-   (Richard, 2026-12-10: « looks like something is broken »). */
+   both ends so it reads as light, not as a coloured band. Amber, the colour of the « needs you » dot it stands for.
+   It breathes smoothly a few times (opacity only, composited), then stays steady: a stepped animation looked like
+   flicker (Richard, 2026-12-10: « looks like something is broken »). */
 .lb-edge-glow {
-  position: absolute; inset-inline: 0; height: 16px; --glow: var(--lb-accent);
+  position: absolute; inset-inline: 0; height: 16px; --glow: var(--lb-amber, #ffb340); opacity: 0.8;
+  animation: lb-glow-breathe 1.4s ease-in-out 4 alternate;
   -webkit-mask-image: linear-gradient(to right, transparent, #000 14%, #000 86%, transparent);
   mask-image: linear-gradient(to right, transparent, #000 14%, #000 86%, transparent);
   will-change: opacity;
@@ -2335,14 +2336,8 @@ html[data-blink="1"] .lb-now-rec { opacity: 0.35; }
 .lb-edge[data-edge="top"] .lb-edge-glow::before { top: 0; }
 .lb-edge[data-edge="bottom"] .lb-edge-glow { bottom: 0; background: linear-gradient(to top, color-mix(in srgb, var(--glow) 38%, transparent), color-mix(in srgb, var(--glow) 12%, transparent) 45%, transparent); }
 .lb-edge[data-edge="bottom"] .lb-edge-glow::before { bottom: 0; }
-/* Steady (no endless breathing): a whole-screen-edge animation composited all call long. */
-.lb-edge-glow[data-glow="meeting"] { --glow: var(--lb-amber); opacity: 0.8; }
-.lb-edge-glow[data-glow="ci"] { --glow: var(--lb-red); opacity: 0.85; }
-/* Build 161: amber, the colour of the « needs you » dot it stands for (it was green, for « finished »). */
-.lb-edge-glow[data-glow="claude"] { --glow: var(--lb-amber, #ffb340); opacity: 0.8; animation: lb-glow-breathe 1.4s ease-in-out 4 alternate; }
-.lb-edge-glow[data-glow="focus"] { --glow: var(--lb-accent); opacity: 0.55; }
 @keyframes lb-glow-breathe { from { opacity: 0.4; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .lb-edge-glow[data-glow="meeting"], .lb-edge-glow[data-glow="claude"] { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .lb-edge-glow { animation: none; } }
 
 /* ---- Presenting mode: private tiles keep their place but show nothing (and do not open) ---- */
 :root[data-presenting] [data-sensitive] { pointer-events: none; }
