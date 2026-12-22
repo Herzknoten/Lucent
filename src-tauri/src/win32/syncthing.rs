@@ -25,7 +25,14 @@ use crate::storage::db::Db;
 
 type R<T> = Result<T, String>;
 
+// The page compares these three texts (lib/health.ts).
 pub const NOT_RUNNING: &str = "Syncthing isn't running";
+pub const STARTING: &str = "Syncthing is starting";
+pub const NOT_ANSWERING: &str = "Syncthing is running but not answering";
+/// Syncthing.exe needed 2 min 42 s before it answered after a restart (XPS, 2026-12-22); older than this it is stuck.
+const START_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// Its sign-in task had started it 1 min 56 s after boot that day.
+const SIGN_IN_LIMIT: Duration = Duration::from_secs(3 * 60);
 const AUTO_KEY: &str = "syncthing_autopause";
 const HELD_KEY: &str = "syncthing_lucent_paused";
 /// The last lock file must stay gone this long (PowerPoint's save renames settle) before Herzbar resumes.
@@ -116,7 +123,7 @@ async fn call_with(client: &Client, method: Method, path: &str, body: Option<&Va
         if let Some(b) = body {
             req = req.json(b);
         }
-        let Ok(res) = req.send().await else { return Err(NOT_RUNNING.into()) };
+        let Ok(res) = req.send().await else { return Err(why_silent(process_age(), since_sign_in()).into()) };
         let status = res.status();
         if status == StatusCode::FORBIDDEN || status == StatusCode::UNAUTHORIZED {
             if attempt == 0 {
@@ -136,6 +143,69 @@ async fn call_with(client: &Client, method: Method, path: &str, body: Option<&Va
         return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
     }
     Err("Syncthing refused Herzbar's key".into())
+}
+
+/// Pure: what a silent Syncthing means (Richard, 2026-12-22: the bar said it wasn't running for minutes after each
+/// restart, while it was starting). `process`: the age of its oldest process (None: no process; Some(None): not known).
+pub fn why_silent(process: Option<Option<Duration>>, signed_in: Duration) -> &'static str {
+    match process {
+        Some(Some(age)) if age < START_LIMIT => STARTING,
+        Some(_) => NOT_ANSWERING,
+        None if signed_in < SIGN_IN_LIMIT => STARTING,
+        None => NOT_RUNNING,
+    }
+}
+
+fn since_filetime(ticks: i64) -> Duration {
+    // 100 ns ticks since 1601-01-01.
+    let ms = chrono::Utc::now().timestamp_millis() - (ticks / 10_000 - 11_644_473_600_000);
+    Duration::from_millis(ms.max(0) as u64)
+}
+
+/// The age of the oldest syncthing.exe (it runs as a monitor and a worker; only the worker is ever restarted).
+fn process_age() -> Option<Option<Duration>> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut found: Option<Option<Duration>> = None;
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            if super::from_wide(&e.szExeFile).eq_ignore_ascii_case("syncthing.exe") {
+                let mut age = None;
+                if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, e.th32ProcessID) {
+                    let (mut created, mut a, mut b, mut c) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+                    if GetProcessTimes(h, &mut created, &mut a, &mut b, &mut c).is_ok() {
+                        age = Some(since_filetime(((created.dwHighDateTime as i64) << 32) | created.dwLowDateTime as i64));
+                    }
+                    let _ = CloseHandle(h);
+                }
+                found = Some(found.flatten().max(age));
+            }
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    found
+}
+
+/// How long ago he signed in (the time since boot when Windows does not say).
+fn since_sign_in() -> Duration {
+    use windows::Win32::System::RemoteDesktop::{WTS_CURRENT_SESSION, WTSFreeMemory, WTSINFOW, WTSQuerySessionInformationW, WTSSessionInfo};
+    let mut buf = windows::core::PWSTR::null();
+    let mut len = 0u32;
+    let mut logon = 0i64;
+    unsafe {
+        if WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfo, &mut buf, &mut len).is_ok() && !buf.is_null() {
+            if len as usize >= std::mem::size_of::<WTSINFOW>() {
+                logon = std::ptr::read_unaligned(buf.0 as *const WTSINFOW).LogonTime;
+            }
+            WTSFreeMemory(buf.0 as *mut _);
+        }
+        if logon > 0 { since_filetime(logon) } else { Duration::from_millis(windows::Win32::System::SystemInformation::GetTickCount64()) }
+    }
 }
 
 async fn call(method: Method, path: &str, body: Option<&Value>) -> R<Value> {
@@ -204,6 +274,8 @@ pub struct Device {
 pub struct Overview {
     pub folders: Vec<Folder>,
     pub devices: Vec<Device>,
+    /// How long Syncthing has been up: its devices take a few minutes to connect after a start.
+    pub uptime_s: Option<u64>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -268,7 +340,8 @@ pub async fn overview(app: &AppHandle) -> R<Overview> {
     start_events(app.clone());
     let cfg = call(Method::GET, "/rest/config/folders", None).await?;
     let devices = call(Method::GET, "/rest/config/devices", None).await?;
-    let my_id = call(Method::GET, "/rest/system/status", None).await.map(|v| s(&v, "myID")).unwrap_or_default();
+    let system = call(Method::GET, "/rest/system/status", None).await.unwrap_or(Value::Null);
+    let my_id = s(&system, "myID");
     let connections = call(Method::GET, "/rest/system/connections", None).await.unwrap_or(Value::Null);
     let stats = call(Method::GET, "/rest/stats/folder", None).await.unwrap_or(Value::Null);
     let db = &app.state::<crate::AppState>().db;
@@ -316,7 +389,7 @@ pub async fn overview(app: &AppHandle) -> R<Overview> {
         })
         .collect();
     refresh_watch(app, &folders);
-    Ok(Overview { folders, devices })
+    Ok(Overview { folders, devices, uptime_s: system.get("uptime").and_then(Value::as_u64) })
 }
 
 /// Pure: /rest/folder/errors lists something, and all of it is « being used by another process ».
@@ -1163,21 +1236,46 @@ fn run_entries() -> Vec<String> {
     out
 }
 
+/// Pure: a command line that runs syncthing.exe itself (not a tray program with a like name).
+pub fn runs_syncthing(cmd: &str) -> Option<(String, Option<String>)> {
+    split_command(cmd).filter(|(exe, _)| exe.rsplit(['\\', '/']).next().is_some_and(|f| f.eq_ignore_ascii_case("syncthing.exe")))
+}
+
+/// Its sign-in task first (syncfit's; running it again while Syncthing runs changes nothing), else its Run entry.
 pub fn start_syncthing() -> R<()> {
-    if let Some((exe, args)) = run_entries().iter().find(|c| c.to_ascii_lowercase().contains("syncthing")).and_then(|c| split_command(c)) {
+    use std::os::windows::process::CommandExt;
+    let task = std::process::Command::new("schtasks.exe").args(["/Run", "/TN", "Syncthing"]).creation_flags(0x0800_0000).output();
+    if task.is_ok_and(|o| o.status.success()) {
+        return Ok(());
+    }
+    if let Some((exe, args)) = run_entries().iter().find_map(|c| runs_syncthing(c)) {
         return super::apps_enum::shell_open(&exe, args.as_deref());
     }
-    let startup = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Microsoft\\Windows\\Start Menu\\Programs\\Startup"));
-    if let Some(lnk) = startup.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.path()).find(|p| {
-        p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).is_some_and(|n| n.contains("syncthing"))
-    }) {
-        return super::apps_enum::shell_open(&lnk.to_string_lossy(), None);
-    }
-    Err("Syncthing's autostart entry was not found".into())
+    Err("Syncthing's sign-in task was not found".into())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_silent_syncthing_is_starting_stuck_or_not_running() {
+        let s = Duration::from_secs;
+        // 2026-12-22 on the XPS: signed in, no process yet; then the process up and its API silent for 2 min 42 s.
+        assert_eq!(why_silent(None, s(66)), STARTING);
+        assert_eq!(why_silent(Some(Some(s(160))), s(280)), STARTING);
+        // Started by hand long after signing in.
+        assert_eq!(why_silent(Some(Some(s(5))), s(90_000)), STARTING);
+        assert_eq!(why_silent(None, s(600)), NOT_RUNNING);
+        assert_eq!(why_silent(Some(Some(s(3600))), s(90_000)), NOT_ANSWERING);
+        assert_eq!(why_silent(Some(None), s(90_000)), NOT_ANSWERING);
+    }
+
+    #[test]
+    fn only_syncthing_itself_is_started() {
+        assert_eq!(runs_syncthing(r#""C:\Apps\Syncthing\Syncthing.exe" --no-browser"#), Some((r"C:\Apps\Syncthing\Syncthing.exe".into(), Some("--no-browser".into()))));
+        assert_eq!(runs_syncthing(r"C:\Apps\syncthing\syncthingtray.exe"), None);
+        assert_eq!(runs_syncthing(r"C:\Apps\syncthing\tray.exe --syncthing.exe"), None);
+    }
+
 
     fn ev(kind: &str, data: Value) -> Value {
         json!({ "type": kind, "data": data })

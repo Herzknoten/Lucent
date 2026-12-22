@@ -3,10 +3,10 @@
  * something is wrong: Syncthing not answering, no sync device connected, sync errors, a sync stuck for 30 minutes,
  * low disk space. Click: the list. See lib/health.ts.
  */
-import { Activity, AlertTriangle, CheckCircle2 } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
-import { confirmed, healthIssues, nextCheckMs, trackStalls, type HealthIssue } from "../lib/health";
+import { confirmed, healthIssues, nextCheckMs, startingUp, trackStalls, type HealthIssue } from "../lib/health";
 import { errorMessage, ipc } from "../lib/ipc";
 import { usePreview } from "../lib/hooks";
 import type { WidgetProps } from "../types/lucent";
@@ -16,6 +16,7 @@ export function HealthWidget({ span }: WidgetProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [issues, setIssues] = useState<HealthIssue[]>([]);
+  const [starting, setStarting] = useState<string | null>(null);
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
   const logged = useRef<string | null>(null);
   const seenErrors = useRef<string[]>([]);
@@ -33,16 +34,18 @@ export function HealthWidget({ span }: WidgetProps) {
     const all = confirmed(healthIssues({ sync, syncError, disk, stalledSince, nowMs }), seenErrors.current);
     seenErrors.current = all.seen;
     const found = all.issues;
+    const wait = startingUp({ sync, syncError });
     setIssues(found);
+    setStarting(wait);
     // One log line per change of state, kinds only.
-    const kinds = found.map((i) => i.id.split(":")[0]);
+    const kinds = [...found.map((i) => i.id.split(":")[0]), ...(wait ? ["starting"] : [])];
     if (logged.current !== kinds.join()) {
       logged.current = kinds.join();
       void ipc.healthNote(kinds).catch(() => undefined);
     }
     setCheckedAt(nowMs);
     // A folder error seen for the first time is looked at again shortly before it counts.
-    return found.length > 0 || all.pending;
+    return { bad: found.length > 0 || all.pending, starting: wait !== null };
   };
   useEffect(() => {
     if (preview) return;
@@ -50,10 +53,10 @@ export function HealthWidget({ span }: WidgetProps) {
     let gone = false;
     let badInARow = 0;
     const look = async () => {
-      const bad = await check().catch(() => false);
+      const { bad, starting } = await check().catch(() => ({ bad: false, starting: false }));
       if (gone) return;
       badInARow = bad ? badInARow + 1 : 0;
-      timer = window.setTimeout(() => void look(), nextCheckMs(bad, badInARow));
+      timer = window.setTimeout(() => void look(), nextCheckMs(bad, badInARow, starting));
     };
     void look();
     return () => {
@@ -64,7 +67,7 @@ export function HealthWidget({ span }: WidgetProps) {
   }, [preview]);
 
   const bad = issues.length > 0;
-  const title = bad ? `${issues.length} thing${issues.length === 1 ? "" : "s"} need attention: ${issues[0].title}` : "Health: all good";
+  const title = bad ? `${issues.length} thing${issues.length === 1 ? "" : "s"} need attention: ${issues[0].title}` : `Health: ${starting ?? "all good"}`;
   return (
     <>
       <WidgetCard
@@ -89,7 +92,7 @@ export function HealthWidget({ span }: WidgetProps) {
         <div className="mb-1.5 px-1 text-[13px] font-semibold">Health</div>
         {!bad ? (
           <div className="flex items-center gap-2 px-1 py-2 text-[12px] lb-muted">
-            <CheckCircle2 size={15} style={{ color: "var(--lb-green)" }} /> Sync, devices and disk are fine.
+            {starting ? <RefreshCw size={15} /> : <CheckCircle2 size={15} style={{ color: "var(--lb-green)" }} />} {starting ? `${starting}. Nothing to do.` : "Sync, devices and disk are fine."}
           </div>
         ) : (
           issues.map((i) => (
@@ -102,7 +105,7 @@ export function HealthWidget({ span }: WidgetProps) {
             </div>
           ))
         )}
-        {checkedAt && <div className="px-1 pt-1.5 text-[10.5px] lb-muted">Checked {new Date(checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}; again by itself{bad ? " shortly" : " in 5 minutes"}.</div>}
+        {checkedAt && <div className="px-1 pt-1.5 text-[10.5px] lb-muted">Checked {new Date(checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}; again by itself{bad || starting ? " shortly" : " in 5 minutes"}.</div>}
       </Popover>
     </>
   );

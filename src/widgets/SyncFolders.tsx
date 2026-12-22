@@ -6,12 +6,11 @@
 import { ChevronDown, ChevronUp, FolderOpen, GripVertical, Lock, Pause, Pin, Play, Plus, Presentation, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PanelHeader, PanelLinks, PanelSection } from "../components/ui";
-import { onlyOpenElsewhere } from "../lib/health";
+import { NOT_RUNNING, onlyOpenElsewhere, STARTING } from "../lib/health";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useLocalState } from "../lib/hooks";
 import type { SyncthingDevice, SyncthingEdit, SyncthingFolder, SyncthingOverview } from "../types/lucent";
 
-const NOT_RUNNING = "Syncthing isn't running";
 const KINDS: [string, string][] = [
   ["sendonly", "Send only"],
   ["sendreceive", "Send & receive"],
@@ -580,6 +579,13 @@ export function SyncFoldersView({ onBack, open }: { onBack: () => void; open: bo
     };
   }, [open, load]);
 
+  // Starting (it can take a few minutes after a restart): look again until it answers.
+  useEffect(() => {
+    if (!open || error !== STARTING) return;
+    const timer = window.setInterval(load, 3_000);
+    return () => window.clearInterval(timer);
+  }, [open, error, load]);
+
   const act = (id: string) => (what: () => Promise<unknown>) => {
     setBusy(id);
     what()
@@ -599,8 +605,8 @@ export function SyncFoldersView({ onBack, open }: { onBack: () => void; open: bo
             setData(await ipc.syncthingOverview());
             setError(null);
             return;
-          } catch {
-            /* still starting */
+          } catch (e) {
+            if (errorMessage(e) !== NOT_RUNNING) return setError(errorMessage(e));
           }
         }
         setError(NOT_RUNNING);
@@ -630,8 +636,8 @@ export function SyncFoldersView({ onBack, open }: { onBack: () => void; open: bo
       />
       {error && (
         <PanelSection>
-          <div className="text-[12px]" style={{ color: error === NOT_RUNNING ? undefined : "var(--lb-red)" }}>
-            {error}
+          <div className="text-[12px]" style={{ color: error === NOT_RUNNING || error === STARTING ? undefined : "var(--lb-red)" }}>
+            {error === STARTING ? `${STARTING}…` : error}
           </div>
           {error === NOT_RUNNING && (
             <button className="lb-icon-btn lb-focus mt-1 h-7 px-2.5 text-[11.5px] font-semibold" disabled={starting} onClick={start} data-testid="syncthing-start">

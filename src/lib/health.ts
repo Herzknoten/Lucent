@@ -19,22 +19,36 @@ export interface HealthInput {
   nowMs: number;
 }
 
+// What the backend says when Syncthing does not answer (win32/syncthing.rs).
+export const NOT_RUNNING = "Syncthing isn't running";
+export const STARTING = "Syncthing is starting";
+
 export const LOW_DISK_GB = 10;
+/** After a start its devices connect within a few minutes (4 at most on 2026-12-22): until then offline is normal. */
+export const CONNECT_S = 5 * 60;
 export const STALL_MS = 30 * 60_000;
+
+/** Pure: something still starting, which clears by itself and is no issue; null when nothing is. */
+export function startingUp(input: Pick<HealthInput, "sync" | "syncError">): string | null {
+  if (!input.sync) return input.syncError === STARTING ? STARTING : null;
+  const { devices, uptimeS } = input.sync;
+  return devices.length > 0 && devices.every((d) => !d.connected) && uptimeS != null && uptimeS < CONNECT_S ? "Sync devices are connecting" : null;
+}
 
 /** Pure: what is wrong right now, most important first. Empty: all good. */
 export function healthIssues(input: HealthInput): HealthIssue[] {
   const out: HealthIssue[] = [];
+  const starting = startingUp(input);
   if (input.disk && input.disk.totalGb > 0 && input.disk.freeGb < LOW_DISK_GB) {
     out.push({ id: "disk", title: "Low disk space", detail: `${input.disk.freeGb.toFixed(1)} GB free on the system drive` });
   }
   // Syncthing never set up on this PC is not a problem; anything else that stops the read is.
-  if (!input.sync && input.syncError && !/not (configured|installed|set up)|no api key|not found/i.test(input.syncError)) {
-    out.push({ id: "syncthing", title: "Syncthing is not answering", detail: input.syncError.slice(0, 120) });
+  if (!input.sync && !starting && input.syncError && !/not (configured|installed|set up)|no api key|not found/i.test(input.syncError)) {
+    out.push({ id: "syncthing", title: input.syncError === NOT_RUNNING ? NOT_RUNNING : "Syncthing is not answering", detail: input.syncError === NOT_RUNNING ? "Start it from the syncfit tile, Sync folders" : input.syncError.slice(0, 120) });
   }
   if (input.sync) {
     const devices = input.sync.devices;
-    if (devices.length > 0 && devices.every((d) => !d.connected)) {
+    if (!starting && devices.length > 0 && devices.every((d) => !d.connected)) {
       out.push({ id: "devices", title: "No sync device connected", detail: devices.map((d) => d.name || d.id.slice(0, 7)).slice(0, 3).join(", ") + " offline" });
     }
     for (const f of input.sync.folders) {
@@ -89,7 +103,9 @@ export function confirmed(found: HealthIssue[], before: string[]): { issues: Hea
   return { issues: found.filter((i) => !fresh(i)), seen: found.filter((i) => i.id.startsWith("folder-error:")).map((i) => i.id), pending: found.some(fresh) };
 }
 
-export function nextCheckMs(bad: boolean, badInARow: number): number {
+export function nextCheckMs(bad: boolean, badInARow: number, starting = false): number {
+  // Still starting: a steady look, so the tile is right within seconds of it being up (it was 4 min late on 2026-12-22).
+  if (starting) return 15_000;
   const steady = 5 * 60_000;
   return bad ? Math.min(steady, 15_000 * 2 ** Math.max(0, badInARow - 1)) : steady;
 }

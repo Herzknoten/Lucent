@@ -1152,4 +1152,6 @@ export interface SyncthingDevice {
 export interface SyncthingOverview {
   folders: SyncthingFolder[];
   devices: SyncthingDevice[];
+  /** Seconds since Syncthing started (null: not known). */
+  uptimeS?: number | null;
 }
