@@ -885,6 +885,8 @@ export interface TelemetrySample {
   vramTotalGb: number | null;
   /** Windows holds the processor back because of heat: its limit in percent, 0 when it names none. Null = not limited. */
   heatLimit?: number | null;
+  /** Connected to Wi-Fi without internet: its web page wants a sign-in, or there simply is none (build 221). */
+  netBlocked?: "signIn" | "noInternet" | null;
 }
 
 export interface ScreenTimeApp {

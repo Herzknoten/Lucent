@@ -6,7 +6,7 @@
 
 import { RefreshCw, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Camera, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { BluetoothView, WifiView } from "../components/SystemMenu";
+import { BluetoothView, SignInNotice, WifiView } from "../components/SystemMenu";
 import { AvPanel, type AvPage } from "../components/AvPanel";
 import { Popover, Sparkline, useBarCompact, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
@@ -135,6 +135,9 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   const adapter = last?.networkAdapter ?? null;
   const NetIcon = networkType === "ethernet" ? EthernetPort : networkType === "disconnected" ? WifiOff : Wifi;
   const netText = networkType === "ethernet" ? adapter ?? "Ethernet" : networkType === "disconnected" ? t("network.offline") : adapter ?? t("toggle.wifi");
+  // Connected without internet (build 221): a dot on the Wi-Fi icon, and the way to the sign-in page one click away.
+  const blocked = networkType === "wifi" ? last?.netBlocked ?? null : null;
+  const blockedText = blocked === "signIn" ? "Wi-Fi needs a sign-in" : blocked ? "Wi-Fi has no internet" : null;
   const percent = last?.batteryPercent ?? null;
   const charging = last?.charging ?? false;
   // Plugged in, not charging (a charge limit holds it): its own mark, a plug, in the plain colour (build 214).
@@ -193,7 +196,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
     void ipc.openTarget(uri).catch(() => undefined);
   };
   const radio = (key: "wifi" | "bluetooth") => ({ on: state(key), busy: busy === key, onToggle: () => void toggle(key) });
-  const title = [netText, audio.available ? (audio.muted ? t("volume.mute") : `${audio.volume}%`) : null, percent !== null ? `${percent}%${charging ? " ⚡" : plugged ? " · plugged in, not charging" : ""}` : null].filter(Boolean).join(" · ");
+  const title = [blockedText ?? netText, audio.available ? (audio.muted ? t("volume.mute") : `${audio.volume}%`) : null, percent !== null ? `${percent}%${charging ? " ⚡" : plugged ? " · plugged in, not charging" : ""}` : null].filter(Boolean).join(" · ");
 
   return (
     <>
@@ -231,7 +234,10 @@ export function StatusGroupWidget({ span }: WidgetProps) {
               <RefreshCw size={14} strokeWidth={2.2} />
             </span>
           )}
-          <NetIcon size={15} strokeWidth={2.1} />
+          <span className="relative flex items-center">
+            <NetIcon size={15} strokeWidth={2.1} />
+            {blocked && <span data-testid="net-blocked-dot" className="absolute -end-1 -top-0.5 h-[6px] w-[6px] rounded-full" style={{ background: "var(--lb-amber)" }} />}
+          </span>
           {audio.available && <VolumeGlyph level={level} size={15} />}
           {percent !== null && showCurve && !compact && (
             <span className="lb-keep-size flex items-center" style={{ order: 1 }} data-testid="status-battery-detail">
@@ -280,8 +286,9 @@ export function StatusGroupWidget({ span }: WidgetProps) {
           <BluetoothView radioOn={state("bluetooth")} openPage={openPage} radio={radio("bluetooth")} onBack={() => setPage("main")} />
         ) : (
           <div className="flex flex-col gap-3 p-1">
+            {blocked && <SignInNotice blocked={blocked} openPage={openPage} />}
             <div className="grid grid-cols-3 gap-1.5">
-              <Tile testId="cc-wifi" icon={NetIcon} label={t("toggle.wifi")} sub={networkType === "wifi" ? adapter ?? undefined : undefined} on={state("wifi")} busy={busy === "wifi"} onToggle={() => void toggle("wifi")} onMore={() => setPage("wifi")} />
+              <Tile testId="cc-wifi" icon={NetIcon} label={t("toggle.wifi")} sub={blocked === "signIn" ? "Sign in" : blocked ? "No internet" : networkType === "wifi" ? adapter ?? undefined : undefined} on={state("wifi")} busy={busy === "wifi"} onToggle={() => void toggle("wifi")} onMore={() => setPage("wifi")} />
               <Tile testId="cc-bluetooth" icon={Bluetooth} label={t("toggle.bluetooth")} on={state("bluetooth")} busy={busy === "bluetooth"} onToggle={() => void toggle("bluetooth")} onMore={() => setPage("bluetooth")} />
               <Tile testId="cc-hotspot" icon={RadioTower} label={t("toggle.hotspot")} on={state("hotspot")} busy={busy === "hotspot"} onToggle={() => void toggle("hotspot")} />
               <Tile testId="cc-focus" icon={Moon} label={t("toggle.focus")} on={settings?.doNotDisturb ?? false} onToggle={() => !preview && void patchSettings((s) => ({ ...s, doNotDisturb: !s.doNotDisturb }))} />

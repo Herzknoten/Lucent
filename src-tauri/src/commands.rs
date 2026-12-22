@@ -2022,7 +2022,18 @@ pub async fn wifi_connect_with_key(ssid: String, key: String) -> Result<(), Stri
 /// Captive-portal check (net_probe): "online" | "portal" | "offline".
 #[tauri::command]
 pub async fn network_reach() -> crate::net_probe::Reach {
-    crate::net_probe::check().await
+    use crate::net_probe::Reach;
+    let mut reach = crate::net_probe::check().await;
+    // A network that drops the request instead of answering it: Windows may still know that a sign-in is missing.
+    if reach == Reach::Offline && blocking(|| Ok(crate::win32::telemetry::wifi_access() == Some("signIn"))).await.unwrap_or(false) {
+        reach = Reach::Portal;
+    }
+    // One log line per change, no network name.
+    static LAST: parking_lot::Mutex<Option<Reach>> = parking_lot::Mutex::new(None);
+    if LAST.lock().replace(reach) != Some(reach) {
+        crate::win32::exit_log(&format!("wifi: check says {reach:?}"));
+    }
+    reach
 }
 
 #[tauri::command]

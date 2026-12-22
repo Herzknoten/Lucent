@@ -81,6 +81,8 @@ pub struct TelemetrySample {
     pub vram_total_gb: Option<f64>,
     /// Windows is holding the processor back because of heat: the limit it reports in percent (0 = it names none).
     pub heat_limit: Option<f64>,
+    /// Connected to Wi-Fi without internet: "signIn" (its web page wants a sign-in) or "noInternet".
+    pub net_blocked: Option<&'static str>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -195,6 +197,33 @@ fn classify(best_index: Option<u32>, adapters: &[Adapter]) -> (&'static str, Opt
         }
     }
     ("disconnected", None)
+}
+
+/// What Windows knows of the connected Wi-Fi's internet (its own checks; asking sends nothing): "signIn", "noInternet",
+/// or None when it has internet or there is no Wi-Fi.
+pub fn wifi_access() -> Option<&'static str> {
+    use windows::Networking::Connectivity::NetworkConnectivityLevel;
+    let profiles = NetworkInformation::GetConnectionProfiles().ok()?;
+    let mut found = None;
+    for p in profiles {
+        if !p.IsWlanConnectionProfile().unwrap_or(false) {
+            continue;
+        }
+        match p.GetNetworkConnectivityLevel() {
+            Ok(NetworkConnectivityLevel::InternetAccess) => return None,
+            Ok(NetworkConnectivityLevel::ConstrainedInternetAccess) => found = Some("signIn"),
+            Ok(NetworkConnectivityLevel::LocalAccess) => found = found.or(Some("noInternet")),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Pure: what the bar shows of `wifi_access`. A sign-in shows at once; « no internet » only on the third reading in a
+/// row (every network reads like that for its first seconds, also after sleep).
+fn blocked_shown(now: Option<&'static str>, streak: &mut u8) -> Option<&'static str> {
+    *streak = if now == Some("noInternet") { streak.saturating_add(1) } else { 0 };
+    now.filter(|n| *n != "noInternet" || *streak >= 3)
 }
 
 pub fn network_connection() -> (&'static str, Option<String>) {
@@ -816,6 +845,8 @@ pub fn start(app: AppHandle) {
             let mut power_streak = 0u8;
             let mut heat: Option<f64> = None;
             let mut heat_streak = 0u8;
+            let mut blocked: Option<&'static str> = None;
+            let mut blocked_streak = 0u8;
             let mut alerts = Alerts::default();
             loop {
                 // Wildcard counters list the instances alive when added: rebuild now and then so
@@ -844,6 +875,13 @@ pub fn start(app: AppHandle) {
                 }
                 if tick % 2 == 0 {
                     connection = network_connection();
+                }
+                if tick % 5 == 0 {
+                    let shown = blocked_shown(if connection.0 == "wifi" { wifi_access() } else { None }, &mut blocked_streak);
+                    if shown != blocked {
+                        crate::win32::exit_log(&format!("wifi: Windows says {}", shown.unwrap_or("online or not connected")));
+                    }
+                    blocked = shown;
                 }
                 if tick % 30 == 0 {
                     disk_cache = disk();
@@ -876,6 +914,7 @@ pub fn start(app: AppHandle) {
                     vram_used_gb: vram_used.map(|b| b / GIB),
                     vram_total_gb: gpu.as_ref().map(|g| g.1 / GIB),
                     heat_limit: heat,
+                    net_blocked: blocked,
                 };
                 // Perf: history-only samples (every 10 s, no tile showing telemetry) are recorded, not broadcast.
                 if !DEMAND.lock().iter().all(|l| l == "history") {
@@ -1607,6 +1646,17 @@ mod network_tests {
         assert_eq!(classify(Some(20), &list), ("ethernet", Some("Ethernet".into())));
         let wifi_only = [adapter(20, 53, true, true, "VPN"), adapter(9, IF_TYPE_IEEE80211, true, true, "Wi-Fi")];
         assert_eq!(classify(Some(20), &wifi_only).0, "wifi");
+    }
+
+    #[test]
+    fn a_missing_sign_in_shows_at_once_and_no_internet_only_when_it_lasts() {
+        let mut streak = 0;
+        assert_eq!(blocked_shown(Some("signIn"), &mut streak), Some("signIn"));
+        assert_eq!(blocked_shown(None, &mut streak), None);
+        // Just connected: two readings without internet, then online.
+        assert_eq!([Some("noInternet"), Some("noInternet"), None].map(|n| blocked_shown(n, &mut streak)), [None, None, None]);
+        assert_eq!([Some("noInternet"); 4].map(|n| blocked_shown(n, &mut streak)), [None, None, Some("noInternet"), Some("noInternet")]);
+        assert_eq!(blocked_shown(Some("signIn"), &mut streak), Some("signIn"));
     }
 
     #[test]

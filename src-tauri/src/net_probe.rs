@@ -3,7 +3,8 @@
 //! any other page means a hotel / airport / café network is intercepting traffic until the user
 //! signs in on its web page. Opening `PORTAL_TRIGGER` in the browser then lands on that page.
 //!
-//! Run only on demand (the Wi-Fi list opening, a connect from it), never on a timer.
+//! Run only while the Wi-Fi list is open (again every few seconds until the answer is « online »), never otherwise: the
+//! bar's own mark comes from Windows' connectivity level (win32/telemetry.rs, `wifi_access`), which sends nothing.
 
 use std::time::Duration;
 
@@ -40,6 +41,8 @@ static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
+        // A connection kept from before the sign-in would go on answering with the portal's page.
+        .pool_max_idle_per_host(0)
         .user_agent("Microsoft NCSI")
         .build()
         .expect("static client")
