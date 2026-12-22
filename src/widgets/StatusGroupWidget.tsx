@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { BluetoothView, SignInNotice, WifiView } from "../components/SystemMenu";
 import { AvPanel, type AvPage } from "../components/AvPanel";
 import { Popover, Sparkline, useBarCompact, WidgetCard } from "../components/ui";
+import { FlyoutPage } from "../lib/motion";
 import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
 import { patchSettings, useGraphRange, useLocalState, useMetricSeries, usePreview, useSettings, useTelemetry } from "../lib/hooks";
@@ -38,7 +39,7 @@ function Tile(props: { icon: LucideIcon; label: string; sub?: string; on: boolea
   return (
     <div
       data-testid={props.testId}
-      className="flex h-[52px] min-w-0 overflow-hidden"
+      className="lb-tile flex h-[52px] min-w-0 overflow-hidden"
       style={{ borderRadius: "var(--lb-control-radius)", background: active ? "var(--lb-accent)" : "rgb(255 255 255 / 0.07)", color: active ? "#fff" : "var(--lb-text)", opacity: on === null ? 0.45 : 1 }}
     >
       <button
@@ -264,6 +265,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
         </div>
       </WidgetCard>
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={336} testId="control-center">
+        <FlyoutPage id={page}>
         {page === "wifi" ? (
           <WifiView radioOn={state("wifi")} openPage={openPage} radio={radio("wifi")} onBack={() => setPage("main")} />
         ) : page === "network" ? (
@@ -404,6 +406,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
             </div>
           </div>
         )}
+        </FlyoutPage>
       </Popover>
     </>
   );

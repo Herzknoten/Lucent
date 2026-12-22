@@ -53,6 +53,7 @@ import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { LiquidGlassToggle } from "./LiquidGlassToggle";
 import { PanelBackdrop, type BackdropState } from "./PanelBackdrop";
 import { Popover, openSettings } from "./ui";
+import { FlyoutPage } from "../lib/motion";
 import { useI18n } from "../i18n";
 import { setAudio, useAudio } from "../widgets/VolumeWidget";
 import { patchSettings, useSettings } from "../lib/hooks";
@@ -263,7 +264,7 @@ export function SignInNotice({ blocked, name, openPage }: { blocked: "signIn" | 
     return () => void (alive = false);
   }, []);
   return (
-    <div>
+    <div className="lb-appear">
       <button
         data-testid="wifi-portal"
         className="lb-focus flex w-full items-center gap-2 border-none px-2.5 py-2 text-start text-[12px] font-semibold"
@@ -463,7 +464,7 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
       ) : nets.length === 0 ? (
         note(t("net.empty"))
       ) : (
-        <div className="max-h-[296px] overflow-y-auto" role="list" aria-label={t("net.networks")}>
+        <div className="lb-appear max-h-[296px] overflow-y-auto" role="list" aria-label={t("net.networks")}>
           {nets.map((n) => {
             const Icon = signalIcon(n.signal);
             const state = n.connected ? t("sysmenu.connected") : n.saved ? t("net.saved") : n.secured ? t("net.secured") : t("net.open");
@@ -503,7 +504,7 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
               )}
               {askKey === n.ssid && (
                 <form
-                  className="flex flex-col gap-1.5 px-2 pb-2 pt-0.5"
+                  className="lb-appear flex flex-col gap-1.5 px-2 pb-2 pt-0.5"
                   data-testid="wifi-key"
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -755,12 +756,22 @@ export function BluetoothView({ radioOn, onBack, openPage, radio }: { radioOn: b
   );
 }
 
+type MenuView = "main" | "winx" | "wifi" | "bluetooth";
+
 function SystemMenuBody({ onClose }: { onClose: () => void }) {
+  const [view, setView] = useState<MenuView>("main");
+  return (
+    <FlyoutPage id={view}>
+      <SystemMenuPages onClose={onClose} view={view} setView={setView} />
+    </FlyoutPage>
+  );
+}
+
+function SystemMenuPages({ onClose, view, setView }: { onClose: () => void; view: MenuView; setView: (v: MenuView) => void }) {
   const { t } = useI18n();
   const settings = useSettings();
   const { state, toggle, busy, last } = useRadios();
   const [confirm, setConfirm] = useState<"restart" | "shutdown" | null>(null);
-  const [view, setView] = useState<"main" | "winx" | "wifi" | "bluetooth">("main");
   const [powerOpen, setPowerOpen] = useState(false);
   const [powerMenu, setPowerMenu] = useState(false);
   const [query, setQuery] = useState("");
@@ -1039,7 +1050,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
 
       {/* Power flyout above the power button, as on Start. */}
       {powerMenu && (
-        <div data-testid="sysmenu-power-menu" role="menu" aria-label={t("sysmenu.power")} className="absolute bottom-[46px] end-0 z-10 w-[220px] p-1.5" style={{ ...SURFACE, padding: 6, borderRadius: 14 }}>
+        <div data-testid="sysmenu-power-menu" role="menu" aria-label={t("sysmenu.power")} className="lb-appear absolute bottom-[46px] end-0 z-10 w-[220px] p-1.5" style={{ ...SURFACE, padding: 6, borderRadius: 14 }}>
           {confirm ? (
             <div data-testid="sysmenu-confirm" className="px-1.5 pb-1 pt-1.5" role="alertdialog" aria-label={t(`sysmenu.${confirm}`)}>
               <div className="pb-2.5 text-[12px] leading-snug">{confirm === "restart" ? t("sysmenu.confirmRestart") : t("sysmenu.confirmShutdown")}</div>

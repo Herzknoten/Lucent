@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { AlertTriangle, Clock, Settings2 } from "lucide-react";
 import { useHitRegion } from "../lib/hitRegions";
 import { ipc } from "../lib/ipc";
+import { FADE_MS, OUT, prefersReducedMotion, useSmoothHeight } from "../lib/motion";
 import { useI18n } from "../i18n";
 import { GRAPH_RANGES, usePreview, type GraphRange } from "../lib/hooks";
 import { useHub } from "../engine/DataHub";
@@ -107,6 +108,12 @@ const BarCompact = createContext(false);
 export const BarCompactProvider = BarCompact.Provider;
 export function useBarCompact(): boolean {
   return useContext(BarCompact);
+}
+
+/** The inline style of an `.lb-range` slider: how far it is filled, and its colour. */
+export function rangeStyle(value: number, min = 0, max = 100, color = "var(--lb-accent)"): CSSProperties {
+  const v = max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
+  return { "--lb-v": v, "--lb-range": color } as CSSProperties;
 }
 
 /** The 1m / 1h / 1d / 1w / 1mo switch above a popup's graphs (iStat Menus style). */
@@ -353,16 +360,12 @@ export function ProviderState(props: {
   );
 }
 
-const OPEN_MS = 180;
-const CLOSE_MS = 120;
-
-function prefersReducedMotion(): boolean {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
+const OPEN_MS = 260;
+const CLOSE_MS = 130;
 
 /**
- * Sober open / close: the card fades in while it rises 6 px out of its tile and settles from 97 %
- * (transform + opacity only); closing plays it back faster. Web Animations API, no React render per frame.
+ * Open / close as Windows 11's flyouts do: the card slides 18 px out of its tile on a decelerating curve and is fully
+ * visible after 110 ms (transform + opacity only); closing is a short drop back. Web Animations API, no React render per frame.
  */
 function CardFlow(props: { anchor: RefObject<HTMLElement | null>; card: RefObject<HTMLDivElement | null>; closing: boolean; onDone: () => void }) {
   const { anchor, card, closing } = props;
@@ -378,20 +381,20 @@ function CardFlow(props: { anchor: RefObject<HTMLElement | null>; card: RefObjec
       return;
     }
     // Start nudged toward the tile (above it: down; below it: up).
-    const dy = p.top + p.height / 2 < a.top + a.height / 2 ? 6 : -6;
-    const hidden: Keyframe = { opacity: 0, transform: `translateY(${dy}px) scale(0.97)` };
-    const shown: Keyframe = { opacity: 1, transform: "none" };
+    const dy = (p.top + p.height / 2 < a.top + a.height / 2 ? 1 : -1) * (closing ? 8 : 18);
+    const away: Keyframe = { transform: `translateY(${dy}px)` };
+    const home: Keyframe = { transform: "none" };
     const duration = closing ? CLOSE_MS : OPEN_MS;
-    const anim = cardEl.animate(closing ? [shown, hidden] : [hidden, shown], {
-      duration,
-      easing: closing ? "cubic-bezier(0.4, 0, 1, 1)" : "cubic-bezier(0.2, 0, 0, 1)",
-      fill: closing ? "forwards" : "backwards",
-    });
+    const fill = closing ? "forwards" : "backwards";
+    const anims = [
+      cardEl.animate(closing ? [home, away] : [away, home], { duration, easing: closing ? "cubic-bezier(0.4, 0, 1, 1)" : OUT, fill }),
+      cardEl.animate(closing ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 0 }, { opacity: 1 }], { duration: closing ? CLOSE_MS : FADE_MS, fill }),
+    ];
     // A timer, not `finished`: a paused or replaced animation must never leave the card stuck.
     const timer = window.setTimeout(() => onDone.current(), duration + 20);
     return () => {
       window.clearTimeout(timer);
-      anim.cancel();
+      anims.forEach((a) => a.cancel());
     };
   }, [anchor, card, closing]);
   return null;
@@ -421,6 +424,8 @@ export function Popover(props: {
   const wasOpen = useRef(open);
   // `mounted`: the card is not in the DOM yet on the render where `open` flips, so register once it is.
   useHitRegion(ref, open && mounted, true);
+  // From when it has finished opening; side docks centre the card on its tile, so theirs just changes.
+  useSmoothHeight(ref, open && mounted && flow === null && (position === "bottom" || position === "top"));
 
   useLayoutEffect(() => {
     if (open === wasOpen.current) return;

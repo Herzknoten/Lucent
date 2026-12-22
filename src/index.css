@@ -206,12 +206,133 @@ textarea {
   box-shadow: var(--lb-shadow);
 }
 
+/* ---- Motion (build 222; Richard, 2026-12-22: « improve animation and ui for all these buttons … smoother similar if
+   not better than the win11 experience ») ----
+   One set of rules for every flyout and menu: a press answers at once (80 ms), a release and a hover settle softly on
+   Windows' own decelerating curve. Only while he touches something: nothing here runs by itself, so an idle bar costs
+   what it did. Panels opening, pages sliding and height changes: lib/motion.ts and `Popover`. */
+:root {
+  --lb-out: cubic-bezier(0, 0, 0, 1);
+  --lb-press-ms: 80ms;
+  --lb-settle-ms: 220ms;
+}
+/* Buttons that only had an inline fill (Connect, Sign in, Join …) did not react at all: a wash over the fill, whatever
+   its colour, and a small give on press. Zero specificity, so a class with its own look wins. */
+:where(.lb-pop, .lb-menu) :where(button[style*="background"]):where(:not(.lb-row, .lb-icon-btn, .lb-menu-row, .bg-transparent, .lb-press-off, [role="switch"], [role="menuitem"])) {
+  transition: box-shadow 140ms ease, background-color 160ms ease, color 160ms ease, opacity 160ms ease, scale var(--lb-settle-ms) var(--lb-out);
+}
+:where(.lb-pop, .lb-menu) :where(button[style*="background"]):where(:not(.lb-row, .lb-icon-btn, .lb-menu-row, .bg-transparent, .lb-press-off, [role="switch"], [role="menuitem"]):not(:disabled)):where(:hover) {
+  box-shadow: inset 0 0 0 100px color-mix(in srgb, currentColor 11%, transparent);
+}
+:where(.lb-pop, .lb-menu) :where(button[style*="background"]):where(:not(.lb-row, .lb-icon-btn, .lb-menu-row, .bg-transparent, .lb-press-off, [role="switch"], [role="menuitem"]):not(:disabled)):where(:active) {
+  box-shadow: inset 0 0 0 100px color-mix(in srgb, currentColor 5%, transparent);
+  scale: 0.97;
+  transition-duration: var(--lb-press-ms);
+}
+/* Text links. */
+:where(.lb-pop, .lb-menu) :where(button.lb-focus.bg-transparent):where(:not(.lb-row, .lb-icon-btn, .lb-menu-row, .lb-tile > *, [role="menuitem"])) {
+  transition: opacity 140ms ease;
+}
+:where(.lb-pop, .lb-menu) :where(button.lb-focus.bg-transparent):where(:not(.lb-row, .lb-icon-btn, .lb-menu-row, .lb-tile > *, [role="menuitem"]):not(:disabled)):where(:hover) {
+  opacity: 0.8;
+}
+:where(.lb-pop, .lb-menu) :where(button.lb-focus.bg-transparent):where(:not(.lb-row, .lb-icon-btn, .lb-menu-row, .lb-tile > *, [role="menuitem"]):not(:disabled)):where(:active) {
+  opacity: 0.55;
+  transition-duration: var(--lb-press-ms);
+}
+/* Quick settings tile: the fill cross-fades when it switches, each half answers by itself, the glyph dips. */
+.lb-tile {
+  transition: background-color 180ms ease, color 180ms ease, opacity 180ms ease, scale var(--lb-settle-ms) var(--lb-out);
+}
+.lb-tile > button {
+  transition: background-color 140ms ease;
+}
+.lb-tile > button > svg {
+  transition: scale var(--lb-settle-ms) var(--lb-out), translate var(--lb-settle-ms) var(--lb-out);
+}
+.lb-tile > button:not(:disabled):hover {
+  background-color: color-mix(in srgb, currentColor 9%, transparent) !important;
+}
+.lb-tile > button:not(:disabled):active {
+  background-color: color-mix(in srgb, currentColor 4%, transparent) !important;
+  transition-duration: var(--lb-press-ms);
+}
+.lb-tile:has(> button:first-child:not(:disabled):active) {
+  scale: 0.975;
+  transition-duration: var(--lb-press-ms);
+}
+.lb-tile > button:first-child:active > svg {
+  scale: 0.86;
+}
+.lb-tile > button + button:hover > svg {
+  translate: 1.5px 0;
+}
+/* Something that appears in an open panel (a notice, the password field, networks found). */
+.lb-appear {
+  animation: lb-appear 220ms var(--lb-out);
+}
+@keyframes lb-appear {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+/* Sliders, as Windows 11 draws them: a 4 px track, a light thumb with an accent dot that grows under the pointer and
+   tightens while dragged. `--lb-v`: 0 to 1 (`rangeStyle`). */
+input[type="range"].lb-range {
+  --lb-stop: calc(9px + (100% - 18px) * var(--lb-v, 0));
+  appearance: none;
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  cursor: default;
+  outline: none;
+}
+input[type="range"].lb-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--lb-range, var(--lb-accent)) var(--lb-stop), color-mix(in srgb, var(--lb-text) 26%, transparent) var(--lb-stop));
+}
+[dir="rtl"] input[type="range"].lb-range::-webkit-slider-runnable-track {
+  background: linear-gradient(to left, var(--lb-range, var(--lb-accent)) var(--lb-stop), color-mix(in srgb, var(--lb-text) 26%, transparent) var(--lb-stop));
+}
+input[type="range"].lb-range::-webkit-slider-thumb {
+  appearance: none;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
+  border: 4.5px solid #fff;
+  border-radius: 999px;
+  background: var(--lb-range, var(--lb-accent));
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.18), 0 1px 3px rgb(0 0 0 / 0.28);
+  transition: border-width 200ms var(--lb-out);
+}
+input[type="range"].lb-range:hover::-webkit-slider-thumb {
+  border-width: 3px;
+}
+input[type="range"].lb-range:active::-webkit-slider-thumb {
+  border-width: 5.5px;
+  transition-duration: var(--lb-press-ms);
+}
+input[type="range"].lb-range:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--lb-text);
+  outline-offset: 1px;
+}
+input[type="range"].lb-range:disabled {
+  opacity: 0.45;
+}
+
 /* Hoverable list row (volume devices, launcher results). */
 .lb-row {
-  transition: background-color 120ms ease;
+  transition: background-color 140ms ease;
 }
 .lb-row:hover {
   background: var(--lb-card-hover);
+}
+button.lb-row:active {
+  background: var(--lb-card);
+  transition-duration: var(--lb-press-ms);
 }
 .lb-row[data-active="true"] {
   background: color-mix(in srgb, var(--lb-accent) 26%, transparent);
@@ -232,13 +353,14 @@ textarea {
   background: transparent;
   border-radius: 999px;
   cursor: default;
-  transition: background-color 140ms ease, transform 120ms ease;
+  transition: background-color 140ms ease, transform var(--lb-settle-ms) var(--lb-out);
 }
 .lb-icon-btn:hover {
   background: var(--lb-card-hover);
 }
 .lb-icon-btn:active {
   transform: scale(0.92);
+  transition-duration: var(--lb-press-ms);
 }
 .lb-icon-btn:focus-visible,
 .lb-focus:focus-visible {
@@ -2551,11 +2673,15 @@ html[data-hidden="true"] *::after {
   background: color-mix(in srgb, var(--lb-text) 8%, transparent);
   color: var(--lb-text);
   font-size: 11px;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease, scale var(--lb-settle-ms) var(--lb-out);
 }
 .lb-ghost:hover:not(:disabled) {
   background: var(--lb-card-hover);
   color: var(--lb-text);
+}
+.lb-ghost:active:not(:disabled) {
+  scale: 0.97;
+  transition-duration: var(--lb-press-ms);
 }
 .lb-ghost[data-tone="accent"] {
   background: var(--lb-accent);

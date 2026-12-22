@@ -6,7 +6,7 @@ import { ChevronRight, Sun, SunDim } from "lucide-react";
 import { useBarContext } from "../lib/barContext";
 import { GhostButton } from "../components/panelKit";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Popover, WidgetCard } from "../components/ui";
+import { Popover, rangeStyle, WidgetCard } from "../components/ui";
 import { getHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { formatPercent } from "../lib/format";
@@ -154,8 +154,8 @@ export function BrightnessWidget({ span, preview: previewProp }: WidgetProps) {
                     aria-label={t("widget.brightness.name")}
                     onClick={(e) => e.stopPropagation()}
                     onChange={(e) => list.forEach((d) => setOne(d.id, Number(e.target.value)))}
-                    className="min-w-0 flex-1"
-                    style={{ accentColor: "var(--lb-amber)" }}
+                    className="lb-range min-w-0 flex-1"
+                    style={rangeStyle(main.percent, 0, 100, "var(--lb-amber)")}
                   />
                   <span className="w-[38px] shrink-0 text-end font-semibold tabular-nums">{formatPercent(main.percent)}</span>
                 </>
@@ -185,7 +185,8 @@ export function BrightnessWidget({ span, preview: previewProp }: WidgetProps) {
                 data-testid="brightness-slider"
                 aria-label={label(d, i)}
                 onChange={(e) => setOne(d.id, Number(e.target.value))}
-                style={{ accentColor: "var(--lb-amber)" }}
+                className="lb-range"
+                style={rangeStyle(d.percent, 0, 100, "var(--lb-amber)")}
               />
             </div>
           ))}

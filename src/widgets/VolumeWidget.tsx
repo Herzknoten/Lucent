@@ -11,7 +11,7 @@
 import { Check, ChevronRight, Mic, MicOff, Speaker, Volume, Volume1, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppIcon } from "../components/AppIcon";
-import { Popover, StableValue, WidgetCard } from "../components/ui";
+import { Popover, rangeStyle, StableValue, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc, on } from "../lib/ipc";
 import { usePreview } from "../lib/hooks";
@@ -175,7 +175,7 @@ export function VolumeSlider(props: {
       onPointerUp={() => settle(180)}
       onKeyUp={(e) => ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key) && settle(180)}
       className="lb-range min-w-0 flex-1"
-      style={{ accentColor: "var(--lb-accent)" }}
+      style={rangeStyle(value)}
       aria-label={label}
     />
   );

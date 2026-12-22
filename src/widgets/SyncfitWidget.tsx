@@ -9,6 +9,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ClipboardPaste, FolderCog, FolderSync } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
+import { FlyoutPage } from "../lib/motion";
 import { SyncFoldersView, editText } from "./SyncFolders";
 import { useSyncthingEdits } from "../lib/syncthingEdits";
 import { errorMessage, ipc } from "../lib/ipc";
@@ -191,6 +192,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
         width={folders ? 360 : 320}
         testId="syncfit-flyout"
       >
+        <FlyoutPage id={folders ? "folders" : "main"}>
         {folders ? (
           <SyncFoldersView open={open} onBack={() => setFolders(false)} />
         ) : (
@@ -268,6 +270,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
         </button>
         </>
         )}
+        </FlyoutPage>
       </Popover>
     </>
   );

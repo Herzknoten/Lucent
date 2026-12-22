@@ -7,6 +7,7 @@
  */
 import { ChevronDown } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { rangeStyle } from "./ui";
 
 export function PanelCard(props: { icon?: ReactNode; title: ReactNode; subtitle?: ReactNode; actions?: ReactNode; children?: ReactNode; testId?: string; tone?: "accent" }) {
   return (
@@ -123,7 +124,7 @@ export function SliderRow(props: {
         aria-label={props.label}
         onChange={(e) => props.onChange(Number(e.target.value))}
         className="lb-range w-full"
-        style={{ accentColor: "var(--lb-accent)" }}
+        style={rangeStyle(props.value, min, max)}
       />
     </div>
   );

@@ -15,6 +15,7 @@ import { CameraCard, Displays } from "./AvVideoTab";
 import { patchSettings, useSettings } from "../lib/hooks";
 import { useBarContext } from "../lib/barContext";
 import { EmptyNote, GhostButton, PanelCard, Select, SettingRow, Switch } from "./panelKit";
+import { rangeStyle } from "./ui";
 import { MeterProcessor, type MeterReading } from "../lib/meter";
 
 const SILENT: MeterReading = { fill: 0, hold: 0, db: -60, floor: -60, open: false };
@@ -230,7 +231,7 @@ export function AvPanel({ onBack, openPage, page = "sound" }: { onBack?: () => v
                 step={5}
                 value={mix.balance}
                 className="lb-range min-w-0 flex-1"
-                style={{ accentColor: "var(--lb-accent)" }}
+                style={rangeStyle(mix.balance, -100, 100)}
                 onChange={(e) => {
                   const b = Number(e.target.value);
                   setMix({ ...mix, balance: b });
