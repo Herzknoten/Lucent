@@ -586,13 +586,12 @@ function MonitorBlock(props: { icon: LucideIcon; color: string; title: string; v
   );
 }
 
-/** One line of the sensors list; a reading the PC does not give is faint words, never an empty value. */
+/** One line of the sensors list. */
 function SensorRow({ name, value, color, title }: { name: string; value: string; color?: string; title?: string }) {
-  const missing = value === "not reported";
   return (
     <li className="flex items-center gap-2 text-[11.5px]" title={title}>
       <span className="min-w-0 flex-1 truncate lb-muted">{name}</span>
-      <span className={`shrink-0 tabular-nums ${missing ? "lb-faint" : "font-semibold"}`} style={missing ? undefined : { color }}>{value}</span>
+      <span className="shrink-0 font-semibold tabular-nums" style={{ color }}>{value}</span>
     </li>
   );
 }
@@ -657,6 +656,9 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
   const warmest = [...temps.map((z) => z.celsius), ...gpus.flatMap((g) => g.tempC ?? [])];
   const hottest = warmest.length > 0 ? Math.max(...warmest) : null;
   const gpuLoad = (g: (typeof gpus)[number]) => g.load ?? (last.gpuPercent === null ? null : gpus.length === 1 ? last.gpuPercent : 0);
+  // Only what the PC reports (Richard, 2026-12-22: « hide the gpu and fan rows »; the XPS has no such sensor for
+  // Windows, so there the block is gone and the GPU's load is in its own block below).
+  const sensors = hottest !== null || gpus.some((g) => g.fanRpm !== null) || !!heatNote(last);
   const topMax = details?.topMemory[0]?.bytes ?? 1;
   return (
     <div data-testid="system-monitor">
@@ -682,7 +684,7 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
             <ClearRamButton />
           </div>
         </MonitorBlock>
-        {details && (
+        {details && sensors && (
           <MonitorBlock icon={Thermometer} color="var(--lb-amber)" title="Temperatures and fans" value={hottest === null ? "" : `${Math.round(hottest)}°C`} wide>
             <ul className="grid grid-cols-2 gap-x-3 gap-y-1" data-testid="monitor-temps">
               {temps.map((z, i) => (
@@ -690,12 +692,11 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
               ))}
               {gpus.map((g, i) => (
                 <Fragment key={`gpu-${i}`}>
-                  <SensorRow name={gpus.length > 1 ? shortGpu(g.name) : "GPU"} title={g.name} value={g.tempC === null ? "not reported" : `${Math.round(g.tempC)}°C`} color={g.tempC === null ? undefined : tempColor(g.tempC, 80, 95)} />
-                  <SensorRow name={gpus.length > 1 ? `${shortGpu(g.name)} load` : "GPU load"} title={g.name} value={((load) => (load === null ? "not reported" : formatPercent(load)))(gpuLoad(g))} />
+                  {g.tempC !== null && <SensorRow name={gpus.length > 1 ? shortGpu(g.name) : "GPU"} title={g.name} value={`${Math.round(g.tempC)}°C`} color={tempColor(g.tempC, 80, 95)} />}
+                  {gpuLoad(g) !== null && <SensorRow name={gpus.length > 1 ? `${shortGpu(g.name)} load` : "GPU load"} title={g.name} value={formatPercent(gpuLoad(g) ?? 0)} />}
                   {g.fanRpm !== null && <SensorRow name={gpus.length > 1 ? `${shortGpu(g.name)} fan` : "GPU fan"} title={g.name} value={g.fanRpm === 0 ? "stopped" : `${g.fanRpm.toLocaleString()} rpm`} />}
                 </Fragment>
               ))}
-              {!gpus.some((g) => g.fanRpm !== null) && <SensorRow name="Fan" title="This PC does not report its fan speed to Windows" value="not reported" />}
             </ul>
             {heatNote(last) && (
               <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: "var(--lb-amber)" }} data-testid="monitor-heat">
@@ -703,7 +704,6 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
                 {heatNote(last)}
               </div>
             )}
-            {temps.length === 0 && <div className="mt-1 text-[10.5px] lb-faint">This PC reports no temperature zones to Windows.</div>}
           </MonitorBlock>
         )}
         {last.gpuPercent !== null && (
