@@ -593,6 +593,8 @@ export interface TrayIcon {
   /** PNG data URL. */
   iconPng: string | null;
   isHiddenOverflow: boolean;
+  /** False: Herzbar does not close it (anti-cheat). Absent before build 229. */
+  canQuit?: boolean;
   /** lucent's own entry: the dock handles Open / Settings / Quit itself. */
   isSelf: boolean;
 }

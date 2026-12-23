@@ -139,7 +139,7 @@ function TrayMenu(props: { menu: MenuState; pinned: boolean; onTogglePin: (icon:
   const items: { action: TrayAction; label: string; icon: LucideIcon; danger?: boolean }[] = [
     { action: "open", label: t("tray.open"), icon: ExternalLink },
     { action: "settings", label: t("tray.settings"), icon: Settings },
-    { action: "quit", label: t("tray.quit"), icon: Power, danger: true },
+    ...(menu.icon.canQuit === false ? [] : [{ action: "quit" as const, label: t("tray.quit"), icon: Power, danger: true }]),
   ];
 
   return createPortal(

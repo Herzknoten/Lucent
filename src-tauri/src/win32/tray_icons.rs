@@ -94,6 +94,8 @@ pub struct TrayIcon {
     pub icon_png: Option<String>,
     /// Lives in the "hidden icons" overflow rather than on the taskbar.
     pub is_hidden_overflow: bool,
+    /// Anti-cheat programs are never closed from here (Richard, 2026-12-22).
+    pub can_quit: bool,
     /// lucent's own tray entry (the dock handles Open / Settings / Quit itself).
     pub is_self: bool,
 }
@@ -503,7 +505,7 @@ pub fn list() -> Vec<TrayIcon> {
             .or_else(|| window_icon_of(&pids(&lower)))
             .or_else(|| e.snapshot.as_ref().map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))));
         let key = if e.exe.is_empty() { String::new() } else { super::app_search::stable_key(&e.exe) };
-        out.push(TrayIcon { id: e.id, name: clean_name(&name), is_self: lower == own, exe: e.exe, key, icon_png, is_hidden_overflow: !e.promoted });
+        out.push(TrayIcon { id: e.id, name: clean_name(&name), is_self: lower == own, can_quit: !super::tray_learn::is_anti_cheat(&e.exe), exe: e.exe, key, icon_png, is_hidden_overflow: !e.promoted });
     }
     by_app(out, |i| apps_enum::friendly_name(&i.exe))
 }
@@ -1105,6 +1107,7 @@ pub fn act(id: &str, action: Action) -> Result<Outcome, String> {
             }
             open_menu(id).map(|_| Outcome::Invoked)
         }
+        Action::Quit if super::tray_learn::is_anti_cheat(&target.exe) => Err("Herzbar does not close anti-cheat programs".into()),
         Action::Quit => {
             let out = quit_target(&target);
             *RUNNING.lock() = None;
@@ -1121,7 +1124,7 @@ mod tests {
 
     #[test]
     fn the_card_is_a_to_z_by_app_not_by_status_or_windows_setting() {
-        let icon = |exe: &str, name: &str, hidden: bool| TrayIcon { id: exe.into(), name: name.into(), is_self: false, exe: exe.into(), key: String::new(), icon_png: None, is_hidden_overflow: hidden };
+        let icon = |exe: &str, name: &str, hidden: bool| TrayIcon { id: exe.into(), name: name.into(), is_self: false, exe: exe.into(), key: String::new(), icon_png: None, is_hidden_overflow: hidden, can_quit: true };
         let app = |i: &TrayIcon| match i.exe.as_str() {
             "od" => "Microsoft OneDrive".to_string(),
             "dc" => "discord".to_string(),
