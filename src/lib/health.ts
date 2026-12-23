@@ -1,7 +1,7 @@
 // The health tile (build 132; Richard picked it 2026-12-13): quiet while everything works, amber only when something
 // is wrong. Pure checks here; the tile polls every 5 minutes (one local Syncthing read and one disk read, no network).
 
-import type { SyncthingOverview } from "../types/lucent";
+import type { SyncthingOverview, TelemetrySample } from "../types/lucent";
 
 export interface HealthIssue {
   id: string;
@@ -17,6 +17,32 @@ export interface HealthInput {
   /** Folder id -> since when (ms) it has been syncing without its completion moving. */
   stalledSince: Record<string, number>;
   nowMs: number;
+  /** This PC's own connection (`trackNet`); absent: not known, taken as online. */
+  net?: NetState | null;
+}
+
+/** Is this PC online, since when (ms, 0: since before we looked), and when that was last seen. */
+export interface NetState {
+  online: boolean;
+  since: number;
+  seen: number;
+}
+
+/** No sample for this long: the PC slept, and its connections start over. */
+const SLEPT_MS = 30_000;
+
+/** Pure: carry the PC's connection from one telemetry sample to the next (`sample` null: only time has passed). */
+export function trackNet(prev: NetState | null, sample: Pick<TelemetrySample, "networkType" | "netBlocked"> | null, nowMs: number): NetState | null {
+  if (!sample && !prev) return null;
+  const online = sample ? sample.networkType !== "disconnected" && !(sample.networkType === "wifi" && sample.netBlocked) : prev!.online;
+  if (!prev) return { online, since: 0, seen: nowMs };
+  const restarted = online !== prev.online || nowMs - prev.seen > SLEPT_MS;
+  return { online, since: restarted ? nowMs : prev.since, seen: sample || restarted ? nowMs : prev.seen };
+}
+
+/** Pure: no device can be expected to be connected: this PC is offline, or came online (or woke) moments ago. */
+export function away(net: NetState | null | undefined, nowMs: number): boolean {
+  return !!net && (!net.online || nowMs - net.since < CONNECT_S * 1000);
 }
 
 // What the backend says when Syncthing does not answer (win32/syncthing.rs).
@@ -29,16 +55,20 @@ export const CONNECT_S = 5 * 60;
 export const STALL_MS = 30 * 60_000;
 
 /** Pure: something still starting, which clears by itself and is no issue; null when nothing is. */
-export function startingUp(input: Pick<HealthInput, "sync" | "syncError">): string | null {
+export function startingUp(input: Pick<HealthInput, "sync" | "syncError" | "net" | "nowMs">): string | null {
   if (!input.sync) return input.syncError === STARTING ? STARTING : null;
   const { devices, uptimeS } = input.sync;
-  return devices.length > 0 && devices.every((d) => !d.connected) && uptimeS != null && uptimeS < CONNECT_S ? "Sync devices are connecting" : null;
+  // Offline there is nothing to wait for: that is fine as it is (« okay when not connecting is due to wifi »).
+  if (input.net && !input.net.online) return null;
+  const young = (uptimeS != null && uptimeS < CONNECT_S) || away(input.net, input.nowMs);
+  return devices.length > 0 && devices.every((d) => !d.connected) && young ? "Sync devices are connecting" : null;
 }
 
 /** Pure: what is wrong right now, most important first. Empty: all good. */
 export function healthIssues(input: HealthInput): HealthIssue[] {
   const out: HealthIssue[] = [];
   const starting = startingUp(input);
+  const cutOff = away(input.net, input.nowMs);
   if (input.disk && input.disk.totalGb > 0 && input.disk.freeGb < LOW_DISK_GB) {
     out.push({ id: "disk", title: "Low disk space", detail: `${input.disk.freeGb.toFixed(1)} GB free on the system drive` });
   }
@@ -48,20 +78,25 @@ export function healthIssues(input: HealthInput): HealthIssue[] {
   }
   if (input.sync) {
     const devices = input.sync.devices;
-    if (!starting && devices.length > 0 && devices.every((d) => !d.connected)) {
+    if (!starting && !cutOff && devices.length > 0 && devices.every((d) => !d.connected)) {
       out.push({ id: "devices", title: "No sync device connected", detail: devices.map((d) => d.name || d.id.slice(0, 7)).slice(0, 3).join(", ") + " offline" });
     }
     for (const f of input.sync.folders) {
       if (f.paused) continue;
       const name = f.label || f.id;
-      if ((f.errors > 0 || f.state === "error") && !onlyOpenElsewhere(f)) out.push({ id: `folder-error:${f.id}`, title: `Sync errors in ${name}`, detail: f.errors > 0 ? `${f.errors} item${f.errors === 1 ? "" : "s"} could not sync` : "The folder stopped with an error" });
+      if ((f.errors > 0 || f.state === "error") && !onlyOpenElsewhere(f) && !(cutOff && lostPeers(f))) out.push({ id: `folder-error:${f.id}`, title: `Sync errors in ${name}`, detail: f.errors > 0 ? `${f.errors} item${f.errors === 1 ? "" : "s"} could not sync` : "The folder stopped with an error" });
       const since = input.stalledSince[f.id];
-      if (since !== undefined && input.nowMs - since >= STALL_MS) {
+      if (!cutOff && since !== undefined && input.nowMs - since >= STALL_MS) {
         out.push({ id: `folder-stuck:${f.id}`, title: `${name} looks stuck`, detail: `Syncing at ${Math.round(f.completion ?? 0)}% with no progress for ${Math.round((input.nowMs - since) / 60_000)} min` });
       }
     }
   }
   return out;
+}
+
+/** Syncthing's own words for a file it could not fetch because the device that has it went offline. */
+function lostPeers(f: { state: string; errorText: string | null }): boolean {
+  return f.state !== "error" && /no connected device has|peers who had this file went away/i.test(f.errorText ?? "");
 }
 
 /** Pure: carry the « syncing without progress since » marks from one poll to the next. */

@@ -124,9 +124,9 @@ export function useGpuDemand(shown: boolean): void {
   }, [preview, shown]);
 }
 
-export function useTelemetry(): TelemetrySample[] {
+/** Samples keep coming while this is mounted, without a render for each (listen on the bus). */
+export function useTelemetryDemand(): void {
   const preview = usePreview();
-  const live = useHub((s) => s.telemetry);
   useEffect(() => {
     if (preview) return;
     if (telemetryReaders++ === 0) void ipc.setTelemetryDemand(true).catch(() => undefined);
@@ -134,6 +134,12 @@ export function useTelemetry(): TelemetrySample[] {
       if (--telemetryReaders === 0) void ipc.setTelemetryDemand(false).catch(() => undefined);
     };
   }, [preview]);
+}
+
+export function useTelemetry(): TelemetrySample[] {
+  const preview = usePreview();
+  const live = useHub((s) => s.telemetry);
+  useTelemetryDemand();
   return preview && live.length < 2 ? SAMPLE_TELEMETRY : live;
 }
 
