@@ -10,6 +10,13 @@
 //! Reading: a watcher thread sleeps on a directory change notification (no poll) and emits `syncfit:status` when
 //! the answer changed; only widget.json and last-send.json are read (lock.tmp and `.syncfit-*.tmp` writes just wake it). Sending: `sendCommand` plus the paths, run directly (never through a shell), stdout piped; it
 //! prints one JSON line `{v, exit, queued, items:[{path, state, reason}], error}`; « anything sent » is queued > 0.
+//!
+//! Warnings (contract with syncfit, 2026-12-23: Richard wants them in this tile, not in a second tray icon): Herzbar
+//! writes `send-seen-herzbar.json` `{v:1, shown, dismissed, repairShownAt}` and syncfit's fallback icon writes
+//! `send-seen-icon.json` `{v:1, shown, dismissed}`; ids are last-send.json's, both sides read both. The icon keeps
+//! quiet when Herzbar showed a failed send within 20 s. `install-recovery.json` says whether syncfit needs repair;
+//! only its version and phase are read, its text is never shown.
+//!
 //! The security boundary is ours, not the file's: argv[0] must be exactly
 //! `%LOCALAPPDATA%\syncthing-fit\native\<one folder>\SyncFitDaemon.exe` and exist, and the argv must end with "--".
 
@@ -64,6 +71,8 @@ pub struct Send {
     pub queued: u64,
     pub items: Vec<Item>,
     pub error: Option<String>,
+    /// While it has no result: its process still runs (a send can outlive `deadlineAt` after standby).
+    pub alive: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -87,6 +96,19 @@ pub struct Status {
     pub can_send: bool,
     /// Why sending is unavailable, when it is.
     pub send_problem: Option<String>,
+    /// Sends dismissed here or on syncfit's own icon.
+    pub dismissed: Vec<String>,
+    pub repair: Repair,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Repair {
+    #[default]
+    Fine,
+    /// An install is running (it takes less than five minutes).
+    Installing,
+    Needed,
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -103,7 +125,8 @@ fn items_of(v: &Value) -> Vec<Item> {
         .map(|a| {
             a.iter()
                 .filter_map(|i| Some(Item { path: s(i, "path")?, state: s(i, "state").unwrap_or_default(), reason: s(i, "reason") }))
-                .take(50)
+                // The file itself is capped at 200 KB; a shorter list here would miscount what was not sent.
+                .take(2000)
                 .collect()
         })
         .unwrap_or_default()
@@ -127,6 +150,7 @@ pub fn send_of(v: &Value) -> Option<Send> {
         queued: u(v, "queued").unwrap_or(0),
         items: items_of(v),
         error: s(v, "error"),
+        alive: false,
     })
 }
 
@@ -188,6 +212,7 @@ pub fn parse_status(text: Option<&str>, last_send: Option<&str>, local_app_data:
         last_send: last_send.and_then(|t| serde_json::from_str::<Value>(t).ok()).filter(|l| l.get("v").and_then(Value::as_u64) == Some(1)).and_then(|l| send_of(&l)),
         can_send: check.is_ok(),
         send_problem: check.err(),
+        ..Default::default()
     }
 }
 
@@ -221,12 +246,167 @@ fn widget_path() -> Option<PathBuf> {
     local_app_data().map(|d| d.join(HOME).join("widget.json"))
 }
 
-/// A fresh read of widget.json.
+/// A fresh read of widget.json and the small files beside it.
 pub fn read() -> Status {
     let Some(local) = local_app_data() else { return parse_status(None, None, Path::new(""), |_| false) };
+    let home = local.join(HOME);
     let text = widget_path().and_then(|p| std::fs::read_to_string(p).ok());
-    let last = std::fs::read_to_string(local.join(HOME).join("last-send.json")).ok();
-    parse_status(text.as_deref(), last.as_deref(), &local, |p| p.is_file())
+    let last = std::fs::read_to_string(home.join("last-send.json")).ok();
+    let mut status = parse_status(text.as_deref(), last.as_deref(), &local, |p| p.is_file());
+    if let (Some(send), Some(v)) = (status.last_send.as_mut(), last.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok())) {
+        send.alive = send.finished_at.is_none() && sender_alive(u(&v, "pid").unwrap_or(0) as u32, v.get("pidStarted").and_then(Value::as_i64).unwrap_or(0));
+    }
+    status.dismissed = [SEEN_OURS, SEEN_ICON].iter().filter_map(|f| seen_of(&read_small(&home.join(f))).dismissed).collect();
+    status.dismissed.dedup();
+    status.repair = repair_state(&home.join("install-recovery.json"));
+    status
+}
+
+const SEEN_OURS: &str = "send-seen-herzbar.json";
+const SEEN_ICON: &str = "send-seen-icon.json";
+
+/// What one side showed and what he dismissed there.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Seen {
+    pub shown: Option<String>,
+    pub dismissed: Option<String>,
+    pub repair_shown_at: Option<String>,
+}
+
+fn read_small(path: &Path) -> String {
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() <= 4096 => std::fs::read_to_string(path).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Pure: a seen file's text; missing, unreadable, an unknown `v` or empty ids mean nothing was seen.
+pub fn seen_of(text: &str) -> Seen {
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null);
+    if v.get("v").and_then(Value::as_u64) != Some(1) {
+        return Seen::default();
+    }
+    let id = |k: &str| s(&v, k).filter(|x| !x.is_empty());
+    Seen { shown: id("shown"), dismissed: id("dismissed"), repair_shown_at: id("repairShownAt") }
+}
+
+/// Pure: neither side has shown or dismissed this send, so it is due its one popup.
+pub fn is_news(id: &str, ours: &Seen, icon: &Seen) -> bool {
+    [ours, icon].iter().all(|x| x.shown.as_deref() != Some(id) && x.dismissed.as_deref() != Some(id))
+}
+
+/// He could see a failed send (`shown`) or a repair warning (`repair`) on the bar, or dismissed a send: noted for
+/// syncfit's icon. Ok(true): this send was news.
+pub fn mark_seen(shown: Option<String>, dismissed: Option<String>, repair: bool) -> Result<bool, String> {
+    static WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = WRITE.lock();
+    if shown.iter().chain(&dismissed).any(|id| id.is_empty() || id.len() > 200) {
+        return Err("Not a send's id".into());
+    }
+    let home = local_app_data().map(|d| d.join(HOME)).filter(|d| d.is_dir()).ok_or("syncfit is not installed")?;
+    let path = home.join(SEEN_OURS);
+    let before = seen_of(&read_small(&path));
+    let news = shown.as_deref().is_some_and(|id| is_news(id, &before, &seen_of(&read_small(&home.join(SEEN_ICON)))));
+    let mut next = before.clone();
+    next.shown = shown.or(next.shown);
+    next.dismissed = dismissed.or(next.dismissed);
+    if repair {
+        next.repair_shown_at = Some(chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
+    }
+    if next != before {
+        let text = serde_json::json!({
+            "v": 1,
+            "shown": next.shown.unwrap_or_default(),
+            "dismissed": next.dismissed.unwrap_or_default(),
+            "repairShownAt": next.repair_shown_at.unwrap_or_default(),
+        })
+        .to_string();
+        let tmp = home.join("send-seen-herzbar.json.tmp");
+        std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("could not note it for syncfit ({e})"))?;
+    }
+    Ok(news)
+}
+
+#[derive(serde::Deserialize)]
+struct Journal {
+    version: i64,
+    phase: String,
+}
+
+/// Pure: what the install journal says (its bytes and the file's age). Unreadable counts as « needs repair ».
+pub fn repair_of(bytes: &[u8], age: std::time::Duration) -> Repair {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    match serde_json::from_slice::<Journal>(bytes) {
+        Ok(j) if j.version == 2 && (j.phase == "committed" || j.phase == "recovered") => Repair::Fine,
+        Ok(j) if j.version == 2 && matches!(j.phase.as_str(), "prepared" | "activation" | "handoff") && age < std::time::Duration::from_secs(300) => Repair::Installing,
+        _ => Repair::Needed,
+    }
+}
+
+/// The install journal (over 1 MB), parsed again only when it changed or while it is not fine.
+fn repair_state(path: &Path) -> Repair {
+    static FINE: parking_lot::Mutex<Option<(std::time::SystemTime, u64)>> = parking_lot::Mutex::new(None);
+    // A journal being replaced can be missing or locked for a moment: three tries before it counts as unreadable.
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Repair::Fine,
+            Err(_) => continue,
+        };
+        if meta.len() > 8 * 1024 * 1024 {
+            return Repair::Needed;
+        }
+        let Ok(written) = meta.modified() else { continue };
+        let stamp = (written, meta.len());
+        if *FINE.lock() == Some(stamp) {
+            return Repair::Fine;
+        }
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        // A clock step can put the file slightly ahead of now: that is new, not old.
+        let state = repair_of(&bytes, written.elapsed().unwrap_or_default());
+        if state == Repair::Needed && attempt < 2 {
+            continue;
+        }
+        if state == Repair::Fine {
+            *FINE.lock() = Some(stamp);
+        }
+        return state;
+    }
+    Repair::Needed
+}
+
+/// The send's own process still runs: number and start time (.NET ticks, UTC) together name one process.
+#[cfg(windows)]
+fn sender_alive(pid: u32, started_ticks: i64) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut code = 0u32;
+        let (mut created, mut a, mut b, mut c) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let ok = GetExitCodeProcess(h, &mut code).is_ok()
+            && code == STILL_ACTIVE.0 as u32
+            && GetProcessTimes(h, &mut created, &mut a, &mut b, &mut c).is_ok()
+            && same_start(((created.dwHighDateTime as i64) << 32) | created.dwLowDateTime as i64, started_ticks);
+        let _ = CloseHandle(h);
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+fn sender_alive(_pid: u32, _started_ticks: i64) -> bool {
+    false
+}
+
+/// Pure: a FILETIME (100 ns since 1601) and .NET ticks (100 ns since year 1) name the same moment, to a tenth of a second.
+pub fn same_start(filetime: i64, net_ticks: i64) -> bool {
+    (filetime + 504_911_232_000_000_000 - net_ticks).abs() < 1_000_000
 }
 
 static LAST: parking_lot::Mutex<Option<Status>> = parking_lot::Mutex::new(None);
@@ -342,8 +522,10 @@ pub fn start(app: tauri::AppHandle) {
             continue;
         };
         loop {
-            // A 10 min ceiling re-reads anyway (a missed notification, the folder replaced).
-            let woke = unsafe { WaitForSingleObject(handle, 600_000) };
+            // A 10 min ceiling re-reads anyway (a missed notification, the folder replaced). Sooner while an install or
+            // a send runs: both can end without another write.
+            let pending = LAST.lock().as_ref().is_some_and(|x| x.repair == Repair::Installing || x.last_send.as_ref().is_some_and(|l| l.alive));
+            let woke = unsafe { WaitForSingleObject(handle, if pending { 30_000 } else { 600_000 }) };
             if woke == WAIT_FAILED {
                 break;
             }
@@ -422,6 +604,45 @@ mod tests {
         assert_eq!(off.send_problem.as_deref(), Some("transfer-folders-unresolved"));
         assert!(!parse_status(Some(r#"{"v":2}"#), None, local, |_| true).supported);
         assert!(!parse_status(None, None, local, |_| true).found);
+    }
+
+    #[test]
+    fn a_failed_send_gets_one_popup_between_the_two_sides() {
+        let ours = seen_of(r#"{"v":1,"shown":"a","dismissed":"","repairShownAt":""}"#);
+        let icon = seen_of("\u{feff}{\"v\":1,\"shown\":\"b\",\"dismissed\":\"c\"}");
+        assert_eq!(ours, Seen { shown: Some("a".into()), ..Default::default() });
+        for (id, news) in [("a", false), ("b", false), ("c", false), ("d", true)] {
+            assert_eq!(is_news(id, &ours, &icon), news, "{id}");
+        }
+        // Missing, torn or a newer version: nothing was seen.
+        for text in ["", "{", r#"{"v":2,"shown":"a"}"#] {
+            assert_eq!(seen_of(text), Seen::default());
+        }
+    }
+
+    #[test]
+    fn the_install_journal_says_when_repair_is_needed() {
+        let j = |phase: &str| format!(r#"{{"version":2,"original":"AAAA","phase":"{phase}"}}"#).into_bytes();
+        let (new, old) = (std::time::Duration::from_secs(20), std::time::Duration::from_secs(301));
+        for phase in ["committed", "recovered"] {
+            assert_eq!(repair_of(&j(phase), old), Repair::Fine);
+        }
+        for phase in ["prepared", "activation", "handoff"] {
+            assert_eq!(repair_of(&j(phase), new), Repair::Installing);
+            assert_eq!(repair_of(&j(phase), old), Repair::Needed);
+        }
+        assert_eq!(repair_of(&j("recovery-required"), new), Repair::Needed);
+        assert_eq!(repair_of(b"{", new), Repair::Needed);
+        assert_eq!(repair_of(br#"{"version":3,"phase":"committed"}"#, new), Repair::Needed);
+        let bom = [&[0xEF, 0xBB, 0xBF][..], &j("committed")].concat();
+        assert_eq!(repair_of(&bom, new), Repair::Fine);
+    }
+
+    #[test]
+    fn dotnet_and_windows_times_name_the_same_moment() {
+        // 1970-01-01: FILETIME 116444736000000000, .NET ticks 621355968000000000.
+        assert!(same_start(116_444_736_000_000_000, 621_355_968_000_000_000));
+        assert!(!same_start(116_444_736_000_000_000, 621_355_968_010_000_000));
     }
 
     #[test]

@@ -239,6 +239,8 @@ export const ipc = {
   audioVizSubscribe: (on: boolean) => invoke<void>("audio_viz_subscribe", { on }),
   pickFolder: () => invoke<string | null>("pick_folder"),
   /** `null`: the files copied in Explorer (clipboard). */
+  /** He could see it on the bar, or dismissed it; true: the send was news (one popup). */
+  syncfitSeen: (seen: { shown?: string; dismissed?: string; repair?: boolean }) => invoke<boolean>("syncfit_seen", { shown: seen.shown ?? null, dismissed: seen.dismissed ?? null, repair: seen.repair ?? false }),
   syncfitSend: (paths: string[] | null) => invoke<SyncfitSend>("syncfit_send", { paths }),
   topProcesses: () => invoke<TopProcesses>("top_processes"),
   recentFiles: () => invoke<RecentItem[]>("recent_files"),

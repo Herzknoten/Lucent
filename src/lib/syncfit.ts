@@ -42,32 +42,123 @@ export function syncfitRunning(s: SyncfitStatus | null, nowMs: number): boolean 
   return Number.isFinite(at) && nowMs - at <= s.staleAfterS * 1000;
 }
 
-/** A send's phase from syncfit's last-send.json: running, killed (exit still null after its deadline), or done. */
+/** A send's phase from syncfit's last-send.json: running, ended without a result (its process is gone), or done. */
 export function sendPhase(last: SyncfitSend | null | undefined, nowMs: number): "none" | "sending" | "unfinished" | "done" {
   if (!last) return "none";
   if (last.exit != null || last.finishedAt) return "done";
   const deadline = last.deadlineAt ? Date.parse(last.deadlineAt) : NaN;
-  return Number.isFinite(deadline) && nowMs > deadline ? "unfinished" : "sending";
+  return !last.alive && Number.isFinite(deadline) && nowMs > deadline ? "unfinished" : "sending";
 }
 
-/** The last send left something behind: refused / cancelled / uncertain / skipped items, an error, nothing queued, or
- *  it never finished. A send still running is not a failure. */
-export function sendFailed(s: SyncfitStatus | null, nowMs: number): boolean {
-  const last = s?.lastSend;
-  const phase = sendPhase(last, nowMs);
-  if (phase === "unfinished") return true;
-  if (phase !== "done" || !last) return false;
-  return !!last.error || last.queued === 0 || (last.files != null && last.queued < last.files) || last.items.some((i) => i.state !== "queued");
-}
+// Plain words (Richard, 2026-12-10: « queued », « request stall restart » meant nothing to him). syncfit's reasons are
+// internal tokens; this is its own table (laptop/tray/tray.ps1, SendStatus.Reasons), the raw token stays in the tooltip.
+const REPAIR = "SyncFit was updated or needs repair; try again, then run install if it still fails";
+const REASONS: Record<string, string> = {
+  "extra-stream": "it has extra hidden data attached that SyncFit does not copy. Open it, save it as a new file and send that one",
+  busy: "SyncFit was busy with another operation; send it again",
+  "source-hardlink": "it is a hard link shared with another file",
+  "reparse-or-unknown-provider": "it is a link, or a cloud file that SyncFit cannot read",
+  "unsafe-name": "its name has a character that cannot be used on both computers",
+  "reserved-name": "its name is reserved by Windows or by Syncthing",
+  "name-limit-or-non-nfc": "its name is too long or uses an unusual character form",
+  "partial-name": "it looks like a temporary or partly downloaded file",
+  "sibling-name-collision": "two names inside it are the same to Windows",
+  "source-path-limit": "its path is too long",
+  "destination-path-limit": "its path would be too long on this laptop's send folder",
+  "source-changed": "it changed while it was being copied; send it again",
+  "source-path-replaced": "it changed while it was being copied; send it again",
+  "insufficient-space": "there is not enough free disk space",
+  "entry-limit": "it has too many files",
+  "live-send-limit": "too many items are already waiting to be sent",
+  "content-byte-limit": "it is too large",
+  "duplicate-or-nested-selection": "it was selected twice or is inside another selected folder",
+  "source-is-transport-or-staging": "it is one of SyncFit's own folders",
+  "source-contains-destination": "it contains SyncFit's own folders",
+  "source-overlaps-private-state": "it overlaps SyncFit's own files",
+  "snapshot-timeout": "reading it took too long",
+  "copy-timeout": "copying it took too long",
+  "worker-timeout": "the send took too long and was stopped",
+  "generation-disabled-or-stale": REPAIR,
+  "layout-disabled-or-stale": REPAIR,
+  "layout-changed": REPAIR,
+  "layout-launch-mismatch": REPAIR,
+  "settings-missing": REPAIR,
+  "settings-invalid": REPAIR,
+  "settings-path-unresolvable": REPAIR,
+  "settings-snapshot-changed": REPAIR,
+  "installed-settings-required": REPAIR,
+  "bundle-descriptor": REPAIR,
+  "arguments-invalid": "the selection could not be passed to SyncFit",
+  "no-selection": "nothing was selected",
+};
 
-// Plain words (Richard, 2026-12-10: « queued », « request stall restart » meant nothing to him). syncfit's reason and
-// error fields are internal tokens; the tile maps them and keeps the raw token for the tooltip only.
 export function plainReason(token: string | null | undefined): string {
-  const t = (token ?? "").toLowerCase();
-  if (t.includes("busy")) return "another send was running, try again";
-  if (t.includes("timeout")) return "timed out, check rec-dev before sending again";
-  if (t.includes("no-selection") || t.includes("no selection")) return "nothing was selected";
-  return "could not send";
+  // Installation refusals append recovery commands after the code.
+  const code = (token ?? "").split("\n")[0].trim();
+  return REASONS[code] ?? "it could not be sent";
+}
+
+/** A thrown send error (« syncfit: name.txt: extra-stream », or a sentence) in plain words. */
+export function plainError(message: string): string {
+  const code = Object.keys(REASONS).find((k) => message === k || message.endsWith(`: ${k}`));
+  if (code) return plainReason(code);
+  if (/no copied files/i.test(message)) return "no files are copied; copy them in Explorer first";
+  if (/16 minutes/.test(message)) return "it has not finished after 16 minutes";
+  return "it could not be sent";
+}
+
+export interface SendTrouble {
+  /** « unsure »: it may have arrived (stopped halfway, or no result), so never « not sent ». */
+  kind: "failed" | "unsure";
+  title: string;
+  /** One file: its name goes in the popup's title. */
+  name: string | null;
+  /** Said once under the list, or instead of one. */
+  note: string | null;
+  items: { path: string; name: string; why: string; raw: string }[];
+  more: number;
+  /** When it ended. */
+  at: string | null;
+}
+
+const CHECK = 'it may have been sent; check "To rec-dev" before you send it again';
+
+/** Pure: what the last send left behind, by the same rules as syncfit's own icon (SendStatus.Read); null: nothing. */
+export function sendTrouble(send: SyncfitSend | null | undefined, nowMs: number): SendTrouble | null {
+  const phase = sendPhase(send, nowMs);
+  if (!send || phase === "none" || phase === "sending") return null;
+  if (phase === "unfinished") return { kind: "unsure", title: "The last send left no result", name: null, note: CHECK, items: [], more: 0, at: send.deadlineAt };
+  if (send.exit === 0) return null;
+  const left = send.items.filter((i) => i.state !== "queued" && i.state !== "cancelled");
+  const items = left.map((i) => ({
+    path: i.path,
+    name: i.path.split(/[\\/]/).pop() || "(unnamed item)",
+    why: i.state === "uncertain" ? CHECK : i.state === "skipped" ? "not tried, because the send stopped earlier" : plainReason(i.reason),
+    raw: i.reason ?? i.state,
+  }));
+  const files = send.files ?? send.items.length;
+  // A long record leaves items out, sent ones too; « queued » counts every sent one.
+  const total = send.itemsOmitted > 0 ? Math.max(items.length, files - send.queued) : items.length;
+  if (total === 0) {
+    if (!send.error || send.items.length > 0) return null;
+    return { kind: "failed", title: "The last send did not start", name: null, note: plainReason(send.error), items: [], more: 0, at: send.finishedAt };
+  }
+  let unsure = left.filter((i) => i.state === "uncertain").length;
+  // The one being copied when time ran out can be among those left out.
+  const hidden = send.exit === 4 && send.itemsOmitted > 0 && unsure === 0 && total > items.length;
+  if (hidden) unsure = 1;
+  const stopped = (left.some((i) => i.state === "skipped") || send.itemsOmitted > 0) && send.error ? `The send stopped: ${plainReason(send.error)}` : null;
+  const of = Math.max(total, files);
+  const count = `${total}${of > total ? ` of ${of}` : ""} file${of === 1 ? "" : "s"}`;
+  return {
+    kind: unsure === total ? "unsure" : "failed",
+    title: unsure === total ? `Check ${count}` : unsure > 0 ? `${count} not sent or not certain` : `${count} not sent`,
+    name: total === 1 && items.length === 1 ? items[0].name : null,
+    note: hidden ? `One of them: ${CHECK}` : stopped,
+    items,
+    more: total - items.length,
+    at: send.finishedAt,
+  };
 }
 
 /** Unconfirmed files this old read « Not confirmed yet » (amber) instead of « Sent, confirming… » (Richard,
@@ -78,17 +169,4 @@ export const CONFIRM_LATE_MS = 15 * 60_000;
 export function clockOf(iso: string | null | undefined): string {
   const at = iso ? Date.parse(iso) : NaN;
   return Number.isFinite(at) ? new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
-}
-
-/** « Sent, waiting for rec-dev: 3 files », « Received by rec-dev ✓: 3 files », « Not sent: 1 of 3 (another send was running, try again) ». */
-export function sendSummary(last: SyncfitSend, lastReceiptAt: string | null): string {
-  const files = last.files ?? last.items.length;
-  const sent = last.queued;
-  const notSent = Math.max(0, files - sent);
-  const firstReason = last.items.find((i) => i.state !== "queued")?.reason ?? last.error;
-  const plural = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
-  if (sent === 0) return `Not sent${files ? `: ${plural(files)}` : ""} (${plainReason(firstReason)})`;
-  if (notSent > 0) return `Not sent: ${notSent} of ${files} (${plainReason(firstReason)})`;
-  const delivered = !!lastReceiptAt && !!last.finishedAt && Date.parse(lastReceiptAt) >= Date.parse(last.finishedAt);
-  return delivered ? `Received by rec-dev ✓: ${plural(sent)}` : `Sent, waiting for rec-dev: ${plural(sent)}`;
 }

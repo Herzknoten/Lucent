@@ -758,6 +758,8 @@ export interface SyncfitSend {
   /** state: queued | refused | cancelled | uncertain | skipped */
   items: SyncfitItem[];
   error: string | null;
+  /** While it has no result: its process still runs. */
+  alive?: boolean;
 }
 export interface SyncfitStatus {
   found: boolean;
@@ -773,6 +775,9 @@ export interface SyncfitStatus {
   lastSend: SyncfitSend | null;
   canSend: boolean;
   sendProblem: string | null;
+  /** Ids of sends dismissed here or on syncfit's own icon. */
+  dismissed?: string[];
+  repair?: "fine" | "installing" | "needed";
 }
 
 export interface MicState {
@@ -931,6 +936,8 @@ export type ToastAction =
   | { kind: "window"; label: "settings" | "picker" }
   /** Answer a Claude session's permission request (build 164). */
   | { kind: "approve"; id: string; allow: boolean }
+  /** « Dismiss » on a failed syncfit send (build 232). */
+  | { kind: "syncfit-dismiss"; id: string }
   | { kind: "dismiss" };
 
 export interface ToastSpec {

@@ -390,6 +390,7 @@ pub fn run() {
             commands::drop_taildrop,
             commands::syncfit_status,
             commands::syncfit_send,
+            commands::syncfit_seen,
             commands::syncthing_overview,
             commands::syncthing_set_paused,
             commands::syncthing_rescan,

@@ -1197,6 +1197,17 @@ pub async fn syncfit_status() -> Result<crate::win32::syncfit::Status, String> {
     blocking(|| Ok(crate::win32::syncfit::current())).await
 }
 
+/// syncfit: he could see this failed send or repair warning on the bar, or dismissed the send. True: the send was news
+/// (its one popup is due).
+#[tauri::command]
+pub async fn syncfit_seen(shown: Option<String>, dismissed: Option<String>, repair: bool) -> Result<bool, String> {
+    // Behind a fullscreen app he sees neither tile nor popup, whatever the page thinks (it may just have started).
+    if dismissed.is_none() && window_manager::overlays_hidden() {
+        return Err("The bar is hidden".into());
+    }
+    blocking(move || crate::win32::syncfit::mark_seen(shown, dismissed, repair)).await
+}
+
 /// syncfit: send files (dropped, or `None` for the files on the clipboard) through its headless enqueue.
 #[tauri::command]
 pub async fn syncfit_send(paths: Option<Vec<String>>) -> Result<crate::win32::syncfit::Send, String> {
