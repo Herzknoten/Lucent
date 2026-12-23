@@ -944,6 +944,11 @@ pub fn open_menu(id: &str) -> Result<Vec<isize>, String> {
     if target.pids.is_empty() {
         return Err("this app is no longer running".into());
     }
+    if super::tray_learn::is_anti_cheat(&target.exe) {
+        // Nothing is posted to it: Herzbar's own menu, always.
+        crate::win32::exit_log(&format!("tray menu: {} left alone: anti-cheat", target.exe));
+        return Err("menu-unavailable".into());
+    }
     let key = super::app_search::stable_key(&target.exe);
     let shown = super::tray_learn::known(&key, &target.pids)
         .and_then(|(hwnd, learned)| learned_menu(&key, &target.pids, hwnd, learned))
@@ -1002,7 +1007,7 @@ fn open_target(t: &Target) -> Result<Outcome, String> {
         return Ok(Outcome::Invoked);
     }
     // The click the user meant: the app's own tray handler opens whatever it opens (G-Helper's panel).
-    if post_tray_click(&t.pids, false).is_some() {
+    if !super::tray_learn::is_anti_cheat(&t.exe) && post_tray_click(&t.pids, false).is_some() {
         return Ok(Outcome::Invoked);
     }
     // Packaged apps (WindowsApps) cannot be started from their image path.

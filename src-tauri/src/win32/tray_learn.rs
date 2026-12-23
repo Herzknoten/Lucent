@@ -111,6 +111,13 @@ pub fn known(key: &str, pids: &HashSet<u32>) -> Option<(HWND, Learned)> {
 // Never beside a game
 // ---------------------------------------------------------------------------------------------
 
+/// Pure: an anti-cheat program (`exe`: path or file name). Its own icon is never asked, and no click is posted to it.
+pub fn is_anti_cheat(exe: &str) -> bool {
+    const EXES: [&str; 6] = ["vgtray.exe", "vgc.exe", "easyanticheat.exe", "easyanticheat_eos.exe", "beservice.exe", "faceitclient.exe"];
+    let lower = exe.to_ascii_lowercase();
+    EXES.contains(&lower.rsplit('\\').next().unwrap_or("")) || lower.contains("\\riot vanguard\\")
+}
+
 /// Pure: a running game, by file name (`exe`, readable for protected games too) or folder (`path`, when readable).
 fn is_game(exe: &str, path: &str) -> bool {
     const EXES: [&str; 7] = ["valorant.exe", "valorant-win64-shipping.exe", "league of legends.exe", "leagueclient.exe", "easyanticheat.exe", "easyanticheat_eos.exe", "beservice.exe"];
@@ -410,6 +417,16 @@ mod tests {
         assert!(is_game("x.exe", r"c:\riot games\valorant\live\x.exe"));
         for (exe, path) in [("steam.exe", r"c:\program files (x86)\steam\steam.exe"), ("riotclientservices.exe", r"c:\riot games\riot client\riotclientservices.exe"), ("vgtray.exe", r"c:\program files\riot vanguard\vgtray.exe"), ("epicgameslauncher.exe", r"c:\program files (x86)\epic games\launcher\portal\epicgameslauncher.exe")] {
             assert!(!is_game(exe, path), "{exe}");
+        }
+    }
+
+    #[test]
+    fn anti_cheat_icons_are_left_alone() {
+        for exe in [r"C:\Program Files\Riot Vanguard\vgtray.exe", "vgc.exe", r"C:\Program Files\Riot Vanguard\new-name.exe"] {
+            assert!(is_anti_cheat(exe), "{exe}");
+        }
+        for exe in [r"C:\Riot Games\Riot Client\RiotClientServices.exe", r"C:\Program Files\Microsoft OneDrive\OneDrive.exe", ""] {
+            assert!(!is_anti_cheat(exe), "{exe}");
         }
     }
 
