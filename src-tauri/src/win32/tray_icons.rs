@@ -721,6 +721,15 @@ pub enum TrayHost {
     /// PowerToys Awake's own Shell_NotifyIcon window (Awake/Core/TrayHelper.cs): `WM_USER`, wParam = icon id 1000,
     /// lParam = mouse message; either button down opens its menu.
     Awake,
+    /// PowerToys' own icon (src/runner/tray_icon.cpp): `WM_APP`, lParam = mouse message, menu on the right button up.
+    PowerToys,
+    /// tailscale/walk (Go: Tailscale): the first message its icon class allocates, `WM_USER + 3`, NOTIFYICON_VERSION_4. An
+    /// icon registered by GUID has a window of its own, the others share one; a window without the icon ignores it.
+    Walk,
+    /// The tray-icon crate (Tauri apps): message 6002, lParam = mouse message, menu on the right button up.
+    Tauri,
+    /// espanso (espanso-ui/src/win32/native.cpp): `WM_APP + 1`, lParam = mouse message, menu on either button up.
+    Espanso,
 }
 
 /// The host a hidden, untitled top-level window stands for, from its class name.
@@ -730,12 +739,21 @@ pub fn tray_host(class: &str) -> Option<TrayHost> {
         Some(TrayHost::WinForms)
     } else if class.starts_with("WPFTaskbarIcon_") {
         Some(TrayHost::Wpf)
-    } else if class == "QTrayIconMessageWindowClass" {
+    } else if class == "QTrayIconMessageWindowClass" || (class.starts_with("Qt") && class.ends_with("TrayIconMessageWindowClass")) {
+        // Qt 5.10 and later put their version in front: Qt51513TrayIconMessageWindowClass (PixPin).
         Some(TrayHost::Qt)
     } else if class == "Electron_NotifyIconHostWindow" || class == "Chrome_StatusTrayWindow" {
         Some(TrayHost::Electron)
     } else if class == "Awake.MessageWindow" {
         Some(TrayHost::Awake)
+    } else if class == "PToyTrayIconWindow" {
+        Some(TrayHost::PowerToys)
+    } else if class == "WalkNotifyIconSink" {
+        Some(TrayHost::Walk)
+    } else if class == "tray_icon_app" {
+        Some(TrayHost::Tauri)
+    } else if class == "EspansoUI" {
+        Some(TrayHost::Espanso)
     } else {
         None
     }
@@ -755,8 +773,15 @@ pub fn tray_click_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, i
         TrayHost::Electron => vec![(WM_APP + 1, 3, down)],
         // Awake has no window: a left click opens the same menu, as in the Windows tray.
         TrayHost::Awake => vec![(WM_USER, 1000, down)],
+        TrayHost::PowerToys => vec![(WM_APP, 0, down), (WM_APP, 0, up)],
+        TrayHost::Walk => vec![(WM_USER + 3, ((y as u16 as usize) << 16) | x as u16 as usize, NIN_SELECT as isize)],
+        TrayHost::Tauri => vec![(TAURI_TRAY, 0, down), (TAURI_TRAY, 0, up)],
+        TrayHost::Espanso => vec![(WM_APP + 1, 0, up)],
     }
 }
+
+/// `WM_USER_TRAYICON` of the tray-icon crate.
+const TAURI_TRAY: u32 = 6002;
 
 /// Messages of one right click on that host's icon: the app opens its own context menu at the cursor.
 pub fn tray_menu_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, isize)> {
@@ -770,9 +795,13 @@ pub fn tray_menu_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, is
         TrayHost::Qt => vec![(WM_APP + 101, ((y as u16 as usize) << 16) | x as u16 as usize, WM_CONTEXTMENU as isize)],
         // Chromium's host (Electron, and Chromium browsers such as Vivaldi) treats the right button down as the context
         // click, for the icon whose id is in wParam. Ids are 2 + a counter, so an app that made more than one icon, or
-        // rebuilt it, is not at 3: post to ids 1..=8, the host ignores ids it does not have.
-        TrayHost::Electron => (1..=8).map(|id| (WM_APP + 1, id, down)).collect(),
+        // rebuilt it, is not at 3 (Copilot: 9): post to ids 1..=16, the host ignores ids it does not have.
+        TrayHost::Electron => (1..=16).map(|id| (WM_APP + 1, id, down)).collect(),
         TrayHost::Awake => vec![(WM_USER, 1000, down)],
+        TrayHost::PowerToys => vec![(WM_APP, 0, up)],
+        TrayHost::Walk => vec![(WM_USER + 3, ((y as u16 as usize) << 16) | x as u16 as usize, WM_CONTEXTMENU as isize)],
+        TrayHost::Tauri => vec![(TAURI_TRAY, 0, down), (TAURI_TRAY, 0, up)],
+        TrayHost::Espanso => vec![(WM_APP + 1, 0, up)],
     }
 }
 
@@ -781,7 +810,7 @@ pub fn tray_menu_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, is
 fn host_rank(host: TrayHost) -> u8 {
     match host {
         TrayHost::WinForms => 0,
-        TrayHost::Wpf | TrayHost::Qt | TrayHost::Electron | TrayHost::Awake => 1,
+        _ => 1,
     }
 }
 
@@ -794,6 +823,8 @@ fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> Option<Vec<isize>> {
     struct Ctx<'a> {
         pids: &'a HashSet<u32>,
         found: Option<(HWND, u32, TrayHost)>,
+        /// Every window of a `Walk` app: which one holds the icon cannot be told from outside.
+        walk: Vec<HWND>,
     }
     unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ctx = unsafe { &mut *(lparam.0 as *mut Ctx) };
@@ -803,13 +834,16 @@ fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> Option<Vec<isize>> {
             let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
             // NotifyIcon's window has no title; other untitled-class WinForms windows (timers…) carry one.
             let host = tray_host(&from_wide(&buf[..len])).filter(|h| *h != TrayHost::WinForms || unsafe { GetWindowTextLengthW(hwnd) } == 0);
+            if host == Some(TrayHost::Walk) {
+                ctx.walk.push(hwnd);
+            }
             if let Some(host) = host.filter(|h| ctx.found.is_none_or(|(_, _, f)| host_rank(*h) > host_rank(f))) {
                 ctx.found = Some((hwnd, pid, host));
             }
         }
         BOOL(1)
     }
-    let mut ctx = Ctx { pids, found: None };
+    let mut ctx = Ctx { pids, found: None, walk: Vec::new() };
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
     }
@@ -827,9 +861,10 @@ fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> Option<Vec<isize>> {
         }
     }
     let messages = if menu { tray_menu_messages(host, cursor.x, cursor.y) } else { tray_click_messages(host, cursor.x, cursor.y) };
-    let posted = messages
+    let to = if host == TrayHost::Walk { ctx.walk } else { vec![hwnd] };
+    let posted = to
         .into_iter()
-        .all(|(msg, w, l)| unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), LPARAM(l)) }.is_ok());
+        .all(|hwnd| messages.iter().all(|&(msg, w, l)| unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), LPARAM(l)) }.is_ok()));
     if !posted {
         return None;
     }
@@ -1093,13 +1128,23 @@ mod tests {
         // The right click goes to every plausible icon id: only the icon that exists reacts, so an app that
         // numbered its icon differently (Vivaldi) still opens its menu.
         let menu = tray_menu_messages(TrayHost::Electron, 0, 0);
-        assert_eq!(menu.len(), 8);
+        assert_eq!(menu.len(), 16);
         // PowerToys Awake (hidden classes logged on 2.1.5-15: .NET-BroadcastEventWindow, Awake.MessageWindow, IME).
         assert_eq!(tray_host("Awake.MessageWindow"), Some(TrayHost::Awake));
+        // Classes logged on the XPS on 2026-12-22, where every right click fell back to Herzbar's menu; the messages are
+        // from each project's source.
+        assert_eq!(tray_host("Qt51513TrayIconMessageWindowClass"), Some(TrayHost::Qt));
+        assert_eq!(tray_host("Qt51513QWindowToolSaveBits"), None);
+        assert_eq!(tray_host("PToyTrayIconWindow"), Some(TrayHost::PowerToys));
+        assert_eq!(tray_menu_messages(TrayHost::PowerToys, 0, 0), [(0x8000, 0, 0x205)]);
+        assert_eq!(tray_host("WalkNotifyIconSink"), Some(TrayHost::Walk));
+        assert_eq!(tray_menu_messages(TrayHost::Walk, 10, 20), [(0x403, (20 << 16) | 10, 0x7b)]);
+        assert_eq!(tray_menu_messages(TrayHost::Tauri, 0, 0).last(), Some(&(6002, 0, 0x205)));
+        assert_eq!(tray_menu_messages(TrayHost::Espanso, 0, 0), [(0x8001, 0, 0x205)]);
         assert_eq!(tray_host(".NET-BroadcastEventWindow.3b3f729.0"), None);
         assert_eq!(tray_menu_messages(TrayHost::Awake, 0, 0), [(0x400, 1000, 0x204)]);
         assert!(menu.iter().all(|&(m, _, l)| m == WM_APP + 1 && l == WM_RBUTTONDOWN as isize));
-        assert_eq!(menu.iter().map(|&(_, w, _)| w).collect::<Vec<_>>(), (1..=8).collect::<Vec<usize>>());
+        assert_eq!(menu.iter().map(|&(_, w, _)| w).collect::<Vec<_>>(), (1..=16).collect::<Vec<usize>>());
     }
 
     #[test]
