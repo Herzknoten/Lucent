@@ -48,6 +48,7 @@ export function away(net: NetState | null | undefined, nowMs: number): boolean {
 // What the backend says when Syncthing does not answer (win32/syncthing.rs).
 export const NOT_RUNNING = "Syncthing isn't running";
 export const STARTING = "Syncthing is starting";
+const NOT_ANSWERING = "Syncthing is running but not answering";
 
 export const LOW_DISK_GB = 10;
 /** After a start its devices connect within a few minutes (4 at most on 2026-12-22): until then offline is normal. */
@@ -74,7 +75,7 @@ export function healthIssues(input: HealthInput): HealthIssue[] {
   }
   // Syncthing never set up on this PC is not a problem; anything else that stops the read is.
   if (!input.sync && !starting && input.syncError && !/not (configured|installed|set up)|no api key|not found/i.test(input.syncError)) {
-    out.push({ id: "syncthing", title: input.syncError === NOT_RUNNING ? NOT_RUNNING : "Syncthing is not answering", detail: input.syncError === NOT_RUNNING ? "Start it from the syncfit tile, Sync folders" : input.syncError.slice(0, 120) });
+    out.push({ id: "syncthing", title: input.syncError === NOT_RUNNING ? NOT_RUNNING : "Syncthing is not answering", detail: input.syncError === NOT_RUNNING ? "Nothing syncs until it runs again" : input.syncError === NOT_ANSWERING ? "It is running, but does not respond" : input.syncError.slice(0, 120) });
   }
   if (input.sync) {
     const devices = input.sync.devices;
@@ -143,4 +144,27 @@ export function nextCheckMs(bad: boolean, badInARow: number, starting = false): 
   if (starting) return 15_000;
   const steady = 5 * 60_000;
   return bad ? Math.min(steady, 15_000 * 2 ** Math.max(0, badInARow - 1)) : steady;
+}
+
+export interface SyncHeadline {
+  id: string;
+  title: string;
+  detail: string;
+  /** Wrong (amber), or something that passes by itself (grey). */
+  warn: boolean;
+  /** Nothing can go out while this lasts; false: one folder's own trouble. */
+  blocks: boolean;
+}
+
+/** Pure: Syncthing's state for the syncfit tile, the only place that shows it (Richard, 2026-12-22); null: all fine. */
+export function syncHeadline(h: { issues: HealthIssue[]; starting: string | null; offline: boolean }): SyncHeadline | null {
+  const sync = h.issues.filter((i) => i.id !== "disk");
+  const first = sync[0];
+  if (first) {
+    const more = sync.length - 1;
+    return { id: first.id, title: first.title, detail: first.detail + (more ? ` · and ${more} more` : ""), warn: true, blocks: !first.id.startsWith("folder-") };
+  }
+  if (h.offline) return { id: "offline", title: "No internet", detail: "Sync goes on once you are connected", warn: false, blocks: true };
+  if (h.starting) return { id: "starting", title: h.starting, detail: "Nothing to do", warn: false, blocks: true };
+  return null;
 }
