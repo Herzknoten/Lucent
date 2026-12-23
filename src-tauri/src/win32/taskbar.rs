@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    FindWindowExW, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
 };
 use windows::core::w;
 
@@ -81,15 +81,24 @@ fn read_persisted() -> Option<u32> {
     serde_json::from_str::<PersistedState>(&text).ok().map(|p| p.original_state)
 }
 
+/// Explorer's `Shell_TrayWnd`: Herzbar's own short-lived stand-in (`tray_learn`) is passed over.
+pub fn explorer_tray() -> Option<HWND> {
+    let mut after: Option<HWND> = None;
+    for _ in 0..8 {
+        let hwnd = unsafe { FindWindowExW(None, after, w!("Shell_TrayWnd"), None) }.ok().filter(|h| !h.is_invalid())?;
+        if super::apps_enum::window_pid(hwnd) != std::process::id() {
+            return Some(hwnd);
+        }
+        after = Some(hwnd);
+    }
+    None
+}
+
 /// Primary `Shell_TrayWnd` followed by every `Shell_SecondaryTrayWnd`.
 pub fn find_taskbars() -> Vec<HWND> {
     let mut out = Vec::new();
     unsafe {
-        if let Ok(primary) = FindWindowW(w!("Shell_TrayWnd"), None) {
-            if !primary.is_invalid() {
-                out.push(primary);
-            }
-        }
+        out.extend(explorer_tray());
         let mut after: Option<HWND> = None;
         // Bounded loop: no machine has more than a few dozen monitors.
         for _ in 0..64 {
@@ -106,7 +115,7 @@ pub fn find_taskbars() -> Vec<HWND> {
 }
 
 fn appbar_data() -> APPBARDATA {
-    let primary = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
+    let primary = explorer_tray().unwrap_or_default();
     APPBARDATA {
         cbSize: std::mem::size_of::<APPBARDATA>() as u32,
         hWnd: primary,

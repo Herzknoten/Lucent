@@ -27,6 +27,8 @@
 //!   hidden window.
 //! * Quit: `WM_CLOSE` to every top-level window of the app's processes, then, once no visible
 //!   window remains, terminate what is still running (a visible "save changes?" prompt is left alone).
+//! * Menu (right click): the same post to a known framework's host window; any other app is asked once what its icon
+//!   answers to and remembered (`tray_learn`); Herzbar's own menu only when that fails too.
 //! lucent's own entry is handled by the dock (Settings modal / restore-and-quit).
 //!
 //! UIA objects live only on a per-call worker thread that initializes COM itself (invariant 5).
@@ -577,7 +579,7 @@ fn overflow_window() -> Option<HWND> {
 
 /// Tray items Windows currently exposes, plus whether the overflow was among them.
 fn exposed_items(uia: &IUIAutomation) -> Option<(Vec<Item>, bool)> {
-    let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok()?;
+    let tray = super::taskbar::explorer_tray()?;
     let mut items: Vec<Item> = if unsafe { IsWindowVisible(tray) }.as_bool() { tray_items(uia, tray) } else { Vec::new() };
     let overflow = overflow_window();
     if let Some(o) = overflow {
@@ -819,7 +821,6 @@ fn host_rank(host: TrayHost) -> u8 {
 /// refused the post (an elevated app: UIPI), and when nothing of the app showed within `CLICK_ANSWER` (wrong host
 /// guessed, or an app that opens on double-click only): the caller then tries its next way.
 fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> Option<Vec<isize>> {
-    const CLICK_ANSWER: Duration = Duration::from_millis(900);
     struct Ctx<'a> {
         pids: &'a HashSet<u32>,
         found: Option<(HWND, u32, TrayHost)>,
@@ -847,24 +848,32 @@ fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> Option<Vec<isize>> {
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
     }
-    let Some((hwnd, pid, host)) = ctx.found else { return None };
-    let shown_before: HashSet<isize> = windows_of(pids).iter().filter(|w| w.visible).map(|w| w.hwnd.0 as isize).collect();
-    let fg_before = unsafe { GetForegroundWindow() };
+    let Some((hwnd, _, host)) = ctx.found else { return None };
     let mut cursor = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut cursor);
-        let _ = AllowSetForegroundWindow(pid);
+    }
+    let messages = if menu { tray_menu_messages(host, cursor.x, cursor.y) } else { tray_click_messages(host, cursor.x, cursor.y) };
+    let to = if host == TrayHost::Walk { ctx.walk } else { vec![hwnd] };
+    deliver(pids, hwnd, &to, &messages, menu)
+}
+
+/// Post `messages` to the windows `to` and wait for the app to show something: its new windows, None when nothing came.
+fn deliver(pids: &HashSet<u32>, hwnd: HWND, to: &[HWND], messages: &[(u32, usize, isize)], menu: bool) -> Option<Vec<isize>> {
+    const CLICK_ANSWER: Duration = Duration::from_millis(900);
+    let shown_before: HashSet<isize> = windows_of(pids).iter().filter(|w| w.visible).map(|w| w.hwnd.0 as isize).collect();
+    let fg_before = unsafe { GetForegroundWindow() };
+    unsafe {
+        let _ = AllowSetForegroundWindow(apps_enum::window_pid(hwnd));
         // A menu needs its app in front or it opens behind / closes at once: hand the foreground over
         // while the dock still holds it from the click (apps do the same before TrackPopupMenu).
         if menu {
             let _ = SetForegroundWindow(hwnd);
         }
     }
-    let messages = if menu { tray_menu_messages(host, cursor.x, cursor.y) } else { tray_click_messages(host, cursor.x, cursor.y) };
-    let to = if host == TrayHost::Walk { ctx.walk } else { vec![hwnd] };
     let posted = to
-        .into_iter()
-        .all(|hwnd| messages.iter().all(|&(msg, w, l)| unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), LPARAM(l)) }.is_ok()));
+        .iter()
+        .all(|&hwnd| messages.iter().all(|&(msg, w, l)| unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), LPARAM(l)) }.is_ok()));
     if !posted {
         return None;
     }
@@ -915,14 +924,40 @@ fn raise_menus(shown: &[isize]) {
     }
 }
 
+/// The right click on an app whose icon was learned (`tray_learn`).
+fn learned_menu(key: &str, pids: &HashSet<u32>, hwnd: HWND, mut learned: super::tray_learn::Learned) -> Option<Vec<isize>> {
+    let mut cursor = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+    }
+    let shown = super::tray_learn::versions(&learned).into_iter().find_map(|v| deliver(pids, hwnd, &[hwnd], &super::tray_learn::right_click(&learned, v, cursor.x, cursor.y), true).map(|shown| (v, shown)));
+    let (version, windows) = shown?;
+    learned.version = Some(version);
+    super::tray_learn::remember(key, hwnd, learned);
+    Some(windows)
+}
+
 /// Open the app's own tray menu; Ok(the menu's windows) to wait on, Err("menu-unavailable") when the app
-/// has no known tray host or did not answer (the dock shows Herzbar's menu instead).
+/// neither has a known tray host nor could be learned, or did not answer (the dock shows Herzbar's menu instead).
 pub fn open_menu(id: &str) -> Result<Vec<isize>, String> {
     let target = target_by_id(id)?;
     if target.pids.is_empty() {
         return Err("this app is no longer running".into());
     }
-    let shown = post_tray_click(&target.pids, true);
+    let key = super::app_search::stable_key(&target.exe);
+    let shown = super::tray_learn::known(&key, &target.pids)
+        .and_then(|(hwnd, learned)| learned_menu(&key, &target.pids, hwnd, learned))
+        .or_else(|| post_tray_click(&target.pids, true))
+        .or_else(|| match super::tray_learn::learn(&target.pids) {
+            Ok((hwnd, learned)) => {
+                crate::win32::exit_log(&format!("tray menu: {} learned {learned:?}", target.exe));
+                learned_menu(&key, &target.pids, hwnd, learned)
+            }
+            Err(why) => {
+                crate::win32::exit_log(&format!("tray menu: {} not learned: {why}", target.exe));
+                None
+            }
+        });
     if shown.is_none() {
         // No known tray host answered: record the app's hidden window classes (names only) so a host can be added.
         let mut classes: Vec<String> = windows_of(&target.pids)
@@ -1063,7 +1098,7 @@ pub fn act(id: &str, action: Action) -> Result<Outcome, String> {
             if target.pids.is_empty() {
                 return Err("this app is no longer running".into());
             }
-            if post_tray_click(&target.pids, true).is_some() { Ok(Outcome::Invoked) } else { Err("menu-unavailable".into()) }
+            open_menu(id).map(|_| Outcome::Invoked)
         }
         Action::Quit => {
             let out = quit_target(&target);
