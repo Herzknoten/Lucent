@@ -50,6 +50,8 @@ pub mod highlight;
 pub mod tasks;
 pub mod taskbar;
 pub mod tray_icons;
+#[cfg(test)]
+mod tray_learn;
 pub mod uninstall;
 pub mod usb;
 pub mod window_previews;
