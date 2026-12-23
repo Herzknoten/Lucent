@@ -114,7 +114,7 @@ export function HealthWidget({ span }: WidgetProps) {
         <div className="mb-1.5 px-1 text-[13px] font-semibold">Health</div>
         {!bad ? (
           <div className="flex items-center gap-2 px-1 py-2 text-[12px] lb-muted">
-            {starting ? <RefreshCw size={15} /> : <CheckCircle2 size={15} style={{ color: "var(--lb-green)" }} />} {starting ? `${starting}. Nothing to do.` : offline ? "All fine. No internet: sync goes on once you are connected." : "Sync, devices and disk are fine."}
+            {starting ? <RefreshCw size={15} className="shrink-0" /> : <CheckCircle2 size={15} className="shrink-0" style={{ color: "var(--lb-green)" }} />} {starting ? `${starting}. Nothing to do.` : offline ? "All fine. No internet: sync goes on once you are connected." : "Sync, devices and disk are fine."}
           </div>
         ) : (
           issues.map((i) => (
