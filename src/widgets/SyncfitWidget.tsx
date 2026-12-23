@@ -6,7 +6,7 @@
 // Drop files on the tile to send them; the flyout also sends the files copied in Explorer (paste).
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ClipboardPaste, FolderCog, FolderSync } from "lucide-react";
+import { ArrowUp, Check, ChevronRight, ClipboardPaste, Clock, FolderCog, FolderSync, Power, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { FlyoutPage } from "../lib/motion";
@@ -53,7 +53,61 @@ function baseName(p: string): string {
   return p.split(/[\\/]/).pop() || p;
 }
 
-const SOURCE: Record<string, string> = { explorer: "Explorer", lucent: "Herzbar", "drop-window": "drop window", cli: "the command line" };
+const files = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
+
+const upper = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
+type Glance = { icon: typeof Check; color: string; title: string; detail: string; refused?: SyncfitSend["items"]; more?: number };
+
+/** The flyout's one answer to « did my files arrive »: a headline, one quiet line, and the files that did not go
+ *  (Richard, 2026-12-22: « its too much info with same font and same space »). A failed send stays until the next one. */
+function glance(s: SyncfitStatus | null, shown: SyncfitSend | null, own: boolean, busy: boolean, late: boolean, nowMs: number): Glance {
+  const grey = "var(--lb-muted, #888)";
+  const waiting = s?.queue?.items ?? 0;
+  const away = s?.peerConnected === false;
+  if (!s?.found) return { icon: Power, color: grey, title: "syncfit is not installed", detail: "Its status file was not found on this PC" };
+  if (!s.supported) return { icon: Power, color: grey, title: "Herzbar needs an update", detail: "This syncfit is newer than Herzbar can read" };
+  if (s.stopping) return { icon: Power, color: grey, title: "syncfit is restarting", detail: waiting ? `${files(waiting)} on the way` : "" };
+  if (!syncfitRunning(s, nowMs)) {
+    const seen = s.heartbeatAt ? `Last seen ${ago(s.heartbeatAt, nowMs)}` : "";
+    return { icon: Power, color: grey, title: "syncfit is not running", detail: [waiting ? `${files(waiting)} on the way` : "", seen].filter(Boolean).join(" · ") };
+  }
+  const phase = sendPhase(shown, nowMs);
+  if (busy || phase === "sending" || s.queue?.sending) {
+    const n = waiting || shown?.files || 0;
+    return { icon: ArrowUp, color: "var(--lb-accent)", title: !busy && n ? `Sending ${files(n)}` : "Sending…", detail: !busy && waiting ? bytes(s.queue!.bytes) : "" };
+  }
+  if (shown && phase === "done" && sendFailed({ ...s, lastSend: shown }, nowMs)) {
+    const refused = shown.items.filter((i) => i.state !== "queued");
+    const total = shown.files ?? shown.items.length;
+    const missed = Math.max(total - shown.queued, refused.length);
+    // One reason for all of them is said once, on the quiet line; different reasons go beside their files.
+    const reasons = new Set(refused.map((i) => plainReason(i.reason ?? i.state)));
+    const why = reasons.size > 1 ? "" : (reasons.values().next().value ?? plainReason(shown.error));
+    return {
+      icon: TriangleAlert,
+      color: "var(--lb-red)",
+      title: missed === 0 ? "Not sent" : shown.queued > 0 ? `${missed} of ${total} files not sent` : `${files(missed)} not sent`,
+      detail: [why && why !== "could not send" ? upper(why) : "", ago(shown.at, nowMs), waiting ? `${waiting} on the way` : ""].filter(Boolean).join(" · "),
+      refused,
+      more: shown.itemsOmitted ?? 0,
+    };
+  }
+  if (late)
+    return {
+      icon: Clock,
+      color: "var(--lb-amber)",
+      title: waiting ? `${files(waiting)} not confirmed yet` : "Not confirmed yet",
+      detail: [away ? "rec-dev is offline" : "", s.queue?.oldestAt ? `sent ${ago(s.queue.oldestAt, nowMs)}` : ""].filter(Boolean).join(" · ") || "rec-dev has not answered",
+    };
+  if (waiting) return { icon: ArrowUp, color: "var(--lb-accent)", title: `${files(waiting)} on the way`, detail: [bytes(s.queue!.bytes), away ? "rec-dev is offline" : "", s.queue!.oldestAt ? `sent ${ago(s.queue!.oldestAt, nowMs)}` : ""].filter(Boolean).join(" · ") };
+  // Sent from here a moment ago; syncfit's own count follows.
+  if (own && shown && !(s.lastReceiptAt && s.lastReceiptAt >= (shown.finishedAt ?? shown.at ?? "")) && nowMs - Date.parse(shown.at ?? "") < 60_000)
+    return { icon: ArrowUp, color: "var(--lb-accent)", title: `${files(shown.queued)} on the way`, detail: "" };
+  if (away) return { icon: Clock, color: grey, title: "rec-dev is offline", detail: "Files you send go out when it is back" };
+  if (s.lastReceiptAt) return { icon: Check, color: "var(--lb-green)", title: "Everything arrived", detail: `Last file ${ago(s.lastReceiptAt, nowMs)}` };
+  return { icon: Check, color: grey, title: "Ready to send", detail: "" };
+}
 
 export function SyncfitWidget({ span }: WidgetProps) {
   const preview = usePreview();
@@ -65,7 +119,8 @@ export function SyncfitWidget({ span }: WidgetProps) {
   // The flyout's second page: Syncthing's folders (SyncFolders.tsx).
   const [folders, setFolders] = useState(false);
   const [dropping, setDropping] = useState(false);
-  const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const [mine, setMine] = useState<SyncfitSend | null>(null);
   // The last failed send stays red until it is seen (the flyout opened).
   const [seenSeq, setSeenSeq] = useLocalState<number>("lucent.syncfit.seenSeq", 0);
@@ -83,15 +138,15 @@ export function SyncfitWidget({ span }: WidgetProps) {
   }, [open, s?.lastSend?.seq, setSeenSeq]);
 
   const send = (paths: string[] | null) => {
-    setNote({ text: "Handing to syncfit…", error: false });
-    ipc.syncfitSend(paths).then(
-      (r) => {
-        setMine(r);
-        const left = (r.files ?? r.items.length) - r.queued;
-        setNote({ text: sendSummary(r, null), error: left > 0 || r.queued === 0 });
-      },
-      (e) => setNote({ text: `Could not send (${plainReason(errorMessage(e))})`, error: true }),
-    );
+    setBusy(true);
+    setProblem(null);
+    ipc
+      .syncfitSend(paths)
+      .then(setMine, (e) => {
+        const why = plainReason(errorMessage(e));
+        setProblem(why === "could not send" ? "" : upper(why));
+      })
+      .finally(() => setBusy(false));
   };
 
   // Files dragged onto the tile go to syncfit (positions are physical px).
@@ -147,7 +202,14 @@ export function SyncfitWidget({ span }: WidgetProps) {
                     ? `Received by rec-dev ✓ ${clockOf(s.lastReceiptAt)}`
                     : "Nothing on the way";
   const shown = mine && (!last || (mine.at ?? "") >= (last.at ?? "")) ? mine : last;
-  const refused = shown?.items.filter((i) => i.state !== "queued") ?? [];
+  const g: Glance =
+    problem != null && !busy
+      ? { icon: TriangleAlert, color: "var(--lb-red)", title: "Not sent", detail: problem }
+      : glance(s, shown, shown === mine, busy, late, nowMs);
+  const mixed = new Set(g.refused?.map((i) => plainReason(i.reason ?? i.state))).size > 1;
+  const hidden = Math.max(0, (g.refused?.length ?? 0) - 4) + (g.more ?? 0);
+  // syncfit's own trouble, unless it recovered (a restart that is over, or files that arrived since).
+  const trouble = running && s?.lastError && !/restart|stall|ceiling/i.test(s.lastError.message) && (s.lastError.at ?? "") > (s.lastReceiptAt ?? "") ? s.lastError : null;
 
   return (
     <>
@@ -188,8 +250,9 @@ export function SyncfitWidget({ span }: WidgetProps) {
         onClose={() => {
           setOpen(false);
           setFolders(false);
+          setProblem(null);
         }}
-        width={folders ? 360 : 320}
+        width={folders ? 360 : 300}
         testId="syncfit-flyout"
       >
         <FlyoutPage id={folders ? "folders" : "main"}>
@@ -197,77 +260,52 @@ export function SyncfitWidget({ span }: WidgetProps) {
           <SyncFoldersView open={open} onBack={() => setFolders(false)} />
         ) : (
         <>
-        <div className="mb-1 flex items-baseline justify-between px-1">
-          <span className="font-semibold">syncfit</span>
-          <span className="text-[11px] lb-muted">{status}</span>
+        <div className="flex items-center gap-3 px-1.5 pb-3 pt-1.5" data-testid="syncfit-glance" title={s?.lastReceiptAt ? `Last file received by rec-dev at ${clockOf(s.lastReceiptAt)}` : undefined}>
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full" style={{ color: g.color, background: `color-mix(in srgb, ${g.color} 18%, transparent)` }}>
+            <g.icon size={18} strokeWidth={2.4} className={state === "sending" || busy ? "lb-stack-pulse" : undefined} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[14px] font-semibold leading-[19px]">{g.title}</div>
+            {g.detail && <div className="line-clamp-2 text-[11.5px] leading-[16px] lb-muted" title={g.detail}>{g.detail}</div>}
+          </div>
         </div>
-        {s?.found && (
-          <div className="flex flex-col gap-0.5 px-1 text-[12px]">
-            <div className="lb-muted">
-              {s.stopping ? "syncfit is restarting" : running ? "syncfit is running" : `syncfit is not running (last seen ${ago(s.heartbeatAt, nowMs)})`}
-              {s.peerConnected === false ? ", rec-dev is not connected" : ""}
-            </div>
-            <div className="lb-muted" style={late ? { color: "var(--lb-amber)" } : undefined}>
-              On the way:{" "}
-              {queue == null
-                ? "unknown"
-                : queue.items === 0
-                  ? "nothing, all received"
-                  : `${queue.items} file${queue.items === 1 ? "" : "s"}, ${bytes(queue.bytes)}${queue.oldestAt ? `, sent ${ago(queue.oldestAt, nowMs)}` : ""}. ${late ? `Not confirmed yet: ${hint}.` : "Syncing; waiting for rec-dev to confirm."}`}
-            </div>
-            <div className="lb-muted">Last received by rec-dev: {s.lastReceiptAt ? `${clockOf(s.lastReceiptAt)} (${ago(s.lastReceiptAt, nowMs)})` : "never"}</div>
-            {s.lastError && (
-              <div style={{ color: "var(--lb-red)" }} title={s.lastError.message}>
-                Last problem: {/restart|stall|ceiling/i.test(s.lastError.message) ? "syncfit had to restart" : plainReason(s.lastError.message)}
-                {s.lastError.at ? `, ${ago(s.lastError.at, nowMs)}` : ""}
+        {!!g.refused?.length && (
+          <div className="mx-1.5 mb-3 flex flex-col gap-2 rounded-lg px-3 py-2.5" style={{ background: "var(--lb-card)" }} data-testid="syncfit-refused">
+            {g.refused.slice(0, 4).map((i) => (
+              <div key={i.path} className="min-w-0" title={`${i.path}\n${i.reason ?? i.state}`}>
+                <div className="truncate text-[12px] leading-[16px]">{baseName(i.path)}</div>
+                {mixed && <div className="truncate text-[10.5px] leading-[14px] lb-muted">{upper(plainReason(i.reason ?? i.state))}</div>}
               </div>
-            )}
-            {shown && (
-              <div className="mt-1">
-                <div className="font-semibold">
-                  Last send{shown.source ? ` from ${SOURCE[shown.source] ?? shown.source}` : ""}, {ago(shown.at, nowMs)}:{" "}
-                  {sendPhase(shown, nowMs) === "sending"
-                    ? `sending ${shown.files ?? ""} file${shown.files === 1 ? "" : "s"}`
-                    : sendPhase(shown, nowMs) === "unfinished"
-                      ? "not confirmed yet"
-                      : sendSummary(shown, s.lastReceiptAt)}
-                </div>
-                {shown.error && <div style={{ color: "var(--lb-red)" }} title={shown.error}>{plainReason(shown.error)}</div>}
-                {refused.slice(0, 6).map((i) => (
-                  <div key={i.path} className="truncate" title={i.path} style={{ color: "var(--lb-red)" }}>
-                    <span title={i.reason ?? i.state}>{baseName(i.path)}: {plainReason(i.reason ?? i.state)}</span>
-                  </div>
-                ))}
-                {refused.length + (shown.itemsOmitted ?? 0) > 6 && <div className="lb-muted">and {refused.length - Math.min(6, refused.length) + (shown.itemsOmitted ?? 0)} more</div>}
-              </div>
-            )}
+            ))}
+            {hidden > 0 && <div className="text-[10.5px] lb-muted">and {hidden} more</div>}
           </div>
         )}
-        {!s?.found && <div className="px-2 py-2 text-[12px] lb-muted">syncfit's status file was not found on this PC.</div>}
-        <button
-          className="lb-row lb-focus mt-2 flex w-full items-center gap-2 rounded-lg border-none bg-transparent px-2 py-1.5 text-start text-[12.5px] font-semibold"
-          disabled={preview || !s?.canSend}
-          title={s?.canSend ? "Send the files you copied in Explorer (Ctrl+C)" : `Sending unavailable: ${s?.sendProblem ?? "syncfit not found"}`}
-          onClick={() => send(null)}
-        >
-          <ClipboardPaste size={15} />
-          Send copied files
-        </button>
-        <div className="px-2 text-[11px] lb-muted">Or drop files on this tile, or on the bar's « syncfit » button.</div>
-        {note && (
-          <div className="mt-1 px-2 text-[12px]" style={{ color: note.error ? "var(--lb-red)" : undefined }}>
-            {note.text}
+        {trouble && (
+          <div className="px-1.5 pb-3 text-[11.5px]" style={{ color: "var(--lb-red)" }} title={trouble.message}>
+            syncfit had a problem {ago(trouble.at, nowMs)}
           </div>
         )}
-        <button
-          className="lb-row lb-focus mt-1 flex w-full items-center gap-2 rounded-lg border-none bg-transparent px-2 py-1.5 text-start text-[12.5px] font-semibold"
-          onClick={() => setFolders(true)}
-          data-testid="sync-folders-open"
-        >
-          <FolderCog size={15} />
-          Sync folders
-          <span className="ms-auto text-[11px] font-normal lb-muted">pause, add, organize</span>
-        </button>
+        <div className="flex flex-col gap-0.5 pt-1.5" style={{ borderTop: "1px solid var(--lb-card-border)" }}>
+          <button
+            className="lb-row lb-focus flex w-full items-center gap-2.5 rounded-lg border-none bg-transparent px-2 py-2 text-start text-[12px] disabled:opacity-45"
+            disabled={preview || busy || !s?.canSend}
+            title={s?.canSend ? "Sends the files you copied in Explorer (Ctrl+C). You can also drop files on the syncfit tile." : `Sending unavailable: ${s?.sendProblem ?? "syncfit not found"}`}
+            onClick={() => send(null)}
+          >
+            <ClipboardPaste size={15} className="shrink-0" />
+            Send copied files
+          </button>
+          <button
+            className="lb-row lb-focus flex w-full items-center gap-2.5 rounded-lg border-none bg-transparent px-2 py-2 text-start text-[12px]"
+            title="Pause, add and organize the synced folders"
+            onClick={() => setFolders(true)}
+            data-testid="sync-folders-open"
+          >
+            <FolderCog size={15} className="shrink-0" />
+            Sync folders
+            <ChevronRight size={14} className="ms-auto shrink-0 lb-muted" />
+          </button>
+        </div>
         </>
         )}
         </FlyoutPage>
