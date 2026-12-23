@@ -503,9 +503,18 @@ pub fn list() -> Vec<TrayIcon> {
         let key = if e.exe.is_empty() { String::new() } else { super::app_search::stable_key(&e.exe) };
         out.push(TrayIcon { id: e.id, name: clean_name(&name), is_self: lower == own, exe: e.exe, key, icon_png, is_hidden_overflow: !e.promoted });
     }
-    // Taskbar-promoted icons first, then alphabetical (stable while apps come and go).
-    out.sort_by(|a, b| a.is_hidden_overflow.cmp(&b.is_hidden_overflow).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    out
+    by_app(out, |i| apps_enum::friendly_name(&i.exe))
+}
+
+/// Pure: A to Z by the app's own name, not by what its icon says right now (« Up to date », « 3 unread »), which moved
+/// icons around; one list, not Windows' « always shown » icons first (Richard, 2026-12-22: « they seem to not be in any
+/// order at all »).
+fn by_app(mut icons: Vec<TrayIcon>, app: impl Fn(&TrayIcon) -> String) -> Vec<TrayIcon> {
+    icons.sort_by_cached_key(|i| {
+        let app = app(i);
+        (if app.is_empty() { &i.name } else { &app }.to_lowercase(), i.exe.to_lowercase())
+    });
+    icons
 }
 
 /// Live tray item names. `complete` = the overflow flyout was read too, so an entry missing from
@@ -1034,6 +1043,22 @@ mod tests {
     use super::*;
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    #[test]
+    fn the_card_is_a_to_z_by_app_not_by_status_or_windows_setting() {
+        let icon = |exe: &str, name: &str, hidden: bool| TrayIcon { id: exe.into(), name: name.into(), is_self: false, exe: exe.into(), key: String::new(), icon_png: None, is_hidden_overflow: hidden };
+        let app = |i: &TrayIcon| match i.exe.as_str() {
+            "od" => "Microsoft OneDrive".to_string(),
+            "dc" => "discord".to_string(),
+            "st" => "Steam".to_string(),
+            _ => String::new(),
+        };
+        let order = |v: Vec<TrayIcon>| by_app(v, app).into_iter().map(|i| i.exe).collect::<Vec<_>>();
+        let all = vec![icon("st", "Steam", false), icon("od", "Up to date", true), icon("", "Backup", true), icon("dc", "3 unread", true)];
+        assert_eq!(order(all), ["", "dc", "od", "st"]);
+        // Another status text: the same order.
+        assert_eq!(order(vec![icon("od", "Syncing 4 files", true), icon("dc", "Zzz", false)]), ["dc", "od"]);
+    }
 
     #[test]
     fn known_folder_prefixes_are_split() {

@@ -57,6 +57,7 @@ import { FlyoutPage } from "../lib/motion";
 import { useI18n } from "../i18n";
 import { setAudio, useAudio } from "../widgets/VolumeWidget";
 import { patchSettings, useSettings } from "../lib/hooks";
+import { wifiGroups } from "../lib/wifiGroups";
 import { acquireWinKey, canElevate, errorMessage, ipc, isExtraDock, subscribe } from "../lib/ipc";
 import { uninstallItem } from "../lib/uninstall";
 import { useRadios } from "../widgets/SystemWidgets";
@@ -476,23 +477,29 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
         note(t("net.empty"))
       ) : (
         <div className="lb-appear max-h-[296px] overflow-y-auto" role="list" aria-label={t("net.networks")}>
-          {nets.map((n) => {
+          {wifiGroups(nets).map((g) => (
+          <div key={g.id} role="group" aria-label={g.title ?? t("sysmenu.connected")} data-testid={`wifi-group-${g.id}`}>
+          {g.title && <div className="px-2 pb-0.5 pt-2 text-[10.5px] font-semibold lb-muted">{g.title}</div>}
+          {g.nets.map((n) => {
             const Icon = signalIcon(n.signal);
-            const state = n.connected ? t("sysmenu.connected") : n.saved ? t("net.saved") : n.secured ? t("net.secured") : t("net.open");
+            // The heading says what a row is; only what it does not say stands under the name.
+            const state = n.connected ? (n.secured ? t("sysmenu.connected") : `${t("sysmenu.connected")} · public, no password`) : n.saved && !n.secured ? "Public, no password" : null;
             return (
               <Fragment key={n.ssid}>
-              <div role="listitem" data-testid="wifi-net" className="lb-row flex items-center gap-2.5 px-2 py-[5px]" style={{ borderRadius: INNER, opacity: busy && busy !== n.ssid ? 0.55 : 1 }}>
-                <Icon size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: n.connected ? "var(--lb-accent)" : "var(--lb-muted)" }} />
+              <div role="listitem" data-testid="wifi-net" className="lb-row flex min-h-[34px] items-center gap-2.5 px-2 py-[4px]" style={{ borderRadius: INNER, opacity: busy && busy !== n.ssid ? 0.55 : 1 }}>
+                {n.connected ? <Check size={16} strokeWidth={2.6} className="shrink-0" style={{ color: "var(--lb-accent)" }} /> : <Icon size={16} strokeWidth={STROKE} className="shrink-0 lb-muted" />}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12px] font-medium">{n.ssid}</span>
-                  <span className="flex items-center gap-1 text-[10.5px] lb-muted">
-                    {n.secured && <Lock size={9} strokeWidth={2.2} className="shrink-0" />}
-                    {state}
-                  </span>
+                  {state && <span className="block truncate text-[10.5px] lb-muted">{state}</span>}
                 </span>
+                {n.secured && (
+                  <span className="flex shrink-0 lb-muted" role="img" aria-label={t("net.secured")} title={t("net.secured")}>
+                    <Lock size={11} strokeWidth={2.2} />
+                  </span>
+                )}
                 <button
                   className="lb-focus shrink-0 border-none px-2.5 py-1 text-[11px] font-semibold"
-                  style={{ borderRadius: INNER - 4, background: n.connected ? "rgb(255 255 255 / 0.08)" : "var(--lb-accent)", color: n.connected ? "var(--lb-text)" : "#fff" }}
+                  style={{ borderRadius: INNER - 4, background: g.id === "mine" ? "var(--lb-accent)" : "var(--lb-track)", color: g.id === "mine" ? "#fff" : "var(--lb-text)" }}
                   disabled={busy !== null}
                   onClick={() => act(n)}
                 >
@@ -533,6 +540,8 @@ export function WifiView({ radioOn, onBack, openPage, radio }: { radioOn: boolea
               </Fragment>
             );
           })}
+          </div>
+          ))}
         </div>
       )}
       {error && nets && error !== "location" && (
