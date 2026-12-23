@@ -6,7 +6,7 @@
 // Drop files on the tile to send them; the flyout also sends the files copied in Explorer (paste).
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, Check, ChevronRight, ClipboardPaste, Clock, FolderCog, FolderSync, Play, Power, TriangleAlert, X } from "lucide-react";
+import { ArrowUp, Check, ChevronRight, ClipboardPaste, Clock, Copy, FolderCog, FolderSync, Play, Power, TriangleAlert, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { FlyoutPage } from "../lib/motion";
@@ -17,7 +17,7 @@ import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, useNow, usePreview, useTelemetryDemand } from "../lib/hooks";
 import { NOT_RUNNING, syncHeadline, type SyncHeadline } from "../lib/health";
 import { lookNow, useHealth, useShowsSync } from "../lib/syncHealth";
-import { CONFIRM_LATE_MS, clockOf, plainError, sendPhase, sendTrouble, syncfitRunning, useSyncfit, type SendTrouble } from "../lib/syncfit";
+import { CONFIRM_LATE_MS, clockOf, conflictKey, conflictName, plainError, sendPhase, sendTrouble, syncfitRunning, useSyncfit, type SendTrouble } from "../lib/syncfit";
 import type { SyncfitSend, SyncfitStatus, WidgetProps } from "../types/lucent";
 
 const SAMPLE: SyncfitStatus = {
@@ -59,7 +59,7 @@ const upper = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 /** One send, by syncfit's own id. */
 const sendKey = (x: SyncfitSend) => x.id ?? `${x.seq ?? ""}@${x.at ?? ""}`;
 
-type State = "absent" | "off" | "failed" | "unsure" | "repair" | "sending" | "trouble" | "wait" | "late" | "moving" | "idle";
+type State = "absent" | "off" | "failed" | "unsure" | "repair" | "sending" | "trouble" | "wait" | "late" | "moving" | "conflict" | "idle";
 type Glance = { state: State; icon: typeof Check; color: string; title: string; detail: string; trouble?: SendTrouble; also?: string };
 
 const SENT_BLUE = "var(--lb-accent)";
@@ -68,7 +68,7 @@ const REPAIR_TITLE = "SyncFit needs repair";
 /** The one answer to « did my files arrive », for the tile and its flyout alike: a headline, one quiet line, and the
  *  files that did not go (Richard, 2026-12-22: « its too much info with same font and same space »). A failed send
  *  stays until it is dismissed or the next send. */
-function glance(s: SyncfitStatus | null, shown: SyncfitSend | null, own: boolean, busy: boolean, dismissed: boolean, link: SyncHeadline | null, nowMs: number): Glance {
+function glance(s: SyncfitStatus | null, shown: SyncfitSend | null, own: boolean, busy: boolean, dismissed: boolean, link: SyncHeadline | null, conflicts: number, nowMs: number): Glance {
   const grey = "var(--lb-muted, #888)";
   const amber = "var(--lb-amber)";
   const waiting = s?.queue?.items ?? 0;
@@ -121,6 +121,7 @@ function glance(s: SyncfitStatus | null, shown: SyncfitSend | null, own: boolean
   // Sent from here a moment ago; syncfit's own count follows.
   if (own && shown && !(s.lastReceiptAt && s.lastReceiptAt >= (shown.finishedAt ?? shown.at ?? "")) && nowMs - Date.parse(shown.at ?? "") < 60_000)
     return { state: "moving", icon: ArrowUp, color: SENT_BLUE, title: `${files(shown.queued)} on the way`, detail: "" };
+  if (conflicts) return { state: "conflict", icon: Copy, color: amber, title: `${conflicts} file conflict${conflicts === 1 ? "" : "s"}`, detail: "Changed in two places, so both copies were kept" };
   if (away) return { state: "idle", icon: Clock, color: grey, title: "rec-dev is offline", detail: "Files you send go out when it is back" };
   if (s.lastReceiptAt) return { state: "idle", icon: Check, color: "var(--lb-green)", title: "Everything arrived", detail: `Last file ${ago(s.lastReceiptAt, nowMs)}` };
   return { state: "idle", icon: Check, color: grey, title: "Ready to send", detail: "" };
@@ -199,15 +200,20 @@ export function SyncfitWidget({ span }: WidgetProps) {
       });
   };
 
+  // Conflicts he dismissed stay away for good (two old ones from the Dell are there from the first day).
+  const [conflictsGone, setConflictsGone] = useLocalState<string[]>("lucent.syncfit.conflictsGone", []);
+  const conflicts = (s?.conflicts?.items ?? []).filter((c) => !conflictsGone.includes(conflictKey(c)));
+  const unlisted = Math.max(0, (s?.conflicts?.count ?? 0) - (s?.conflicts?.items.length ?? 0));
+  const [conflictNote, setConflictNote] = useState<string | null>(null);
   const last = s?.lastSend ?? null;
   const shown = mine && (!last || (mine.at ?? "") >= (last.at ?? "")) ? mine : last;
   const g: Glance =
     problem != null && !busy
       ? { state: "failed", icon: TriangleAlert, color: "var(--lb-red)", title: "Not sent", detail: problem }
-      : glance(s, shown, shown === mine, busy, isDismissed(shown), link, nowMs);
+      : glance(s, shown, shown === mine, busy, isDismissed(shown), link, conflicts.length && conflicts.length + unlisted, nowMs);
   const state = g.state;
   const failed = state === "failed";
-  const alarm = failed || state === "unsure" || state === "repair" || state === "trouble";
+  const alarm = failed || state === "unsure" || state === "repair" || state === "trouble" || state === "conflict";
   const amber = !failed && (alarm || state === "late");
   const color = dropping && !failed ? "var(--lb-accent)" : state === "idle" || state === "moving" ? "var(--lb-text)" : g.color;
   const waiting = s?.queue?.items ?? 0;
@@ -313,6 +319,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
           setOpen(false);
           setFolders(false);
           setProblem(null);
+          setConflictNote(null);
         }}
         width={folders ? 360 : 300}
         testId="syncfit-flyout"
@@ -345,6 +352,31 @@ export function SyncfitWidget({ span }: WidgetProps) {
             ))}
           </div>
         )}
+        {conflicts.length > 0 && (
+          <div className="mx-1.5 mb-3 rounded-lg px-1.5 py-1.5" style={{ background: "var(--lb-card)" }} data-testid="syncfit-conflicts">
+            {state !== "conflict" && <div className="px-1.5 pb-1 pt-0.5 text-[10.5px]" style={{ color: "var(--lb-amber)" }}>{conflicts.length + unlisted} file conflict{conflicts.length + unlisted === 1 ? "" : "s"}, both copies kept</div>}
+            {conflicts.slice(0, 5).map((c) => {
+              const { name, day } = conflictName(c.path);
+              return (
+                <div key={conflictKey(c)} className="flex items-center gap-1">
+                  <button
+                    className="lb-row lb-focus min-w-0 flex-1 rounded-md border-none bg-transparent px-1.5 py-1 text-start"
+                    title={`Show in Explorer: ${c.path}`}
+                    onClick={() => ipc.syncfitConflictShow(c.folder, c.path).then(() => setConflictNote(null), (e) => setConflictNote(errorMessage(e)))}
+                  >
+                    <div className="truncate text-[12px] leading-[16px]">{name}</div>
+                    <div className="truncate text-[10.5px] leading-[14px] lb-muted">{[c.folder, day && `other copy from ${day}`].filter(Boolean).join(" · ")}</div>
+                  </button>
+                  <button className="lb-icon-btn lb-focus h-6 w-6 shrink-0" aria-label={`Dismiss ${name}`} title="Dismiss for good (both copies stay)" onClick={() => setConflictsGone((l) => [...l, conflictKey(c)])}>
+                    <X size={13} />
+                  </button>
+                </div>
+              );
+            })}
+            {conflicts.length + unlisted > 5 && <div className="px-1.5 py-0.5 text-[10.5px] lb-muted">and {Math.max(0, conflicts.length - 5) + unlisted} more</div>}
+            {conflictNote && <div className="px-1.5 py-0.5 text-[10.5px]" style={{ color: "var(--lb-red)" }}>{conflictNote}</div>}
+          </div>
+        )}
         {g.also && (
           <div className="flex items-center gap-2 px-1.5 pb-3 text-[11.5px]" style={{ color: "var(--lb-amber)" }}>
             <TriangleAlert size={13} className="shrink-0" /> {g.also}
@@ -363,7 +395,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
               data-testid="syncfit-dismiss"
             >
               <X size={15} className="shrink-0" />
-              Dismiss
+              {conflicts.length ? "Dismiss the failed send" : "Dismiss"}
             </button>
           )}
           {link?.title === NOT_RUNNING && (

@@ -391,6 +391,7 @@ pub fn run() {
             commands::syncfit_status,
             commands::syncfit_send,
             commands::syncfit_seen,
+            commands::syncfit_conflict_show,
             commands::syncthing_overview,
             commands::syncthing_set_paused,
             commands::syncthing_rescan,

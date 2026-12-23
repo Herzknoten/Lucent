@@ -99,6 +99,34 @@ pub struct Status {
     /// Sends dismissed here or on syncfit's own icon.
     pub dismissed: Vec<String>,
     pub repair: Repair,
+    /// null: not known (an older syncfit, or no look yet).
+    pub conflicts: Option<Conflicts>,
+}
+
+/// Files changed in two places, both copies kept (syncfit's daily look through the synced folders, kit 4).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conflicts {
+    pub count: u64,
+    /// false: some folder was not looked at yet, or not to its end.
+    pub complete: bool,
+    pub items: Vec<Conflict>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conflict {
+    /// The synced folder's label.
+    pub folder: String,
+    /// Inside that folder.
+    pub path: String,
+}
+
+/// Pure: a conflict's path inside its folder, as Windows path parts; None when it could lead out of the folder.
+pub fn inside(rel: &str) -> Option<PathBuf> {
+    let parts: Vec<&str> = rel.split(['/', '\\']).collect();
+    let bad = |p: &&str| p.is_empty() || *p == "." || *p == ".." || p.contains([':', '"', '*', '?', '<', '>', '|']) || p.chars().any(char::is_control);
+    (!parts.iter().any(bad)).then(|| parts.iter().collect())
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
@@ -212,6 +240,14 @@ pub fn parse_status(text: Option<&str>, last_send: Option<&str>, local_app_data:
         last_send: last_send.and_then(|t| serde_json::from_str::<Value>(t).ok()).filter(|l| l.get("v").and_then(Value::as_u64) == Some(1)).and_then(|l| send_of(&l)),
         can_send: check.is_ok(),
         send_problem: check.err(),
+        conflicts: v.get("conflicts").filter(|c| c.is_object()).map(|c| {
+            let items: Vec<Conflict> = c
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|i| Some(Conflict { folder: s(i, "folder")?, path: s(i, "path").filter(|p| !p.is_empty())? })).take(200).collect())
+                .unwrap_or_default();
+            Conflicts { count: u(c, "count").unwrap_or(0).max(items.len() as u64), complete: c.get("complete").and_then(Value::as_bool).unwrap_or(false), items }
+        }),
         ..Default::default()
     }
 }
@@ -604,6 +640,19 @@ mod tests {
         assert_eq!(off.send_problem.as_deref(), Some("transfer-folders-unresolved"));
         assert!(!parse_status(Some(r#"{"v":2}"#), None, local, |_| true).supported);
         assert!(!parse_status(None, None, local, |_| true).found);
+    }
+
+    #[test]
+    fn conflicts_read_and_stay_inside_their_folder() {
+        let read = |c: &str| parse_status(Some(&format!(r#"{{"v":1,"conflicts":{c}}}"#)), None, Path::new(LOCAL), |_| true).conflicts;
+        assert_eq!(read("null"), None);
+        assert_eq!(read(r#"{"count":0,"checkedAt":"t","complete":false,"items":[]}"#), Some(Conflicts::default()));
+        let two = read(r#"{"count":12,"checkedAt":"t","complete":true,"items":[{"folder":"MKTG 1010","path":"a/b.txt"},{"folder":"x"}]}"#).unwrap();
+        assert_eq!((two.count, two.complete, two.items.len()), (12, true, 1));
+        assert_eq!(inside("a/b\\c d.txt"), Some(["a", "b", "c d.txt"].iter().collect()));
+        for bad in ["", "../x", "a/../../x", "/etc", "C:\\x", "\\\\host\\x", "a\" /root,c"] {
+            assert_eq!(inside(bad), None, "{bad}");
+        }
     }
 
     #[test]

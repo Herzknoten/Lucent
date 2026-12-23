@@ -1208,6 +1208,18 @@ pub async fn syncfit_seen(shown: Option<String>, dismissed: Option<String>, repa
     blocking(move || crate::win32::syncfit::mark_seen(shown, dismissed, repair)).await
 }
 
+/// Show a sync conflict's file in Explorer (nothing is opened or changed).
+#[tauri::command]
+pub async fn syncfit_conflict_show(folder: String, path: String) -> Result<(), String> {
+    let rel = crate::win32::syncfit::inside(&path).ok_or("That path leads outside its folder")?;
+    let folders = crate::win32::syncthing::paths_of(&folder).await?;
+    blocking(move || {
+        let file = folders.iter().map(|f| f.join(&rel)).find(|p| p.exists()).ok_or("That copy is no longer there")?;
+        apps_enum::shell_open("explorer.exe", Some(&format!("/select,\"{}\"", file.display()))).map(|_| ())
+    })
+    .await
+}
+
 /// syncfit: send files (dropped, or `None` for the files on the clipboard) through its headless enqueue.
 #[tauri::command]
 pub async fn syncfit_send(paths: Option<Vec<String>>) -> Result<crate::win32::syncfit::Send, String> {

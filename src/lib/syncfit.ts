@@ -3,7 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 import { ipc, subscribe } from "./ipc";
-import type { SyncfitSend, SyncfitStatus } from "../types/lucent";
+import type { SyncfitConflict, SyncfitSend, SyncfitStatus } from "../types/lucent";
 
 let state: SyncfitStatus | null = null;
 let started = false;
@@ -169,4 +169,15 @@ export const CONFIRM_LATE_MS = 15 * 60_000;
 export function clockOf(iso: string | null | undefined): string {
   const at = iso ? Date.parse(iso) : NaN;
   return Number.isFinite(at) ? new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+}
+
+export const conflictKey = (c: SyncfitConflict) => `${c.folder}|${c.path}`;
+
+/** Pure: a conflict copy's own file and when it was made: « deck.sync-conflict-20261212-101500-ABCDEFG.pptx » is deck.pptx. */
+export function conflictName(path: string): { name: string; day: string } {
+  const file = path.split(/[\\/]/).pop() || path;
+  const m = /^(.*)\.sync-conflict-(\d{4})(\d\d)(\d\d)-\d{6}(?:-[A-Z0-9]+)?(\..*)?$/.exec(file);
+  if (!m) return { name: file, day: "" };
+  const made = new Date(Number(m[2]), Number(m[3]) - 1, Number(m[4]));
+  return { name: m[1] + (m[5] ?? ""), day: made.toLocaleDateString([], { month: "short", day: "numeric" }) };
 }

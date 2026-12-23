@@ -241,6 +241,8 @@ export const ipc = {
   /** `null`: the files copied in Explorer (clipboard). */
   /** He could see it on the bar, or dismissed it; true: the send was news (one popup). */
   syncfitSeen: (seen: { shown?: string; dismissed?: string; repair?: boolean }) => invoke<boolean>("syncfit_seen", { shown: seen.shown ?? null, dismissed: seen.dismissed ?? null, repair: seen.repair ?? false }),
+  /** Explorer, with the conflicted file selected. */
+  syncfitConflictShow: (folder: string, path: string) => invoke<void>("syncfit_conflict_show", { folder, path }),
   syncfitSend: (paths: string[] | null) => invoke<SyncfitSend>("syncfit_send", { paths }),
   topProcesses: () => invoke<TopProcesses>("top_processes"),
   recentFiles: () => invoke<RecentItem[]>("recent_files"),

@@ -761,6 +761,11 @@ export interface SyncfitSend {
   /** While it has no result: its process still runs. */
   alive?: boolean;
 }
+export interface SyncfitConflict {
+  /** The synced folder's label, and the path inside it. */
+  folder: string;
+  path: string;
+}
 export interface SyncfitStatus {
   found: boolean;
   supported: boolean;
@@ -778,6 +783,8 @@ export interface SyncfitStatus {
   /** Ids of sends dismissed here or on syncfit's own icon. */
   dismissed?: string[];
   repair?: "fine" | "installing" | "needed";
+  /** Files changed in two places, both copies kept; null: not known. `complete` false: not every folder was looked at. */
+  conflicts?: { count: number; complete: boolean; items: SyncfitConflict[] } | null;
 }
 
 export interface MicState {

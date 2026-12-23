@@ -336,6 +336,12 @@ fn save_helds(db: &Db, map: &BTreeMap<String, Held>) -> R<()> {
 }
 
 
+/// The paths of the folders with this label (labels need not be unique).
+pub async fn paths_of(label: &str) -> R<Vec<PathBuf>> {
+    let cfg = call(Method::GET, "/rest/config/folders", None).await?;
+    Ok(cfg.as_array().into_iter().flatten().filter(|f| s(f, "label") == label || s(f, "id") == label).map(|f| PathBuf::from(s(f, "path"))).collect())
+}
+
 pub async fn overview(app: &AppHandle) -> R<Overview> {
     start_events(app.clone());
     let cfg = call(Method::GET, "/rest/config/folders", None).await?;
