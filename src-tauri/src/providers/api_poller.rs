@@ -1625,9 +1625,9 @@ async fn refresh_on_return(app: &AppHandle) -> Vec<&'static str> {
     failed
 }
 
-/// A minute, or while away until somebody is back.
-async fn next_minute() {
-    if presence::away() {
+/// A minute, or while away until somebody is back: at once when he came back since the loop last looked (`skipped`).
+async fn next_minute(skipped: bool) {
+    if skipped || presence::away() {
         let _ = tauri::async_runtime::spawn_blocking(|| presence::pause(Duration::ZERO, Duration::from_secs(60))).await;
     } else {
         tokio::time::sleep(Duration::from_secs(60)).await;
@@ -1641,7 +1641,7 @@ pub fn start(app: AppHandle) {
         let mut failed: Vec<&str> = Vec::new();
         refresh_all(&app).await;
         loop {
-            next_minute().await;
+            next_minute(skipped).await;
             minute += 1;
             let (poll, simulation) = {
                 let s = app.state::<AppState>().settings.read().clone();
@@ -1650,7 +1650,13 @@ pub fn start(app: AppHandle) {
             if presence::away() && !simulation {
                 skipped = true;
                 if minute % poll.max(AWAY_MINUTES) == 0 {
-                    refresh_all(&app).await;
+                    for id in PROVIDERS {
+                        // Back in the middle of it (offline this can take minutes): his own refresh comes first.
+                        if !presence::away() {
+                            break;
+                        }
+                        refresh(&app, id).await;
+                    }
                 }
                 continue;
             }
