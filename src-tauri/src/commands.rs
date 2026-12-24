@@ -908,9 +908,9 @@ pub fn get_focus_day(app: AppHandle, day: Option<String>) -> FocusView {
 }
 
 #[tauri::command]
-pub fn get_screen_time(state: State<'_, AppState>, day: Option<String>) -> Result<ScreenTimeDay, String> {
+pub async fn get_screen_time(app: AppHandle, day: Option<String>) -> Result<ScreenTimeDay, String> {
     let day = day.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
-    state.db.screen_time_day(&day).map_err(|e| e.to_string())
+    blocking(move || app.state::<AppState>().db.screen_time_day(&day).map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
@@ -1081,7 +1081,14 @@ pub fn account_login(app: AppHandle, provider: String) -> Result<(), String> {
 pub async fn claude_sessions(app: AppHandle) -> Result<serde_json::Value, String> {
     let url = app.state::<AppState>().settings.read().providers.claude_sessions_url.clone();
     let local = tauri::async_runtime::spawn_blocking(crate::providers::claude_local::sessions).await.unwrap_or_default();
-    let remote = if url.trim().is_empty() { Err("unconfigured".to_string()) } else { crate::providers::stack::claude_sessions(&url).await };
+    // The long poll has the answer already, unless it has a problem.
+    let kept = if url.trim().is_empty() { None } else { crate::providers::claude_local::fresh_remote(&url) };
+    let kept_at = kept.as_ref().map(|(_, at)| *at);
+    let remote = match kept {
+        Some((v, _)) => Ok(v),
+        None if url.trim().is_empty() => Err("unconfigured".to_string()),
+        None => crate::providers::stack::claude_sessions(&url).await,
+    };
     let configured = !matches!(&remote, Err(e) if e == "unconfigured");
     // Not answering: its last rows stay, as in the pushed list, marked with `remoteAt`.
     let last = if remote.is_err() && configured { crate::providers::claude_local::last_remote() } else { None };
@@ -1093,7 +1100,7 @@ pub async fn claude_sessions(app: AppHandle) -> Result<serde_json::Value, String
     }
     let remote_error = remote.as_ref().err().filter(|e| e.as_str() != "unconfigured").cloned();
     let sessions = crate::providers::claude_local::merge(remote.as_ref().ok().or(last.as_ref()), local);
-    let remote_at = if remote.is_ok() { Some(chrono::Utc::now().timestamp_millis()) } else { crate::providers::claude_local::remote_at() };
+    let remote_at = if remote.is_ok() { kept_at.or_else(|| Some(chrono::Utc::now().timestamp_millis())) } else { crate::providers::claude_local::remote_at() };
     Ok(serde_json::json!({ "sessions": sessions, "generatedAt": chrono::Utc::now().to_rfc3339(), "remoteError": remote_error, "remoteAt": remote_at }))
 }
 
@@ -2413,34 +2420,51 @@ fn shelf_save(state: &AppState, paths: &[String]) -> Result<Vec<ShelfItem>, Stri
     Ok(shelf_view(state))
 }
 
+/// Each file is looked at, which waits on a sleeping disk or an unreachable network drive: never on the main thread.
+/// One change at a time, so two quick ones both stay.
+async fn shelf<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&AppState) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    blocking(move || {
+        let _one = ONE.lock();
+        f(&app.state::<AppState>())
+    })
+    .await
+}
+
 #[tauri::command]
-pub fn shelf_list(state: State<'_, AppState>) -> Vec<ShelfItem> {
-    shelf_view(&state)
+pub async fn shelf_list(app: AppHandle) -> Result<Vec<ShelfItem>, String> {
+    shelf(app, |state| Ok(shelf_view(state))).await
 }
 
 /// Files dropped on the shelf tile: existing local paths only, newest first, at most 64 kept.
 #[tauri::command]
-pub fn shelf_add(state: State<'_, AppState>, paths: Vec<String>) -> Result<Vec<ShelfItem>, String> {
-    let mut all = shelf_paths(&state);
-    for p in paths.into_iter().take(SHELF_MAX) {
-        if app_search::is_local_path(&p) && std::path::Path::new(&p).exists() {
-            all.retain(|x| !x.eq_ignore_ascii_case(&p));
-            all.insert(0, p);
+pub async fn shelf_add(app: AppHandle, paths: Vec<String>) -> Result<Vec<ShelfItem>, String> {
+    shelf(app, move |state| {
+        let mut all = shelf_paths(state);
+        for p in paths.into_iter().take(SHELF_MAX) {
+            if app_search::is_local_path(&p) && std::path::Path::new(&p).exists() {
+                all.retain(|x| !x.eq_ignore_ascii_case(&p));
+                all.insert(0, p);
+            }
         }
-    }
-    all.truncate(SHELF_MAX);
-    shelf_save(&state, &all)
+        all.truncate(SHELF_MAX);
+        shelf_save(state, &all)
+    })
+    .await
 }
 
 /// `path` = None clears the shelf (the files themselves are never touched).
 #[tauri::command]
-pub fn shelf_remove(state: State<'_, AppState>, path: Option<String>) -> Result<Vec<ShelfItem>, String> {
-    let mut all = shelf_paths(&state);
-    match path {
-        Some(p) => all.retain(|x| !x.eq_ignore_ascii_case(&p)),
-        None => all.clear(),
-    }
-    shelf_save(&state, &all)
+pub async fn shelf_remove(app: AppHandle, path: Option<String>) -> Result<Vec<ShelfItem>, String> {
+    shelf(app, move |state| {
+        let mut all = shelf_paths(state);
+        match path {
+            Some(p) => all.retain(|x| !x.eq_ignore_ascii_case(&p)),
+            None => all.clear(),
+        }
+        shelf_save(state, &all)
+    })
+    .await
 }
 
 /// Folder -> Explorer; programs / scripts -> revealed, never run; other files -> default app.
