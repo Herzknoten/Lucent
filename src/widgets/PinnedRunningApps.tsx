@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Po
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { Popover } from "../components/ui";
 import { WindowPreviewCard } from "../components/WindowPreviewCard";
-import { getHub, useHub } from "../engine/DataHub";
+import { getHub, unseen, useHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { canElevate, errorMessage, ipc, isExtraDock, subscribe } from "../lib/ipc";
 import { patchSettings, usePreview, useSettings } from "../lib/hooks";
@@ -609,6 +609,7 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   const sentIcons = useRef("");
   const genie = useSettings()?.macosWindowAnimation !== false;
   const slidAway = useHub((s) => s.fullscreen);
+  const outOfSight = useHub(unseen);
   const edge = useHub((s) => s.position);
   const [relaid, setRelaid] = useState(0);
   useEffect(() => {
@@ -734,9 +735,9 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
     let alive = true;
     let pending = false;
     const load = () => {
-      // No 1.5 s window enumeration while slid away (fullscreen app or auto-hide). `slidAway` re-runs
+      // No 1.5 s window enumeration while slid away, locked or dark. `outOfSight` re-runs
       // this effect, so the list is read the moment the dock comes back, not up to 1.5 s into view.
-      if (pending || getHub().fullscreen) return;
+      if (pending || unseen(getHub())) return;
       pending = true;
       ipc
         .listApps()
@@ -770,7 +771,7 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
       off();
       offWindows();
     };
-  }, [preview, reloadKey, slidAway]);
+  }, [preview, reloadKey, outOfSight]);
 
   return (
     <div className={`flex shrink-0 items-center ${vertical ? "w-full flex-col" : "h-full"}`} title={error ?? undefined}>

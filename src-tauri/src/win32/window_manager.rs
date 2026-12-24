@@ -1953,6 +1953,7 @@ fn emit_hidden(app: &AppHandle, fullscreen: bool, auto_hidden: bool) {
     }
     let _ = app.emit("dock:autohide", auto_hidden);
     let _ = app.emit("dock:fullscreen", fullscreen);
+    presence::tell_pages();
     super::telemetry::set_dock_hidden(fullscreen || auto_hidden);
 }
 

@@ -261,7 +261,7 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
   useEffect(() => {
     if (preview || (!open && !hasPinned)) return;
     if (open) void load();
-    const timer = window.setInterval(() => void load(), open ? REFRESH_MS : PINNED_REFRESH_MS);
+    const timer = window.setInterval(() => !getHub().away && void load(), open ? REFRESH_MS : PINNED_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [preview, open, hasPinned, load]);
 

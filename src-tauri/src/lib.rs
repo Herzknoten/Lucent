@@ -571,6 +571,7 @@ pub fn run() {
                 let _ = ready_handle.run_on_main_thread(move || window_manager::mark_overlay_ready(&h, "dock"));
             });
 
+            win32::presence::start(handle.clone());
             let sentinel_handle = handle.clone();
             sentinel::start(Box::new(move |event| match event {
                 SentinelEvent::EmergencyRestore => {

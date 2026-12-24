@@ -29,7 +29,7 @@ export function startBlinkClock(): void {
     }
     root.dataset.blink = root.dataset.blink === "1" ? "0" : "1";
   };
-  // Slid away (DataHub sets data-hidden) the clock stops, instead of waking the page every 0.9 s for nothing.
+  // Slid away, or the PC locked or dark (DataHub sets data-hidden) the clock stops, instead of waking the page every 0.9 s for nothing.
   let timer: number | undefined;
   const follow = () => {
     window.clearInterval(timer);

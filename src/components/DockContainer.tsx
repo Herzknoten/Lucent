@@ -549,7 +549,7 @@ export function DockContainer() {
     report();
     pill.addEventListener("transitionend", settled);
     const off = subscribe("dock:layout", () => window.setTimeout(() => report(), 50));
-    const t = window.setInterval(() => report(true), 2000);
+    const t = window.setInterval(() => !getHub().away && report(true), 2000);
     return () => {
       ro.disconnect();
       pill.removeEventListener("transitionend", settled);
@@ -945,7 +945,7 @@ export function DockContainer() {
     ro.observe(pill);
     window.addEventListener("resize", send);
     // Transitions (size, position) that no observer reports.
-    const tick = window.setInterval(send, 1000);
+    const tick = window.setInterval(() => !getHub().away && send(), 1000);
     send();
     return () => {
       ro.disconnect();

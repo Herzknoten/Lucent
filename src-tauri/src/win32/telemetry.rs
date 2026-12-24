@@ -847,6 +847,15 @@ pub fn set_dock_hidden(hidden: bool) {
     }
 }
 
+/// Somebody is back in front of the PC: a fresh sample at once. (Leaving only makes the next wait longer.)
+pub fn presence_changed() {
+    if !super::presence::away() {
+        if let Some(thread) = THREAD.get() {
+            thread.unpark();
+        }
+    }
+}
+
 pub fn start(app: AppHandle) {
     std::thread::Builder::new()
         .name("lucent-telemetry".into())
@@ -966,7 +975,8 @@ pub fn start(app: AppHandle) {
                 let hidden = DOCK_HIDDEN.load(std::sync::atomic::Ordering::SeqCst);
                 // Only the history wants samples (no tile shows telemetry): one every 10 s is plenty for its ranges.
                 let history_only = DEMAND.lock().iter().all(|l| l == "history");
-                std::thread::park_timeout(if history_only {
+                // Locked or dark: nobody reads the tiles either; the history and the alerts go on at that pace.
+                std::thread::park_timeout(if history_only || super::presence::away() {
                     HISTORY_EVERY
                 } else if hidden {
                     HIDDEN_EVERY

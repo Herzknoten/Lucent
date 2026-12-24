@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
+use tauri::Emitter;
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 struct State {
@@ -31,13 +32,15 @@ impl Presence {
         Self { state: Mutex::new(State { locked: false, dark: false }), back: Condvar::new() }
     }
 
-    fn set(&self, change: impl FnOnce(&mut State)) {
+    /// Did it turn from away to here, or the other way?
+    fn set(&self, change: impl FnOnce(&mut State)) -> bool {
         let mut state = self.state.lock();
         let before = *state;
         change(&mut state);
         if before.away() && !state.away() {
             self.back.notify_all();
         }
+        before.away() != state.away()
     }
 
     fn pause(&self, present: Duration, away: Duration) {
@@ -64,19 +67,43 @@ pub fn pause(present: Duration, away_for: Duration) {
     PRESENCE.pause(present, away_for);
 }
 
+static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+/// One broadcast at a time, each reading the state itself: an older « away » can never reach the pages last.
+static TELLING: Mutex<()> = Mutex::new(());
+
+/// Lets the pages hear about it from now on.
+pub fn start(app: tauri::AppHandle) {
+    let _ = APP.set(app);
+}
+
+/// Tells every page whether anybody can see it (`presence:away`): while nobody can, clocks, polls and animations rest.
+/// Also repeated with the dock's slide state, for a page that just loaded.
+pub fn tell_pages() {
+    let Some(app) = APP.get() else { return };
+    let _one = TELLING.lock();
+    let _ = app.emit("presence:away", away());
+}
+
+fn update(change: impl FnOnce(&mut State)) {
+    if PRESENCE.set(change) {
+        super::telemetry::presence_changed();
+        tell_pages();
+    }
+}
+
 /// From the sentinel's window (WM_WTSSESSION_CHANGE).
 pub fn session_locked(locked: bool) {
-    PRESENCE.set(|s| s.locked = locked);
+    update(|s| s.locked = locked);
 }
 
 /// From the sentinel's window (GUID_SESSION_DISPLAY_STATUS: 0 off, 1 on, 2 dimmed).
 pub fn display_status(status: u32) {
-    PRESENCE.set(|s| s.dark = status == 0);
+    update(|s| s.dark = status == 0);
 }
 
 /// Neither, whatever was heard last.
 pub fn somebody_is_here() {
-    PRESENCE.set(|s| *s = State::default());
+    update(|s| *s = State::default());
 }
 
 #[cfg(test)]
@@ -86,11 +113,11 @@ mod tests {
     #[test]
     fn away_while_locked_or_dark_and_back_only_when_neither() {
         let p = Presence::new();
-        p.set(|s| s.locked = true);
-        p.set(|s| s.dark = true);
-        p.set(|s| s.dark = false);
+        assert!(p.set(|s| s.locked = true));
+        assert!(!p.set(|s| s.dark = true), "already away: nothing to tell");
+        assert!(!p.set(|s| s.dark = false));
         assert!(p.state.lock().away(), "a lit lock screen is still away");
-        p.set(|s| s.locked = false);
+        assert!(p.set(|s| s.locked = false));
         assert!(!p.state.lock().away());
     }
 

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { getHub, setHub, useHub } from "../engine/DataHub";
+import { getHub, setHub, unseen, useHub } from "../engine/DataHub";
 import { SAMPLE_MEDIA, SAMPLE_PROVIDER_DATA, sampleTelemetry } from "../widgets/samples";
 import { ipc } from "./ipc";
 import { staleLabel } from "./stale";
@@ -15,12 +15,12 @@ export function usePreview(): boolean {
 /**
  * Wall clock that re-renders every `intervalMs` (0 = frozen: a stopped timer needs no ticks). Ticks land
  * just after wall-clock multiples of the interval, so a minute readout on `useNow(60_000)` flips on time.
- * While the dock is hidden behind a fullscreen app nobody can see the result, so the timer stops unless
+ * While the dock is hidden behind a fullscreen app, or the PC is locked or dark, nobody can see the result, so the timer stops unless
  * `essential`, e.g. a running Pomodoro that must still notice its deadline.
  */
 export function useNow(intervalMs = 1000, essential = false): number {
   const [now, setNow] = useState(() => Date.now());
-  const hidden = useHub((s) => s.fullscreen);
+  const hidden = useHub(unseen);
   const paused = intervalMs <= 0 || (hidden && !essential);
   useEffect(() => {
     if (paused) return;
@@ -39,11 +39,11 @@ export function useNow(intervalMs = 1000, essential = false): number {
 
 /**
  * Value of `load()` refreshed every `everyMs` while `enabled`; paused while the dock is hidden behind
- * a fullscreen app. `load` must be a stable function (an `ipc.*` method).
+ * a fullscreen app or the PC is locked or dark. `load` must be a stable function (an `ipc.*` method).
  */
 export function usePolled<T>(load: () => Promise<T>, everyMs: number, enabled: boolean): [T | null, (v: T) => void] {
   const [value, setValue] = useState<T | null>(null);
-  const hidden = useHub((s) => s.fullscreen);
+  const hidden = useHub(unseen);
   useEffect(() => {
     if (!enabled || hidden) return;
     let alive = true;

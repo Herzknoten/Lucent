@@ -482,6 +482,8 @@ export interface AppEvents {
   "dock:position-changed": DockPosition;
   "dock:layout": DockLayout;
   "dock:fullscreen": boolean;
+  /** The PC is locked or its screens are off: nobody sees any page. The dock does not slide away for it. */
+  "presence:away": boolean;
   /** Dock auto-hidden (pointer left); only the dock window slides away for it. */
   "dock:autohide": boolean;
   /** An extra dock (window label) auto-hidden or revealed. */
