@@ -132,11 +132,15 @@ export function onlyOpenElsewhere(f: { errors: number; state: string; errorText:
 /**
  * Pure. Folder errors count once they were there on two looks in a row: Syncthing reports a count a moment before
  * its error list is readable, and a file busy for one scan is gone on the next (the tile still flipped once on
- * 2026-12-20 with a document open in Word). `before` holds the ids of the folder errors seen last time.
+ * 2026-12-20 with a document open in Word). Two looks can start together (a reconnect, an opened flyout), so the two
+ * are at least CONFIRM_MS apart. `before`: when each folder error of the last look was first seen.
  */
-export function confirmed(found: HealthIssue[], before: string[]): { issues: HealthIssue[]; seen: string[]; pending: boolean } {
-  const fresh = (i: HealthIssue) => i.id.startsWith("folder-error:") && !before.includes(i.id);
-  return { issues: found.filter((i) => !fresh(i)), seen: found.filter((i) => i.id.startsWith("folder-error:")).map((i) => i.id), pending: found.some(fresh) };
+export const CONFIRM_MS = 10_000;
+export function confirmed(found: HealthIssue[], before: Record<string, number>, nowMs: number): { issues: HealthIssue[]; seen: Record<string, number>; pending: boolean } {
+  const seen: Record<string, number> = {};
+  for (const i of found) if (i.id.startsWith("folder-error:")) seen[i.id] = before[i.id] ?? nowMs;
+  const fresh = (i: HealthIssue) => i.id in seen && nowMs - seen[i.id] < CONFIRM_MS;
+  return { issues: found.filter((i) => !fresh(i)), seen, pending: found.some(fresh) };
 }
 
 export function nextCheckMs(bad: boolean, badInARow: number, starting = false): number {

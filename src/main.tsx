@@ -7,7 +7,10 @@ import { hydrateWebState, startWebStateMirror } from "./lib/portable";
 
 startBlinkClock();
 
-const isDock = !new URLSearchParams(window.location.search).get("window");
+// The main bar's page is `?window=dock`; an extra bar's has `&extra=1` as well. (Until build 236 this only matched no
+// `window` at all, so the mirror never ran and an import was applied again at every start.)
+const params = new URLSearchParams(window.location.search);
+const isDock = (params.get("window") ?? "dock") === "dock" && !params.has("extra");
 await hydrateWebState(isDock);
 if (isDock) startWebStateMirror();
 

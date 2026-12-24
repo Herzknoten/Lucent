@@ -90,11 +90,11 @@ function glance(s: SyncfitStatus | null, shown: SyncfitSend | null, own: boolean
       title: trouble.title,
       detail: [ago(trouble.at, nowMs), waiting ? `${waiting} on the way` : ""].filter(Boolean).join(" · "),
       trouble,
-      also: repair ? REPAIR_TITLE : s?.found && !running ? "syncfit is not running" : link?.warn ? link.title : undefined,
+      also: [repair ? REPAIR_TITLE : s?.found && !running ? "syncfit is not running" : "", link?.warn ? link.title : ""].filter(Boolean).join(" · ") || undefined,
     };
   }
   // No Dismiss: it goes away once it is repaired.
-  if (repair) return { state: "repair", icon: TriangleAlert, color: amber, title: REPAIR_TITLE, detail: "Files are still syncing. Ask Claude on this laptop to run the repair." };
+  if (repair) return { state: "repair", icon: TriangleAlert, color: amber, title: REPAIR_TITLE, detail: `${link ? link.title : "Files are still syncing"}. Ask Claude on this laptop to run the repair.` };
   const off = (state: State, title: string, detail: string): Glance => ({ state, icon: Power, color: grey, title, detail });
   if (!s?.found) return off("absent", "syncfit is not installed", "Its status file was not found on this PC");
   if (!s.supported) return off("off", "Herzbar needs an update", "This syncfit is newer than Herzbar can read");

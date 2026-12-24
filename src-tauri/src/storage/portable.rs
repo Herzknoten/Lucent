@@ -17,6 +17,9 @@ use super::db::Db;
 const WEB_STATE: &str = "web_state";
 /// Set by an import: the next page start overwrites its browser storage with the imported keys.
 const WEB_STATE_FORCE: &str = "web_state_force";
+/// Not "1": until build 236 no page ever cleared that, so an old import was still being applied at every start. A "1"
+/// found now is that import, long applied.
+const FORCED: &str = "import";
 const KIND: &str = "lucent-settings";
 const MAX_WEB_STATE: usize = 4 * 1024 * 1024;
 /// Backend rows carried by an export, as stored. Not carried: caches (weather, prayer times, app index), clipboard pins
@@ -51,7 +54,7 @@ pub fn portable_key(key: &str) -> bool {
 
 pub fn web_state(db: &Db) -> WebState {
     let items = db.kv_get(WEB_STATE).and_then(|s| serde_json::from_str::<Map<String, Value>>(&s).ok()).unwrap_or_default();
-    WebState { items, force: db.kv_get(WEB_STATE_FORCE).is_some_and(|v| v == "1") }
+    WebState { items, force: db.kv_get(WEB_STATE_FORCE).is_some_and(|v| v == FORCED) }
 }
 
 pub fn ack_web_state(db: &Db) {
@@ -163,7 +166,7 @@ pub fn import(db: &Db, text: &str) -> Result<(), String> {
     db.replace_todo_lists(&todos).map_err(|e| e.to_string())?;
     ack_web_state(db);
     set_web_state(db, web)?;
-    db.kv_set(WEB_STATE_FORCE, "1").map_err(|e| e.to_string())
+    db.kv_set(WEB_STATE_FORCE, FORCED).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

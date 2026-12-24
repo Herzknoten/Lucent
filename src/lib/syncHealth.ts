@@ -23,7 +23,7 @@ let view = EMPTY;
 const listeners = new Set<() => void>();
 let net: NetState | null = null;
 let stalls: Record<string, { pct: number; since: number }> = {};
-let seenErrors: string[] = [];
+let seenErrors: Record<string, number> = {};
 let logged: string | null = null;
 let timer = 0;
 let run = 0;
@@ -36,18 +36,20 @@ function set(next: Partial<HealthView>) {
   listeners.forEach((l) => l());
 }
 
-async function check() {
+async function check(mine: number) {
   const nowMs = Date.now();
   let syncError: string | null = null;
   const [sync, disk] = await Promise.all([
     ipc.syncthingOverview().catch((e) => ((syncError = errorMessage(e)), null)),
     ipc.diskFree().catch(() => null),
   ]);
+  // A slower, older look (Syncthing was hanging) must not write over a newer answer.
+  if (mine !== run) return { bad: false, starting: false };
   net = trackNet(net, null, nowMs);
   // Time asleep or offline is no stall.
   stalls = away(net, nowMs) ? {} : trackStalls(stalls, sync, nowMs);
   const stalledSince = Object.fromEntries(Object.entries(stalls).map(([id, s]) => [id, s.since]));
-  const all = confirmed(healthIssues({ sync, syncError, disk, stalledSince, nowMs, net }), seenErrors);
+  const all = confirmed(healthIssues({ sync, syncError, disk, stalledSince, nowMs, net }), seenErrors, nowMs);
   seenErrors = all.seen;
   const starting = startingUp({ sync, syncError, nowMs, net });
   set({ issues: all.issues, starting, offline: net?.online === false, checkedAt: nowMs });
@@ -69,7 +71,7 @@ export async function lookNow(asked = true) {
   looked = true;
   const mine = ++run;
   window.clearTimeout(timer);
-  const { bad, starting } = await check().catch(() => ({ bad: false, starting: false }));
+  const { bad, starting } = await check(mine).catch(() => ({ bad: false, starting: false }));
   if (mine !== run || listeners.size === 0) return;
   badInARow = !bad ? 0 : asked ? Math.max(1, badInARow) : badInARow + 1;
   timer = window.setTimeout(() => void lookNow(false), nextCheckMs(bad, badInARow, starting));
