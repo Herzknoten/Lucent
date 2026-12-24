@@ -100,7 +100,8 @@ function glance(s: SyncfitStatus | null, shown: SyncfitSend | null, own: boolean
   if (!s.supported) return off("off", "Herzbar needs an update", "This syncfit is newer than Herzbar can read");
   const onWay = waiting ? `${files(waiting)} on the way` : "";
   if (s.repair === "installing") return off("off", "syncfit is being updated", onWay);
-  if (s.stopping) return off("off", "syncfit is restarting", onWay);
+  // A planned exit; one that does not come back within its usual silence is « not running ».
+  if (s.stopping && syncfitRunning({ ...s, stopping: false }, nowMs)) return off("off", "syncfit is restarting", onWay);
   if (!running) return off("off", "syncfit is not running", [onWay, s.heartbeatAt ? `Last seen ${ago(s.heartbeatAt, nowMs)}` : ""].filter(Boolean).join(" · "));
   const oldest = s.queue?.oldestAt ? Date.parse(s.queue.oldestAt) : NaN;
   const late = waiting > 0 && nowMs - oldest > CONFIRM_LATE_MS;

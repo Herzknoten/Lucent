@@ -1,7 +1,7 @@
 //! syncfit (Richard, 2026-12-09: « yes and both »): Herzbar shows syncfit's send queue and sends files through it.
 //!
 //! syncfit's daemon writes `%LOCALAPPDATA%\syncthing-fit\widget.json` (atomic rename, every heartbeat and on change):
-//! `{v:1, heartbeatAt, staleAfterS, stopping, peerConnected, queue:{items, bytes, oldestAt, sending}|null,
+//! `{v:1, heartbeatAt, staleAfterS, stopping:"<reason>"|null, peerConnected, queue:{items, bytes, oldestAt, sending}|null,
 //! lastReceiptAt, lastError:{at, message}|null, sendCommand:[argv…, "--"]|null}`. Each send (copy-into) writes its own
 //! `last-send.json` beside it (one writer per file, syncfit r38): `{v:1, seq, id, source, at, deadlineAt, finishedAt,
 //! files, exit, queued, items, itemsOmitted, error}`, once at the start (exit null) and again at the end. Unknown
@@ -232,7 +232,7 @@ pub fn parse_status(text: Option<&str>, last_send: Option<&str>, local_app_data:
         supported: true,
         heartbeat_at: s(&v, "heartbeatAt"),
         stale_after_s: v.get("staleAfterS").and_then(Value::as_f64).filter(|f| *f > 0.0).unwrap_or(DEFAULT_STALE_S),
-        stopping: v.get("stopping").and_then(Value::as_bool).unwrap_or(false),
+        stopping: s(&v, "stopping").is_some_and(|why| !why.is_empty()),
         peer_connected: v.get("peerConnected").and_then(Value::as_bool),
         queue,
         last_receipt_at: s(&v, "lastReceiptAt"),
@@ -621,7 +621,7 @@ mod tests {
     fn widget_json_reads_with_unknowns_and_nulls() {
         let local = Path::new(LOCAL);
         let text = format!(
-            r#"{{"v":1,"heartbeatAt":"2026-12-09T21:00:00Z","staleAfterS":510,"stopping":false,"peerConnected":true,"queue":null,
+            r#"{{"v":1,"heartbeatAt":"2026-12-09T21:00:00Z","staleAfterS":510,"stopping":null,"peerConnected":true,"queue":null,
             "lastReceiptAt":null,"lastError":{{"at":"x","message":"queue-listing-timeout"}},"future":42,
             "sendCommand":{}}}"#,
             serde_json::to_string(&cmd(&exe("r37"))).unwrap()
@@ -640,6 +640,14 @@ mod tests {
         assert_eq!(off.send_problem.as_deref(), Some("transfer-folders-unresolved"));
         assert!(!parse_status(Some(r#"{"v":2}"#), None, local, |_| true).supported);
         assert!(!parse_status(None, None, local, |_| true).found);
+    }
+
+    #[test]
+    fn stopping_is_a_reason_or_null() {
+        // syncfit CONTRACT.md: "stopping": null | "<reason>".
+        let read = |v: &str| parse_status(Some(&format!(r#"{{"v":1,"stopping":{v}}}"#)), None, Path::new(LOCAL), |_| true).stopping;
+        assert!(read(r#""update""#));
+        assert!(!read("null"));
     }
 
     #[test]
