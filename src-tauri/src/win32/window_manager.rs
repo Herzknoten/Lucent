@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, WM_NCACTIVATE, WM_NCDESTROY, WNDPROC,
 };
 
-use super::{appbar, from_wide, memory, taskbar};
+use super::{appbar, from_wide, memory, presence, taskbar};
 use crate::AppState;
 use crate::graphics;
 use crate::i18n::{Lang, Text, tr};
@@ -847,8 +847,27 @@ const HIT_TEST_EVERY: Duration = Duration::from_millis(33);
 const HIT_TEST_IDLE_EVERY: Duration = Duration::from_millis(100);
 /// A full pass at least this often while the cursor rests far away (re-asserts the click-through style).
 const HIT_WATCHDOG_EVERY: Duration = Duration::from_millis(1000);
+/// The same while it rests near a rect: a lost click-through style there swallows clicks where he is working.
+const HIT_WATCHDOG_NEAR_EVERY: Duration = Duration::from_millis(250);
+/// The hit-test and fullscreen loops while nobody can see the bar (`nobody_here`).
+const AWAY_EVERY: Duration = Duration::from_secs(2);
 /// Bumped by every `set_hit_regions`: the regions changed since the last pass.
 static HIT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Time since the last key or pointer input in this session.
+pub(crate) fn idle_for() -> Duration {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let ms = unsafe { if GetLastInputInfo(&mut info).as_bool() { GetTickCount().wrapping_sub(info.dwTime) } else { 0 } };
+    Duration::from_millis(ms.into())
+}
+
+/// Locked or dark, and no input for 10 s: should an unlock ever go unheard, the bar is slow for one tick after the
+/// first move, not until the next lock.
+pub(crate) fn nobody_here() -> bool {
+    presence::away() && idle_for() >= Duration::from_secs(10)
+}
 
 /// One hit-test pass. Returns whether the cursor is near an interactive rect (fast polling).
 fn hit_test_tick() -> bool {
@@ -1005,20 +1024,25 @@ pub fn start_hit_testing() {
             let mut last_full = Instant::now();
             let mut near = false;
             loop {
-                // Perf (2026-12-09): a still cursor far from every rect, with no region changed and nothing held open,
-                // gives the same answer as the last pass: skip it (rect mapping, window shape, style re-asserts) and
-                // run a full pass once a second as the watchdog for a lost click-through style. Any move runs one.
+                // Perf (2026-12-09): a still cursor, with no region changed and nothing held open, gives the same answer
+                // as the last pass: skip it (rect mapping, window shape, style re-asserts) and run a full pass once a
+                // second (4 times near a rect) as the watchdog for a lost click-through style. Any move runs one.
                 let mut cursor = POINT::default();
                 let _ = unsafe { GetCursorPos(&mut cursor) };
                 let now = (cursor, HIT_GENERATION.load(Ordering::SeqCst));
                 let held = HIT_REGIONS.lock().values().any(|e| e.hold || e.capture_all || e.held_at.is_some_and(|t| t.elapsed() < SHAPE_LINGER * 2));
                 let same = last.is_some_and(|(p, g)| p.x == now.0.x && p.y == now.0.y && g == now.1);
-                if near || held || !same || last_full.elapsed() >= HIT_WATCHDOG_EVERY {
+                if held || !same || last_full.elapsed() >= if near { HIT_WATCHDOG_NEAR_EVERY } else { HIT_WATCHDOG_EVERY } {
                     near = hit_test_tick();
                     last_full = Instant::now();
                 }
                 last = Some(now);
-                std::thread::sleep(if near { HIT_TEST_EVERY } else { HIT_TEST_IDLE_EVERY });
+                let every = if near { HIT_TEST_EVERY } else { HIT_TEST_IDLE_EVERY };
+                if nobody_here() {
+                    presence::pause(every, AWAY_EVERY);
+                } else {
+                    std::thread::sleep(every);
+                }
             }
         })
         .expect("spawn hit-test thread");
@@ -1982,9 +2006,18 @@ pub fn start_fullscreen_watch(app: AppHandle) {
             let mut extra_auto: HashMap<String, AutoHide> = HashMap::new();
             let mut stale: HashMap<String, StaleHold> = HashMap::new();
             let mut dwm = super::compositor::RestartWatch::default();
+            let mut was_away = false;
             loop {
                 let auto_on = app.state::<AppState>().settings.read().auto_hide_dock;
-                let foreground_changed = wait_foreground_change(if auto_on { auto_poll.min(FULLSCREEN_POLL) } else { FULLSCREEN_POLL });
+                let mut poll = if auto_on { auto_poll.min(FULLSCREEN_POLL) } else { FULLSCREEN_POLL };
+                if nobody_here() {
+                    presence::pause(poll, AWAY_EVERY);
+                    poll = Duration::ZERO;
+                }
+                let foreground_changed = wait_foreground_change(poll);
+                // Somebody is back: the taskbar, a restarted dwm and the screens are looked at in this very pass.
+                let back = was_away && !presence::away();
+                was_away = presence::away();
 
                 let Some(dock) = app.get_webview_window("dock") else { continue };
                 if cached_hwnd == 0 {
@@ -1995,7 +2028,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                 }
                 let dock_hwnd = HWND(cached_hwnd as *mut core::ffi::c_void);
 
-                if last_housekeeping.elapsed() >= HOUSEKEEPING_EVERY {
+                if back || last_housekeeping.elapsed() >= HOUSEKEEPING_EVERY {
                     last_housekeeping = Instant::now();
                     // A new dwm.exe forgot every window's transparency: the dock became a black band.
                     if dwm.step(super::compositor::compositor_window()) {
