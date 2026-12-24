@@ -17,8 +17,8 @@ export function startBlinkClock(): void {
   started = true;
   const root = document.documentElement;
   root.dataset.blink = "0";
-  window.setInterval(() => {
-    if (document.hidden || root.dataset.hidden === "true") {
+  const tick = () => {
+    if (document.hidden) {
       if (root.dataset.blink !== "0") root.dataset.blink = "0";
       return;
     }
@@ -28,5 +28,15 @@ export function startBlinkClock(): void {
       return;
     }
     root.dataset.blink = root.dataset.blink === "1" ? "0" : "1";
-  }, BLINK_MS);
+  };
+  // Slid away (DataHub sets data-hidden) the clock stops, instead of waking the page every 0.9 s for nothing.
+  let timer: number | undefined;
+  const follow = () => {
+    window.clearInterval(timer);
+    timer = undefined;
+    if (root.dataset.hidden === "true") root.dataset.blink = "0";
+    else timer = window.setInterval(tick, BLINK_MS);
+  };
+  new MutationObserver(follow).observe(root, { attributes: true, attributeFilter: ["data-hidden"] });
+  follow();
 }
