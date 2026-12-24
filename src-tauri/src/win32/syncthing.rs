@@ -43,9 +43,9 @@ const OFFICE: [&str; 9] = ["pptx", "ppt", "pptm", "xlsx", "xls", "xlsm", "docx",
 static CLIENT: Lazy<Client> = Lazy::new(|| client(Duration::from_secs(10)));
 static LONG: Lazy<Client> = Lazy::new(|| client(Duration::from_secs(80)));
 static API: Lazy<Mutex<Option<Api>>> = Lazy::new(|| Mutex::new(None));
-/// Folders under auto-pause with their paths, for the watcher; KICK makes it reopen its notifications.
+/// Folders under auto-pause with their paths, for the watcher; KICK ends its wait when they changed.
 static WATCH: Lazy<Mutex<Vec<(String, PathBuf, String)>>> = Lazy::new(|| Mutex::new(Vec::new()));
-static KICK: AtomicBool = AtomicBool::new(true);
+static KICK: (Mutex<bool>, parking_lot::Condvar) = (Mutex::new(false), parking_lot::Condvar::new());
 static EVENTS_STARTED: AtomicBool = AtomicBool::new(false);
 /// Syncthing changed its configuration: the watcher re-reads folder paths before reopening.
 static REFRESH: AtomicBool = AtomicBool::new(false);
@@ -336,19 +336,31 @@ fn save_helds(db: &Db, map: &BTreeMap<String, Held>) -> R<()> {
 }
 
 
-/// The paths of the folders with this label (labels need not be unique).
+/// The paths of the folders with this label (labels need not be unique), as Explorer takes them.
 pub async fn paths_of(label: &str) -> R<Vec<PathBuf>> {
     let cfg = call(Method::GET, "/rest/config/folders", None).await?;
-    Ok(cfg.as_array().into_iter().flatten().filter(|f| s(f, "label") == label || s(f, "id") == label).map(|f| PathBuf::from(s(f, "path"))).collect())
+    Ok(cfg.as_array().into_iter().flatten().filter(|f| s(f, "label") == label || s(f, "id") == label).map(|f| expand(&s(f, "path").replace('/', "\\"))).collect())
+}
+
+/// Asked once more after a moment: one request that failed among others that worked is no news.
+async fn call_twice(path: &str) -> R<Value> {
+    match call(Method::GET, path, None).await {
+        Ok(v) => Ok(v),
+        Err(_) => {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            call(Method::GET, path, None).await
+        }
+    }
 }
 
 pub async fn overview(app: &AppHandle) -> R<Overview> {
     start_events(app.clone());
     let cfg = call(Method::GET, "/rest/config/folders", None).await?;
     let devices = call(Method::GET, "/rest/config/devices", None).await?;
-    let system = call(Method::GET, "/rest/system/status", None).await.unwrap_or(Value::Null);
+    // Neither may fail quietly: without them every device reads as not connected, this PC among them.
+    let system = call_twice("/rest/system/status").await?;
     let my_id = s(&system, "myID");
-    let connections = call(Method::GET, "/rest/system/connections", None).await.unwrap_or(Value::Null);
+    let connections = call_twice("/rest/system/connections").await?;
     let stats = call(Method::GET, "/rest/stats/folder", None).await.unwrap_or(Value::Null);
     let db = &app.state::<crate::AppState>().db;
     let auto = autos(db);
@@ -745,7 +757,6 @@ fn start_events(app: AppHandle) {
                     if !list.is_empty() {
                         if list.iter().any(|e| e.get("type").and_then(Value::as_str) == Some("ConfigSaved")) {
                             REFRESH.store(true, Ordering::Relaxed);
-                            KICK.store(true, Ordering::Relaxed);
                         }
                         let _ = app.emit("syncthing:changed", ());
                         tokio::time::sleep(Duration::from_millis(1500)).await; // a burst becomes one refresh
@@ -1032,8 +1043,18 @@ fn refresh_watch(app: &AppHandle, folders: &[Folder]) {
     let mut cur = WATCH.lock();
     if *cur != next {
         *cur = next;
-        KICK.store(true, Ordering::Relaxed);
+        *KICK.0.lock() = true;
+        KICK.1.notify_all();
     }
+}
+
+/// Waits this long, or until a folder is opted in or out.
+fn wait_or_kick(time: Duration) {
+    let mut kicked = KICK.0.lock();
+    if !*kicked {
+        KICK.1.wait_for(&mut kicked, time);
+    }
+    *kicked = false;
 }
 
 /// Builds 83 to 85 paused folders while a deck was open. Resume any pause Herzbar made, once, and forget the records.
@@ -1147,7 +1168,7 @@ fn reload(app: &AppHandle) -> bool {
 }
 
 /// The « Sync my edits » watcher: a 3 s turn while any folder is opted in (COM is only asked while PowerPoint,
-/// Excel or Word runs; lock files are looked for every 30 s); otherwise it idles and re-reads Syncthing every 30 s.
+/// Excel or Word runs; lock files are looked for every 30 s); otherwise it idles and re-reads Syncthing every 24 s.
 pub fn start(app: AppHandle) {
     let _ = std::thread::Builder::new().name("lucent-syncthing".into()).spawn(move || {
         let wanted = |app: &AppHandle| {
@@ -1157,13 +1178,12 @@ pub fn start(app: AppHandle) {
         let mut loaded = wanted(&app) && reload(&app);
         let mut released = false;
         let mut w = Watcher::default();
-        let mut idle = 0u32;
+        let mut tried = Instant::now();
         let mut busy = true;
         loop {
             // 3 s while a document is open or tracked; 12 s otherwise (opening one in Office is noticed within 12 s,
             // and the « sync my edits » scan only matters once it is saved and closed).
-            std::thread::sleep(Duration::from_secs(if busy { 3 } else { 12 }));
-            KICK.store(false, Ordering::Relaxed);
+            wait_or_kick(Duration::from_secs(if busy { 3 } else { 12 }));
             // Syncthing's configuration changed (a path moved): read it again (F10).
             if REFRESH.swap(false, Ordering::Relaxed) && wanted(&app) {
                 loaded = reload(&app);
@@ -1177,10 +1197,10 @@ pub fn start(app: AppHandle) {
                     TRACKS.lock().clear();
                     let _ = app.emit("syncthing:changed", ());
                 }
-                // Syncthing may simply not be up yet (F9): retry every 30 s while anything is opted in.
-                idle += 1;
-                if idle >= 10 {
-                    idle = 0;
+                busy = false;
+                // Syncthing may simply not be up yet (F9): retry every other turn (24 s) while anything is opted in.
+                if tried.elapsed() >= Duration::from_secs(24) {
+                    tried = Instant::now();
                     if wanted(&app) {
                         loaded = reload(&app);
                     }
