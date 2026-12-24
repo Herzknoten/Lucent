@@ -15,7 +15,7 @@
 //! - `lucent://awake?minutes=30` (no minutes: until turned off), `lucent://awake/off`
 //! - `lucent://sync/pause?folder=ID`, `sync/resume?folder=ID`, `sync/rescan?folder=ID`
 //! - `lucent://settings?tab=advanced`, `lucent://sessions/next`
-//! - `lucent://diag/threads`: which of Herzbar's threads use the CPU (`%APPDATA%\lucent\threads.txt`)
+//! - `lucent://diag/threads`: which of Herzbar's threads use the CPU (`%APPDATA%\herzbar\threads.txt`)
 //! - `lucent://updates/mode?quiet=1|0`, `lucent://updates/check` (quiet updates, `self_update`)
 
 use tauri::{AppHandle, Emitter, Manager};

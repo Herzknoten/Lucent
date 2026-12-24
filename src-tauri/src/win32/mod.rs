@@ -40,6 +40,7 @@ pub mod monitor_controls;
 pub mod os;
 pub mod power;
 pub mod power_mode;
+pub mod presence;
 pub mod recent;
 pub mod screen_time;
 pub mod sentinel;

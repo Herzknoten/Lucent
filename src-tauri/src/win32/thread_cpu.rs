@@ -1,6 +1,6 @@
 //! Which of Herzbar's own threads use the CPU (build 99; 94 idled at 3.6 % of a core in lucent.exe itself, and
 //! guessing which loop is not measuring). `lucent://diag/threads` samples every thread of this process twice,
-//! 10 s apart, and writes `%APPDATA%\lucent\threads.txt`: busiest first, with each thread's name (Rust threads are
+//! 10 s apart, and writes `%APPDATA%\herzbar\threads.txt`: busiest first, with each thread's name (Rust threads are
 //! named, e.g. `lucent-hittest`; WebView2 and system threads show as « unnamed »).
 
 use std::collections::HashMap;
@@ -119,8 +119,7 @@ pub fn report() -> Result<String, String> {
     for (name, n) in calls.iter().take(30) {
         text.push_str(&format!("  {n:5}  {name}\n"));
     }
-    let dir = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("lucent")).ok_or("no APPDATA")?;
-    let path = dir.join("threads.txt");
+    let path = crate::storage::db::data_dir().join("threads.txt");
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().into_owned())
 }

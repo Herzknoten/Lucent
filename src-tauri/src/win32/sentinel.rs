@@ -28,6 +28,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST, PostMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_APP,
 };
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification};
+use windows::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
+use windows::Win32::UI::WindowsAndMessaging::{WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_LOGON, WTS_SESSION_UNLOCK};
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification, UnregisterPowerSettingNotification};
 
 use super::brightness;
@@ -673,8 +676,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if setting.PowerSetting == brightness::VIDEO_CURRENT_BRIGHTNESS && setting.DataLength >= 4 {
                 let value = unsafe { std::ptr::read_unaligned(setting.Data.as_ptr() as *const u32) };
                 dispatch(SentinelEvent::BrightnessChanged(value.min(100)));
+            } else if setting.PowerSetting == GUID_SESSION_DISPLAY_STATUS && setting.DataLength >= 4 {
+                super::presence::display_status(unsafe { std::ptr::read_unaligned(setting.Data.as_ptr() as *const u32) });
             }
             LRESULT(1)
+        }
+        WM_WTSSESSION_CHANGE => {
+            match wparam.0 as u32 {
+                WTS_SESSION_LOCK => super::presence::session_locked(true),
+                WTS_SESSION_UNLOCK | WTS_SESSION_LOGON => super::presence::session_locked(false),
+                _ => {}
+            }
+            LRESULT(0)
         }
         WM_CLOSE => {
             taskbar::restore();
@@ -855,6 +868,10 @@ pub fn start(callback: Callback) {
             super::appbar::sync();
             // Laptop panel brightness pushed by Windows (Fn keys): no polling. Desktops never send it.
             let brightness_note = RegisterPowerSettingNotification(HANDLE(hwnd.0), &brightness::VIDEO_CURRENT_BRIGHTNESS, DEVICE_NOTIFY_WINDOW_HANDLE).ok();
+            // Lock and display-off, for the loops that rest while nobody can see the bar (presence.rs). A failed
+            // registration only means never counting as away.
+            let display_note = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_SESSION_DISPLAY_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE).ok();
+            let session_note = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok();
 
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -862,8 +879,11 @@ pub fn start(callback: Callback) {
                 DispatchMessageW(&msg);
             }
             // `stop` (app exit): the hook, the hotkey and the window are released on this thread.
-            if let Some(note) = brightness_note {
+            for note in [brightness_note, display_note].into_iter().flatten() {
                 let _ = UnregisterPowerSettingNotification(note);
+            }
+            if session_note {
+                let _ = WTSUnRegisterSessionNotification(hwnd);
             }
             if !hook.is_invalid() {
                 let _ = UnhookWinEvent(hook);

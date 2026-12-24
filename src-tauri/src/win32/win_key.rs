@@ -715,7 +715,7 @@ fn async_win() -> String {
 }
 
 // ------------------------------------------------------------------------------------------------ winkey.log
-// Build 110 diagnostic: the helper's own log, %APPDATA%\lucent\winkey.log. The hook only pushes a line to a buffer
+// Build 110 diagnostic: the helper's own log, %APPDATA%\herzbar\winkey.log. The hook only pushes a line to a buffer
 // (a low-level hook must answer fast); a thread writes it out every 300 ms.
 
 static WLOG: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
@@ -730,7 +730,7 @@ fn wlog(text: String) {
 fn wlog_start() {
     let _ = std::thread::Builder::new().name("lucent-winkey-log".into()).spawn(|| {
         use std::io::Write;
-        let Some(path) = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("lucent").join("winkey.log")) else { return };
+        let path = crate::storage::db::data_dir().join("winkey.log");
         loop {
             std::thread::sleep(std::time::Duration::from_millis(300));
             let lines: Vec<String> = std::mem::take(&mut *WLOG.lock());

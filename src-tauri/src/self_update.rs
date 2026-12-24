@@ -52,7 +52,7 @@ pub fn state() -> UpdateState {
 }
 
 /// Every change is also written where the helper session can read it (2026-12-12: quiet mode failed with no trace):
-/// `%APPDATA%\lucent\quiet-update.json` (the state now) and a line in exit.log when the kind of state changes.
+/// `%APPDATA%\herzbar\quiet-update.json` (the state now) and a line in exit.log when the kind of state changes.
 fn set(app: &AppHandle, next: UpdateState) {
     let changed = std::mem::discriminant(&*STATE.lock()) != std::mem::discriminant(&next) || matches!(next, UpdateState::Failed { .. });
     *STATE.lock() = next.clone();
@@ -205,10 +205,8 @@ fn check(app: &AppHandle) {
         }
     };
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let log = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"lucent\quiet-update.log"));
-    if let Some(log) = &log {
-        let _ = std::fs::write(log, format!("{text}\n--- stderr ---\n{}", String::from_utf8_lossy(&out.stderr)));
-    }
+    let log = crate::storage::db::data_dir().join("quiet-update.log");
+    let _ = std::fs::write(log, format!("{text}\n--- stderr ---\n{}", String::from_utf8_lossy(&out.stderr)));
     match (out.status.success(), setup_from_output(&text)) {
         (true, Some(setup)) => {
             crate::win32::exit_log(&format!("quiet update ready: {version}"));
@@ -221,7 +219,7 @@ fn check(app: &AppHandle) {
                 text.lines().rev().find(|l| l.contains("FAILED") || l.starts_with("TAURI_EXIT") || l.starts_with("NO_FRESH")).unwrap_or("the build failed").to_string()
             };
             crate::win32::exit_log(&format!("quiet update failed: {why}"));
-            set(app, UpdateState::Failed { reason: format!("{why} (log: %APPDATA%\\lucent\\quiet-update.log)") });
+            set(app, UpdateState::Failed { reason: format!("{why} (log: %APPDATA%\\herzbar\\quiet-update.log)") });
         }
     }
 }
