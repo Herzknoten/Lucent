@@ -8,6 +8,8 @@
 //! inactive; Windows 11's DWMWA_SYSTEMBACKDROP_TYPE turns flat when its window is not the active one, and this window
 //! never is. With « Transparency effects » off in Windows, it falls back to a solid dark fill, as the taskbar does.
 
+use std::time::{Duration, Instant};
+
 use tauri::{AppHandle, Emitter, WebviewWindow};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -180,14 +182,46 @@ fn hide(slot: &mut Slot) {
     slot.placed = None;
 }
 
-/// Follows each dock ten times a second (a few window queries, no drawing): moves with it, hides with it (fullscreen
-/// app, auto-hide, Mode Clear, a monitor gone), goes back under it when another topmost window came between them.
+/// Something may have moved the bars or the windows around them: the keeper follows at its fast pace again.
+static WAKE: (parking_lot::Mutex<bool>, parking_lot::Condvar) = (parking_lot::Mutex::new(false), parking_lot::Condvar::new());
+
+pub fn wake() {
+    *WAKE.0.lock() = true;
+    WAKE.1.notify_one();
+}
+
+const FAST: Duration = Duration::from_millis(100);
+/// Nothing was due for `CALM_AFTER`.
+const CALM: Duration = Duration::from_millis(300);
+const CALM_AFTER: Duration = Duration::from_secs(5);
+/// No bar wants acrylic (another theme, every bar slid away): `set` wakes the keeper, this is only a fallback.
+const UNUSED: Duration = Duration::from_secs(10);
+const AWAY: Duration = Duration::from_secs(2);
+
+/// Follows each dock up to ten times a second (a few window queries, no drawing): moves with it, hides with it
+/// (fullscreen app, auto-hide, Mode Clear, a monitor gone), goes back under it when another topmost window came
+/// between them. Slower while nothing happens (see `wake`).
 fn start_keeper(app: &AppHandle) {
     static STARTED: std::sync::Once = std::sync::Once::new();
     let app = app.clone();
     STARTED.call_once(move || {
+        let mut busy_until = Instant::now() + CALM_AFTER;
         let _ = std::thread::Builder::new().name("lucent-backdrop".into()).spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            if super::window_manager::nobody_here() {
+                super::presence::pause(FAST, AWAY);
+                busy_until = Instant::now() + CALM_AFTER;
+            } else if Instant::now() < busy_until {
+                std::thread::sleep(FAST);
+            } else {
+                let wanted = SLOTS.lock().iter().any(|(_, slot)| slot.want.is_some());
+                let mut woken = WAKE.0.lock();
+                if !*woken {
+                    let _ = WAKE.1.wait_for(&mut woken, if wanted { CALM } else { UNUSED });
+                }
+                if std::mem::take(&mut *woken) {
+                    busy_until = Instant::now() + CALM_AFTER;
+                }
+            }
             // Read-only queries here; moving or hiding a window happens on the main thread that owns it (a
             // cross-thread SetWindowPos waits for that thread, which may itself be waiting for this lock).
             // While DWM is fragile (after a resume, unlock or dwm restart) the acrylic is only ever hidden, never
@@ -200,7 +234,9 @@ fn start_keeper(app: &AppHandle) {
             if HELD.swap(held, std::sync::atomic::Ordering::Relaxed) != held {
                 let _ = app.emit("backdrop:held", held);
             }
-            if SLOTS.lock().iter().any(|(dock, slot)| due(*dock, slot)) {
+            let any_due = SLOTS.lock().iter().any(|(dock, slot)| due(*dock, slot));
+            if any_due {
+                busy_until = Instant::now() + CALM_AFTER;
                 let _ = app.run_on_main_thread(move || {
                     let quiet = super::dwm_guard::quiet();
                     for (dock, slot) in SLOTS.lock().iter_mut() {
@@ -285,5 +321,6 @@ pub fn set(app: &AppHandle, dock: &WebviewWindow, rect: Option<[f64; 4]>, css_wi
         let slot = &mut slots[index].1;
         slot.want = want;
         update(dock, slot);
+        wake();
     });
 }

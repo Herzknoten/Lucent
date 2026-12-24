@@ -345,6 +345,7 @@ fn place(window: &WebviewWindow, g: MonitorRect) {
     crate::win32::dwm_guard::trace("dock set_position+set_size", window.hwnd().map(|h| h.0 as isize).unwrap_or(0));
     let _ = window.set_size(PhysicalSize::new(g.width, g.height));
     let _ = window.set_position(PhysicalPosition::new(g.x, g.y));
+    super::backdrop::wake();
 }
 
 /// A left / right dock is this much thicker than the horizontal bar (`SIDE_SCALE` in DockContainer.tsx).
@@ -1194,6 +1195,7 @@ pub fn show_no_activate(window: &WebviewWindow) {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
+        super::backdrop::wake();
     }
 }
 
@@ -1203,6 +1205,7 @@ fn hide_overlay(window: &WebviewWindow) {
         unsafe {
             let _ = ShowWindow(HWND(raw.0 as *mut core::ffi::c_void), SW_HIDE);
         }
+        super::backdrop::wake();
     }
 }
 
@@ -1515,6 +1518,7 @@ static FG_WAKE: Lazy<(Mutex<bool>, Condvar)> = Lazy::new(|| (Mutex::new(false), 
 /// Called from the WinEvent hook: re-evaluate fullscreen immediately instead of on the next tick.
 pub fn notify_foreground_changed() {
     notify_windows_changed();
+    super::backdrop::wake();
     let (lock, cvar) = &*FG_WAKE;
     *lock.lock() = true;
     cvar.notify_one();
