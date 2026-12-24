@@ -372,6 +372,11 @@ fn any_subscriber() -> bool {
 }
 
 struct Meters {
+    /// The default devices these meters belong to (empty: there is none).
+    out_id: String,
+    in_id: String,
+    /// Something could not be opened or stopped answering: open everything again at the next look.
+    broken: bool,
     output: Option<IAudioMeterInformation>,
     input: Option<IAudioMeterInformation>,
     /// A microphone reads 0 unless something records from it: the page keeps a silent shared stream open meanwhile.
@@ -379,28 +384,17 @@ struct Meters {
     sessions: Vec<(u32, IAudioMeterInformation)>,
 }
 
-fn open_meters(e: &IMMDeviceEnumerator) -> Meters {
-    use windows::Win32::Media::Audio::{AUDCLNT_SHAREMODE_SHARED, IAudioCaptureClient, IAudioClient};
+/// The default output and microphone.
+fn default_devices(e: &IMMDeviceEnumerator) -> (Option<IMMDevice>, Option<IMMDevice>) {
+    unsafe { (e.GetDefaultAudioEndpoint(eRender, eConsole).ok(), e.GetDefaultAudioEndpoint(eCapture, eConsole).ok()) }
+}
+
+/// A meter for every session on the output. A new manager each time: one kept open does not promise to list the
+/// sessions that came after it.
+fn session_meters(out_dev: Option<&IMMDevice>) -> Vec<(u32, IAudioMeterInformation)> {
+    let mut sessions = Vec::new();
     unsafe {
-        let out_dev = e.GetDefaultAudioEndpoint(eRender, eConsole).ok();
-        let in_dev = e.GetDefaultAudioEndpoint(eCapture, eConsole).ok();
-        let output = out_dev.as_ref().and_then(|d| d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok());
-        let input = in_dev.as_ref().and_then(|d| d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok());
-        // Not on a Bluetooth microphone: an open stream forces the headset into hands-free mode (garbled playback).
-        let mic_stream = in_dev.as_ref().filter(|d| !audio::is_bluetooth(d)).and_then(|d| {
-            let client: IAudioClient = d.Activate(CLSCTX_ALL, None).ok()?;
-            let fmt = client.GetMixFormat().ok()?;
-            let ok = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2_000_000, 0, fmt, None).is_ok();
-            CoTaskMemFree(Some(fmt as *const _));
-            if !ok {
-                return None;
-            }
-            let capture: IAudioCaptureClient = client.GetService().ok()?;
-            client.Start().ok()?;
-            Some((client, capture))
-        });
-        let mut sessions = Vec::new();
-        if let Some(manager) = out_dev.as_ref().and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok()) {
+        if let Some(manager) = out_dev.and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok()) {
             if let Ok(list) = manager.GetSessionEnumerator() {
                 for i in 0..list.GetCount().unwrap_or(0) {
                     let Ok(control) = list.GetSession(i) else { continue };
@@ -412,18 +406,58 @@ fn open_meters(e: &IMMDeviceEnumerator) -> Meters {
                 }
             }
         }
-        Meters { output, input, _mic_stream: mic_stream, sessions }
+    }
+    sessions
+}
+
+fn open_meters(out_dev: Option<IMMDevice>, in_dev: Option<IMMDevice>) -> Meters {
+    use windows::Win32::Media::Audio::{AUDCLNT_SHAREMODE_SHARED, IAudioCaptureClient, IAudioClient};
+    unsafe {
+        let output = out_dev.as_ref().and_then(|d| d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok());
+        let input = in_dev.as_ref().and_then(|d| d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok());
+        // Not on a Bluetooth microphone: an open stream forces the headset into hands-free mode (garbled playback).
+        let streamed = in_dev.as_ref().filter(|d| !audio::is_bluetooth(d));
+        let mic_stream = streamed.and_then(|d| {
+            let client: IAudioClient = d.Activate(CLSCTX_ALL, None).ok()?;
+            let fmt = client.GetMixFormat().ok()?;
+            let ok = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2_000_000, 0, fmt, None).is_ok();
+            CoTaskMemFree(Some(fmt as *const _));
+            if !ok {
+                return None;
+            }
+            let capture: IAudioCaptureClient = client.GetService().ok()?;
+            client.Start().ok()?;
+            Some((client, capture))
+        });
+        Meters {
+            out_id: out_dev.as_ref().map(id_of).unwrap_or_default(),
+            in_id: in_dev.as_ref().map(id_of).unwrap_or_default(),
+            broken: (out_dev.is_some() && output.is_none()) || (in_dev.is_some() && input.is_none()) || (streamed.is_some() && mic_stream.is_none()),
+            output,
+            input,
+            _mic_stream: mic_stream,
+            sessions: session_meters(out_dev.as_ref()),
+        }
     }
 }
 
 impl Meters {
     /// Drains the silent microphone stream (its data is not used).
-    fn drain(&self) {
+    fn drain(&mut self) {
         let Some((_, capture)) = &self._mic_stream else { return };
         unsafe {
-            while capture.GetNextPacketSize().unwrap_or(0) > 0 {
+            loop {
+                match capture.GetNextPacketSize() {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(_) => {
+                        self.broken = true;
+                        break;
+                    }
+                }
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
                 if capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None).is_err() {
+                    self.broken = true;
                     break;
                 }
                 let _ = capture.ReleaseBuffer(frames);
@@ -431,15 +465,25 @@ impl Meters {
         }
     }
 
-    fn read(&self) -> Levels {
-        let peak = |m: &Option<IAudioMeterInformation>| m.as_ref().and_then(|m| unsafe { m.GetPeakValue() }.ok()).unwrap_or(0.0);
+    fn read(&mut self) -> Levels {
+        let mut failed = false;
+        let mut peak = |m: &Option<IAudioMeterInformation>| {
+            m.as_ref().map_or(0.0, |m| {
+                unsafe { m.GetPeakValue() }.unwrap_or_else(|_| {
+                    failed = true;
+                    0.0
+                })
+            })
+        };
+        let (output, input) = (peak(&self.output), peak(&self.input));
+        self.broken |= failed;
         let mut apps: HashMap<u32, f32> = HashMap::new();
         for (pid, m) in &self.sessions {
             let p = unsafe { m.GetPeakValue() }.unwrap_or(0.0);
             let slot = apps.entry(*pid).or_insert(0.0);
             *slot = slot.max(p);
         }
-        Levels { output: peak(&self.output), input: peak(&self.input), apps }
+        Levels { output, input, apps }
     }
 }
 
@@ -459,13 +503,22 @@ fn meters(app: AppHandle) {
         let mut m: Option<Meters> = None;
         let mut opened = Instant::now();
         while any_subscriber() {
-            // Sessions come and go, the default devices change: re-open every second.
+            // Sessions come and go, the default devices change: look every second. The endpoint meters and the
+            // microphone stream stay open meanwhile, unless their device changed or failed (a device that is no
+            // longer the default does not fail).
             if m.is_none() || opened.elapsed() >= Duration::from_secs(1) {
-                drop(m.take());
-                m = Some(open_meters(&e));
+                let (out_dev, in_dev) = default_devices(&e);
+                let id = |d: &Option<IMMDevice>| d.as_ref().map(id_of).unwrap_or_default();
+                match &mut m {
+                    Some(m) if !m.broken && m.out_id == id(&out_dev) && m.in_id == id(&in_dev) => m.sessions = session_meters(out_dev.as_ref()),
+                    _ => {
+                        drop(m.take());
+                        m = Some(open_meters(out_dev, in_dev));
+                    }
+                }
                 opened = Instant::now();
             }
-            if let Some(m) = &m {
+            if let Some(m) = &mut m {
                 m.drain();
                 let _ = app.emit("av:levels", m.read());
             }
