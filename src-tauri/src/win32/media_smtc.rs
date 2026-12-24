@@ -141,6 +141,8 @@ enum Change {
     Properties,
     /// Play state, timeline, which session is current.
     Other,
+    /// Herzbar moved the position itself (`seek`): look closely for a moment, as after a command.
+    Seek,
 }
 
 enum Message {
@@ -285,7 +287,8 @@ fn poll_every(l: Look) -> Duration {
         return FAST_POLL;
     }
     match l.session {
-        Some("Paused" | "Stopped" | "Closed") if l.away => SLOW_POLL,
+        // Only with events: they end this wait when it plays again, coming back does not.
+        Some("Paused" | "Stopped" | "Closed") if l.away && l.events => SLOW_POLL,
         // Liner's title fallback and crossfades are caught by looking often, not by events.
         Some(_) if l.is_liner || !l.events => FAST_POLL,
         None if !l.events => FAST_POLL,
@@ -699,7 +702,15 @@ pub fn seek(position_ms: i64) -> Result<(), String> {
         .TryChangePlaybackPositionAsync(start + position_ms.max(0) * 10_000)
         .and_then(|op| op.join())
         .map_err(|e| e.to_string())?;
-    if accepted { Ok(()) } else { Err("the media app does not support seeking".into()) }
+    if !accepted {
+        return Err("the media app does not support seeking".into());
+    }
+    // The seek bar holds the clicked place for 2.5 s only: a player that announces no timeline change must not wait
+    // for the slow poll.
+    if let Some(sender) = SENDER.get() {
+        let _ = sender.lock().send(Message::Changed(Change::Seek));
+    }
+    Ok(())
 }
 
 fn execute(manager: &GlobalSystemMediaTransportControlsSessionManager, command: MediaCommand) -> Result<(), String> {
@@ -803,6 +814,7 @@ fn run(app: AppHandle, tx: Sender<Message>, rx: Receiver<Message>) {
                     match change {
                         Change::Sessions => rewatch = true,
                         Change::Properties => poller.properties_changed(),
+                        Change::Seek => command_at = Some(Instant::now()),
                         Change::Other => {}
                     }
                     due = due_after_change(Instant::now(), last, due);
@@ -930,6 +942,7 @@ mod tests {
         // Away changes nothing while something plays; a paused player can wait.
         assert_eq!(poll_every(Look { is_liner: true, away: true, ..playing }), FAST_POLL);
         assert_eq!(poll_every(Look { session: Some("Paused"), is_liner: true, away: true, ..playing }), SLOW_POLL);
+        assert_eq!(poll_every(Look { session: Some("Paused"), away: true, events: false, ..playing }), FAST_POLL);
         // No session: Liner may still show in its window title.
         let none = Look { events: true, ..Default::default() };
         assert_eq!(poll_every(none), SLOW_POLL);
