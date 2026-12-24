@@ -1137,6 +1137,8 @@ pub fn mark_overlay_ready(app: &AppHandle, label: &str) {
     if !is_dock_label(label) && label != "toast" {
         return;
     }
+    // A reloaded page starts out thinking the bar is shown.
+    RESYNC.store(3, Ordering::SeqCst);
     {
         let mut ready = OVERLAY_READY.lock();
         if ready.iter().any(|l| l == label) {
@@ -1757,14 +1759,24 @@ fn sample_auto_hide(app: &AppHandle, dock_hwnd: HWND, edge: DockEdge) -> Option<
     Some((sample, move_to, near))
 }
 
+/// An extra dock's window handle: the one its page registered. `window.hwnd()` waits on the main thread, and the
+/// watcher asked for it up to 60 times a second per screen; only a page that has not reported yet still costs that.
+fn extra_hwnd(window: &WebviewWindow) -> Option<HWND> {
+    let known = HIT_REGIONS.lock().get(window.label()).map_or(0, |e| e.hwnd);
+    let hwnd = HWND(known as *mut core::ffi::c_void);
+    if known != 0 && unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return Some(hwnd);
+    }
+    Some(HWND(window.hwnd().ok()?.0))
+}
+
 /// Same sample for an extra dock: its own rects and its own monitor's edge (it never moves).
-fn sample_extra(window: &WebviewWindow, edge: DockEdge) -> Option<(AutoHideSample, bool)> {
-    let hwnd = HWND(window.hwnd().ok()?.0);
+fn sample_extra(label: &str, hwnd: HWND, edge: DockEdge) -> Option<(AutoHideSample, bool)> {
     let mut cursor = POINT::default();
     unsafe { GetCursorPos(&mut cursor) }.ok()?;
     let monitor = monitor_rect_of(hwnd)?;
     let rect = hwnd_rect(hwnd.0 as isize)?;
-    let (rects, held) = hit_state_of(window.label());
+    let (rects, held) = hit_state_of(label);
     let scale = super::os::dpi_for_window(hwnd).max(96) as f64 / 96.0;
     let margin = (AUTO_HIDE_MARGIN * scale).round() as i32;
     let span = if edge.vertical() { (rect.top, rect.bottom) } else { (rect.left, rect.right) };
@@ -1843,6 +1855,13 @@ pub fn first_dock_report() -> bool {
 pub fn dock_reported() -> bool {
     DOCK_REPORTED.load(Ordering::SeqCst)
 }
+
+/// Slide-state broadcasts still owed at the quick pace, to a page that just (re)loaded (`mark_overlay_ready`). Three:
+/// the first can come before the page listens. They woke every page each 5 s all day before (perf, build 236).
+static RESYNC: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const RESYNC_EVERY: Duration = Duration::from_secs(5);
+/// Otherwise only as a fallback: every change is broadcast when it happens.
+const REBROADCAST_EVERY: Duration = Duration::from_secs(60);
 
 /// A fullscreen app has the main dock hidden (Alt+Space then leaves it alone).
 static MAIN_FULLSCREEN: AtomicBool = AtomicBool::new(false);
@@ -1985,10 +2004,19 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                         }
                     }
                 }
-                if last_broadcast.elapsed() >= Duration::from_secs(5) {
-                    // Periodic re-broadcast so a reloaded webview resyncs its slide state.
+                let resync = RESYNC.load(Ordering::SeqCst) > 0;
+                if last_broadcast.elapsed() >= if resync { RESYNC_EVERY } else { REBROADCAST_EVERY } {
+                    // Re-broadcast so a reloaded webview resyncs its slide state.
                     last_broadcast = Instant::now();
+                    if resync {
+                        RESYNC.fetch_sub(1, Ordering::SeqCst);
+                    }
                     emit_hidden(&app, hidden, auto.is_hidden());
+                    for window in extra_docks(&app) {
+                        let label = window.label();
+                        let away = extra_hidden.get(label).copied().unwrap_or(false) || extra_auto.get(label).is_some_and(|m| m.is_hidden());
+                        let _ = app.emit("dock:autohide-extra", (label, away));
+                    }
                 }
 
                 let (enabled, auto_on, edge, dwell_on, desktop_only) = {
@@ -2003,17 +2031,26 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                     let app_in_front = desktop_only && !desktop_in_front(foreground_info(unsafe { GetForegroundWindow() }).as_ref());
                     fullscreen = app_in_front || (enabled && fullscreen_in_front(dock_hwnd));
                     // Each extra dock hides only for a fullscreen app on its own monitor.
-                    for window in extra_docks(&app) {
-                        let Ok(raw) = window.hwnd() else { continue };
-                        let hide = app_in_front || (enabled && fullscreen_in_front(HWND(raw.0)));
+                    let extras = extra_docks(&app);
+                    extra_hidden.retain(|label, _| extras.iter().any(|w| w.label() == label));
+                    for window in extras {
+                        let Some(hwnd) = extra_hwnd(&window) else { continue };
+                        let hide = app_in_front || (enabled && fullscreen_in_front(hwnd));
                         let was = extra_hidden.insert(window.label().to_string(), hide).unwrap_or(false);
                         if hide && !was {
                             hide_overlay(&window);
+                            // Its page listens to this event only, for either reason: it stops its timers.
+                            let _ = app.emit("dock:autohide-extra", (window.label(), true));
                         } else if !hide && (was || (foreground_changed && !super::dwm_guard::quiet())) {
                             // Re-raised on a foreground change only outside a DWM quiet period: right after a
                             // resume the foreground flips every few seconds (lock screen, shell), and each raise made
                             // the acrylic re-stack under it, a z-order churn seen in dwm-trace.log (build 110).
                             show_no_activate(&window);
+                            if was {
+                                // Still slid away if auto-hide had put it there before.
+                                let away = extra_auto.get(window.label()).is_some_and(|m| m.is_hidden());
+                                let _ = app.emit("dock:autohide-extra", (window.label(), away));
+                            }
                         }
                     }
                 }
@@ -2104,7 +2141,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                                 continue;
                             }
                             let machine = extra_auto.entry(label.clone()).or_default();
-                            let sample = if auto_on { sample_extra(&window, edge) } else { Some((AutoHideSample::default(), true)) };
+                            let sample = if auto_on { extra_hwnd(&window).and_then(|h| sample_extra(&label, h, edge)) } else { Some((AutoHideSample::default(), true)) };
                             let Some((mut s, near)) = sample else { continue };
                             s.hold |= genie && !machine.is_hidden();
                             if near || matches!(machine.phase, AutoHidePhase::Leaving(_)) {
@@ -2125,8 +2162,12 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                         // click-through, a drag that lost its pointerup) froze auto-hide, and a stuck capture kept
                         // the whole dock window eating clicks. The dock closes what it has open (hitRegions.ts).
                         let now = Instant::now();
-                        let mut docks: Vec<(String, HWND)> = vec![("dock".to_string(), dock_hwnd)];
-                        docks.extend(extra_docks(&app).iter().filter_map(|w| Some((w.label().to_string(), HWND(w.hwnd().ok()?.0)))));
+                        let mut docks: Vec<(String, HWND)> = Vec::new();
+                        // No dock holds anything (nearly always): nothing can be stale.
+                        if HIT_REGIONS.lock().iter().any(|(l, e)| is_dock_label(l) && (e.hold || e.capture_all)) {
+                            docks.push(("dock".to_string(), dock_hwnd));
+                            docks.extend(extra_docks(&app).iter().filter_map(|w| Some((w.label().to_string(), extra_hwnd(w)?))));
+                        }
                         stale.retain(|label, _| docks.iter().any(|(l, _)| l == label));
                         for (label, hwnd) in docks {
                             let idle = hold_is_idle(&label, hwnd);
