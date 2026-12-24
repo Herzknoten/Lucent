@@ -5,8 +5,8 @@
 //! hands that out later. The call reaches the first window of class `Shell_TrayWnd` as WM_COPYDATA. So on the first right
 //! click on an app `tray_icons::tray_host` does not know, a hidden window of that class stands in front of Explorer's
 //! for a second or two, passes everything on, and asks that one app to register again (« TaskbarCreated », which
-//! Windows itself also sends when the main display's scale changes). What it said is remembered per app. Nothing here
-//! runs otherwise, no process is opened or read, tooltips are skipped, and it never starts while a game or a fullscreen
+//! Windows itself also sends when the main display's scale changes). What it said is remembered per app. While
+//! `tray_live` listens for icon changes (build 236) its window is that one, and no second is opened. No process is opened or read, tooltips are skipped, and it never starts while a game or a fullscreen
 //! app is open (Richard's condition, because of anti-cheat).
 
 use std::collections::{HashMap, HashSet};
@@ -82,7 +82,16 @@ static LIVE: Lazy<Mutex<HashMap<String, isize>>> = Lazy::new(|| Mutex::new(HashM
 /// Processes that were asked once already: an app that does not answer is not asked on every click.
 static ASKED: Lazy<Mutex<HashSet<u32>>> = Lazy::new(|| Mutex::new(HashSet::new()));
 
+/// Learned but not yet seen to open a menu: used again on the next click, never written to the file.
+static UNSURE: Lazy<Mutex<HashMap<String, Learned>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+pub fn keep(key: &str, hwnd: HWND, learned: Learned) {
+    LIVE.lock().insert(key.to_string(), hwnd.0 as isize);
+    UNSURE.lock().insert(key.to_string(), learned);
+}
+
 pub fn remember(key: &str, hwnd: HWND, learned: Learned) {
+    UNSURE.lock().remove(key);
     LIVE.lock().insert(key.to_string(), hwnd.0 as isize);
     let mut known = KNOWN.lock();
     if known.get(key) == Some(&learned) || (known.len() >= 200 && !known.contains_key(key)) {
@@ -97,7 +106,8 @@ pub fn remember(key: &str, hwnd: HWND, learned: Learned) {
 /// The icon window of a remembered app. After a restart of the app its class finds it, when exactly one window has it;
 /// otherwise the app is asked again.
 pub fn known(key: &str, pids: &HashSet<u32>) -> Option<(HWND, Learned)> {
-    let learned = KNOWN.lock().get(key).cloned()?;
+    let sure = KNOWN.lock().get(key).cloned();
+    let learned = sure.or_else(|| UNSURE.lock().get(key).cloned())?;
     let fits = |h: HWND| pids.contains(&apps_enum::window_pid(h)) && class_of(h) == learned.class;
     if let Some(h) = LIVE.lock().get(key).map(|h| HWND(*h as *mut _)).filter(|h| fits(*h)) {
         return Some((h, learned));
@@ -149,8 +159,8 @@ fn fullscreen_window() -> Option<String> {
     top_level().into_iter().find(|h| covers(*h)).map(class_of)
 }
 
-/// Why nothing may be asked right now.
-fn blocked() -> Option<String> {
+/// Whether a fullscreen app is open right now.
+pub(super) fn fullscreen() -> Option<String> {
     // Not known counts as busy.
     let state = unsafe { SHQueryUserNotificationState() }.unwrap_or(QUNS_BUSY);
     if [QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE].contains(&state) {
@@ -158,6 +168,26 @@ fn blocked() -> Option<String> {
     }
     if let Some(class) = fullscreen_window() {
         return Some(format!("a fullscreen app is open ({class})"));
+    }
+    None
+}
+
+/// Whether a game is among these new processes.
+pub(super) fn games_among(pids: &[u32]) -> bool {
+    let paths: Vec<(u32, Option<String>)> = pids.iter().map(|p| (*p, apps_enum::process_image_path(*p))).collect();
+    // A protected process hides its path, not its name.
+    let names = if paths.iter().any(|(_, path)| path.is_none()) { exe_names() } else { Vec::new() };
+    paths.into_iter().any(|(pid, path)| {
+        let path = path.unwrap_or_default().to_ascii_lowercase();
+        let exe = names.iter().find(|(p, _)| *p == pid).map_or_else(|| path.rsplit('\\').next().unwrap_or("").to_string(), |(_, n)| n.clone());
+        is_game(&exe, &path)
+    })
+}
+
+/// Why nothing may be asked right now.
+pub(super) fn blocked() -> Option<String> {
+    if let Some(why) = fullscreen() {
+        return Some(why);
     }
     let procs = exe_names();
     if procs.is_empty() {
@@ -213,7 +243,7 @@ static REAL: AtomicIsize = AtomicIsize::new(0);
 static TARGET: Lazy<Mutex<HashSet<u32>>> = Lazy::new(|| Mutex::new(HashSet::new()));
 static NOTES: Mutex<Vec<Note>> = Mutex::new(Vec::new());
 /// One stand-in at a time.
-static BUSY: Mutex<()> = Mutex::new(());
+pub(super) static BUSY: Mutex<()> = Mutex::new(());
 
 fn hand_on(msg: u32, w: WPARAM, l: LPARAM) -> usize {
     let mut answer = 0usize;
@@ -226,16 +256,20 @@ unsafe extern "system" fn stand_in(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     if msg == WM_COPYDATA && l.0 != 0 {
         let cds = unsafe { &*(l.0 as *const COPYDATASTRUCT) };
         let data: &[u8] = if cds.dwData == 1 && !cds.lpData.is_null() { unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) } } else { &[] };
-        let note = parse(data).filter(|n| TARGET.lock().contains(&apps_enum::window_pid(HWND(n.hwnd as usize as *mut _))));
+        let note = parse(data);
+        let pid = note.map_or(0, |n| apps_enum::window_pid(HWND(n.hwnd as usize as *mut _)));
+        let target = pid != 0 && TARGET.lock().contains(&pid);
         let answer = hand_on(msg, w, l);
         let Some(note) = note else { return LRESULT(answer as isize) };
-        {
+        let again = note.call == NIM_ADD && answer == 0 && (target || super::tray_live::asked(pid));
+        super::tray_live::heard(data, answer != 0 || again);
+        if target {
             let mut notes = NOTES.lock();
             if notes.len() < 200 {
                 notes.push(note);
             }
         }
-        if note.call == NIM_ADD && answer == 0 {
+        if again {
             // Explorer still has this icon, so it refuses the second « add », and some apps then stop before they say
             // their version. The same data as a change: accepted means the icon is there, which is what the app asked.
             let mut again = data.to_vec();
@@ -247,14 +281,15 @@ unsafe extern "system" fn stand_in(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     }
     match msg {
         WM_CLOSE => LRESULT(0),
-        _ if msg == WM_COMMAND || msg >= WM_USER => LRESULT(hand_on(msg, w, l) as isize),
+        // Not the registered ones (0xC000 and up): those are sent to every window, so Explorer has its own copy.
+        _ if msg == WM_COMMAND || (WM_USER..0xC000).contains(&msg) => LRESULT(hand_on(msg, w, l) as isize),
         _ => unsafe { DefWindowProcW(hwnd, msg, w, l) },
     }
 }
 
 /// Ask the app (`pids`) for its icon: its window and what it answers to. Takes at most `LONGEST`.
 pub fn learn(pids: &HashSet<u32>) -> Result<(HWND, Learned), String> {
-    let Some(_one) = BUSY.try_lock() else { return Err("another app is being asked".into()) };
+    let Some(_one) = BUSY.try_lock_for(Duration::from_millis(300)) else { return Err("another app is being asked".into()) };
     if pids.iter().all(|p| ASKED.lock().contains(p)) {
         return Err("asked before".into());
     }
@@ -262,16 +297,17 @@ pub fn learn(pids: &HashSet<u32>) -> Result<(HWND, Learned), String> {
         return Err(why);
     }
     let real = taskbar::explorer_tray().ok_or("no Explorer tray")?;
-    if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok() != Some(real) {
+    let standing = super::tray_live::standing();
+    if !standing && unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok() != Some(real) {
         return Err("another program stands in for the tray".into());
     }
     ASKED.lock().extend(pids);
-    REAL.store(real.0 as isize, Ordering::SeqCst);
     *TARGET.lock() = pids.clone();
     NOTES.lock().clear();
     let windows: Vec<isize> = top_level().into_iter().filter(|h| pids.contains(&apps_enum::window_pid(*h))).map(|h| h.0 as isize).collect();
     // Its own thread: the window and its message loop end with it, whatever happens.
-    let ran = std::thread::Builder::new().name("lucent-tray-learn".into()).spawn(move || listen(&windows)).ok().and_then(|t| t.join().ok()).unwrap_or(false);
+    let real = real.0 as isize;
+    let ran = std::thread::Builder::new().name("lucent-tray-learn".into()).spawn(move || if standing { ask_and_wait(&windows, None) } else { listen(real, &windows) }).ok().and_then(|t| t.join().ok()).unwrap_or(false);
     let picked = pick(&NOTES.lock());
     TARGET.lock().clear();
     if !ran {
@@ -282,19 +318,45 @@ pub fn learn(pids: &HashSet<u32>) -> Result<(HWND, Learned), String> {
     Ok((hwnd, Learned { class: class_of(hwnd), uid, callback, version }))
 }
 
-fn listen(ask: &[isize]) -> bool {
+/// The window in front of Explorer's (`real`), on the calling thread, which must pump its messages. Holds `BUSY`.
+pub(super) fn open_window(real: HWND) -> Option<HWND> {
+    REAL.store(real.0 as isize, Ordering::SeqCst);
     unsafe {
-        let Ok(module) = GetModuleHandleW(None) else { return false };
+        let module = GetModuleHandleW(None).ok()?;
         let class = WNDCLASSW { lpfnWndProc: Some(stand_in), hInstance: module.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&class);
         let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        let Ok(hwnd) = CreateWindowExW(ex, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None) else { return false };
+        let hwnd = CreateWindowExW(ex, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None).ok()?;
         // Apps with fewer rights (sandboxed ones) reach Explorer's window, so they must reach this one too.
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
-        let raise = || {
-            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        };
-        raise();
+        raise(hwnd);
+        Some(hwnd)
+    }
+}
+
+pub(super) fn raise(hwnd: HWND) {
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+}
+
+pub(super) fn close_window(hwnd: HWND) {
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+        if let Ok(module) = GetModuleHandleW(None) {
+            let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(module.into()));
+        }
+    }
+}
+
+fn listen(real: isize, ask: &[isize]) -> bool {
+    let Some(hwnd) = open_window(HWND(real as *mut _)) else { return false };
+    let ran = ask_and_wait(ask, Some(hwnd));
+    close_window(hwnd);
+    ran
+}
+
+/// Asks and waits for the answer; `own`: this thread's window, kept in front and served meanwhile.
+fn ask_and_wait(ask: &[isize], own: Option<HWND>) -> bool {
+    unsafe {
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
         for h in ask {
             let _ = PostMessageW(Some(HWND(*h as *mut _)), created, WPARAM(0), LPARAM(0));
@@ -308,16 +370,14 @@ fn listen(ask: &[isize]) -> bool {
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 DispatchMessageW(&m);
             }
-            if raised.elapsed() > Duration::from_millis(100) {
-                raise();
+            if let Some(hwnd) = own.filter(|_| raised.elapsed() > Duration::from_millis(100)) {
+                raise(hwnd);
                 raised = Instant::now();
             }
             if heard.is_none() && pick(&NOTES.lock()).is_some() {
                 heard = Some(Instant::now());
             }
         }
-        let _ = DestroyWindow(hwnd);
-        let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(module.into()));
         true
     }
 }
@@ -343,7 +403,7 @@ fn exe_names() -> Vec<(u32, String)> {
     out
 }
 
-fn top_level() -> Vec<HWND> {
+pub(super) fn top_level() -> Vec<HWND> {
     unsafe extern "system" fn cb(hwnd: HWND, l: LPARAM) -> BOOL {
         unsafe { &mut *(l.0 as *mut Vec<HWND>) }.push(hwnd);
         BOOL(1)

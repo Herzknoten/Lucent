@@ -724,7 +724,8 @@ pub async fn set_app_mute(pid: u32, muted: bool) -> Result<Vec<AppAudio>, String
 // ---------------------------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn get_tray_icons() -> Result<Vec<TrayIcon>, String> {
+pub async fn get_tray_icons(app: AppHandle) -> Result<Vec<TrayIcon>, String> {
+    crate::win32::tray_live::start(&app);
     blocking(|| Ok(tray_icons::list())).await
 }
 

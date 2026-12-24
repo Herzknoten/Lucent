@@ -590,8 +590,10 @@ export interface TrayIcon {
   exe: string;
   /** `settings.trayPinned` key: the exe without a Store app's version folder (backend `stable_key`). */
   key?: string;
-  /** PNG data URL. */
+  /** PNG data URL: what the app shows right now when Herzbar heard it, else its exe's icon. */
   iconPng: string | null;
+  /** The hover text Windows would show right now, once the app said one (build 236). */
+  tip?: string | null;
   isHiddenOverflow: boolean;
   /** False: Herzbar does not close it (anti-cheat). Absent before build 229. */
   canQuit?: boolean;

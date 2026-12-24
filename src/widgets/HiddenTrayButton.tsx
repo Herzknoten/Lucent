@@ -214,14 +214,14 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
   const [error, setError] = useState<string | null>(null);
   // Viewport coordinates: the name lives in a portal above the card, so the card never clips it (a single row
   // of icons left no room below a top-row icon) and never scrolls sideways under a long one.
-  const [tip, setTip] = useState<{ name: string; x: number; y: number; below: boolean } | null>(null);
+  const [tip, setTip] = useState<{ id: string; x: number; y: number; below: boolean } | null>(null);
   const tipRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     const el = tipRef.current;
     if (!el || !tip) return;
     const max = Math.max(8, window.innerWidth - el.offsetWidth - 8);
     el.style.left = `${Math.min(max, Math.max(8, tip.x - el.offsetWidth / 2))}px`;
-  }, [tip]);
+  }, [tip, listed]);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -234,8 +234,9 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
     return ipc
       .getTrayIcons()
       .then((list) => {
-        lastIcons = list;
-        setIcons(list);
+        // The same answer (nearly always) draws nothing again.
+        if (JSON.stringify(lastIcons) !== JSON.stringify(list)) lastIcons = list;
+        setIcons(lastIcons);
         setLoaded(true);
       })
       .catch((e) => setError(errorMessage(e)));
@@ -247,6 +248,15 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
     if (preview) return;
     void load();
   }, [preview, load]);
+  // An app changed its own icon or text (Awake: gray when off, blue when on, the time left).
+  useEffect(() => {
+    if (preview) return;
+    return subscribe("tray:live", ({ exe, tip, iconPng }) => {
+      if (!lastIcons.some((i) => i.exe.toLowerCase() === exe)) return;
+      lastIcons = lastIcons.map((i) => (i.exe.toLowerCase() === exe ? { ...i, tip, iconPng: iconPng ?? i.iconPng } : i));
+      setIcons(lastIcons);
+    });
+  }, [preview]);
   const hasPinned = pinned.length > 0;
   useEffect(() => {
     if (preview || (!open && !hasPinned)) return;
@@ -406,10 +416,12 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
     if (dragRef.current?.active) return;
     const r = e.currentTarget.getBoundingClientRect();
     // Above the icon, unless the window's top edge is too close (36 px = the name + its 9 px gap).
-    const below = r.top < 36;
-    setTip({ name: icon.name, x: r.left + r.width / 2, y: below ? r.bottom : r.top, below });
+    const below = r.top < 36 + 16 * ((icon.tip ?? "").split("\n").length - 1);
+    setTip({ id: icon.id, x: r.left + r.width / 2, y: below ? r.bottom : r.top, below });
   };
   const dragging = drag?.active ? trayKey(drag.icon) : null;
+  // Read from the list, so a countdown runs on while the pointer rests on its icon.
+  const tipIcon = tip && list.find((i) => i.id === tip.id);
 
   return (
     <div className={`flex h-full shrink-0 items-center gap-[var(--lb-gap,6px)] ${vertical ? "flex-col" : ""}`}>
@@ -516,13 +528,6 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
               Drag an icon onto the bar to pin it
             </div>
           )}
-          {tip &&
-            createPortal(
-              <div ref={tipRef} data-testid="tray-tooltip" className="lb-tray-tip" data-below={tip.below ? "" : undefined} style={{ top: tip.y }}>
-                {tip.name}
-              </div>,
-              document.body,
-            )}
         </div>
         {usb.drives && usb.drives.length > 0 && (
           <div data-testid="tray-usb" className="mt-1.5 border-t px-1 pt-1.5" style={{ borderColor: "var(--lb-track)" }}>
@@ -532,6 +537,14 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
           </div>
         )}
       </Popover>
+      {tip &&
+        tipIcon &&
+        createPortal(
+          <div ref={tipRef} data-testid="tray-tooltip" className="lb-tray-tip" data-below={tip.below ? "" : undefined} style={{ top: tip.y, whiteSpace: "pre" }}>
+            {tipIcon.tip || tipIcon.name}
+          </div>,
+          document.body,
+        )}
       {drag?.active &&
         createPortal(
           <div data-testid="tray-drag-ghost" className="pointer-events-none fixed z-[200]" style={{ left: drag.x - 12, top: drag.y - 12, filter: "drop-shadow(0 4px 10px rgba(0,0,0,.5))" }}>

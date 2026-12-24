@@ -52,6 +52,7 @@ pub mod tasks;
 pub mod taskbar;
 pub mod tray_icons;
 pub mod tray_learn;
+pub mod tray_live;
 pub mod uninstall;
 pub mod usb;
 pub mod window_previews;

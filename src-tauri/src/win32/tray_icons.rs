@@ -15,7 +15,7 @@
 //!    it exits, so an app seen for the very first time joins the list after the next sign-in.
 //!    Herzbar never reads another process's memory: registry, process list and UIA only.
 //!
-//! Icons: the executable's (SHGetFileInfo, bounded LRU), else one of the app's window icons
+//! Icons: what the app shows right now when `tray_live` heard it, else the executable's (SHGetFileInfo, bounded LRU), else one of the app's window icons
 //! (WM_GETICON / GCLP_HICON), else the shell's `IconSnapshot`; with none the dock draws a fallback
 //! glyph; an item is never dropped for lack of an icon.
 //!
@@ -92,6 +92,8 @@ pub struct TrayIcon {
     pub key: String,
     /// PNG data URL; None = the dock draws its fallback glyph.
     pub icon_png: Option<String>,
+    /// What Windows shows on hover right now, when the app said it since `tray_live` listens.
+    pub tip: Option<String>,
     /// Lives in the "hidden icons" overflow rather than on the taskbar.
     pub is_hidden_overflow: bool,
     /// Anti-cheat programs are never closed from here (Richard, 2026-12-22).
@@ -377,15 +379,18 @@ fn read_notify_settings() -> Vec<Entry> {
     out
 }
 
-/// (pid, lower-cased image path) of every process we can query.
-fn processes() -> Vec<(u32, String)> {
+/// (pid, lower-cased image path) of every process we can query, or of those with one of these file names (lower case):
+/// opening all of them was most of a refresh.
+fn processes(named: Option<&HashSet<String>>) -> Vec<(u32, String)> {
     let mut out = Vec::new();
     unsafe {
         if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
             let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
             let mut ok = Process32FirstW(snap, &mut entry).is_ok();
             while ok {
-                if let Some(path) = apps_enum::process_image_path(entry.th32ProcessID) {
+                let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+                let wanted = named.is_none_or(|n| n.contains(&from_wide(&entry.szExeFile[..len]).to_ascii_lowercase()));
+                if let Some(path) = wanted.then(|| apps_enum::process_image_path(entry.th32ProcessID)).flatten() {
                     out.push((entry.th32ProcessID, path.to_ascii_lowercase()));
                 }
                 ok = Process32NextW(snap, &mut entry).is_ok();
@@ -396,22 +401,12 @@ fn processes() -> Vec<(u32, String)> {
     out
 }
 
-static RUNNING: Lazy<Mutex<Option<(Instant, Vec<(u32, String)>)>>> = Lazy::new(|| Mutex::new(None));
-
-/// `processes()` cached for 2 s (the popup refreshes while open).
-fn running() -> Vec<(u32, String)> {
-    if let Some((at, list)) = RUNNING.lock().as_ref() {
-        if at.elapsed() < Duration::from_secs(2) {
-            return list.clone();
-        }
-    }
-    let list = processes();
-    *RUNNING.lock() = Some((Instant::now(), list.clone()));
-    list
+fn file_names<'a>(exes: impl IntoIterator<Item = &'a str>) -> HashSet<String> {
+    exes.into_iter().map(|e| e.rsplit('\\').next().unwrap_or(e).to_ascii_lowercase()).collect()
 }
 
 fn pids_of(exe_lower: &str) -> Vec<u32> {
-    processes().into_iter().filter(|(_, p)| p == exe_lower).map(|(pid, _)| pid).collect()
+    processes(Some(&file_names([exe_lower]))).into_iter().filter(|(_, p)| p == exe_lower).map(|(pid, _)| pid).collect()
 }
 
 fn own_exe() -> String {
@@ -454,16 +449,20 @@ fn remember_name(exe: &str, name: &str) {
     }
 }
 
-fn live_entries() -> Vec<Entry> {
-    let running: HashSet<String> = running().into_iter().map(|(_, p)| p).collect();
+/// The entries whose app runs, and those apps' processes.
+fn live_entries() -> (Vec<Entry>, Vec<(u32, String)>) {
+    let entries = read_entries();
+    let procs = processes(Some(&file_names(entries.iter().map(|e| e.exe.as_str()))));
+    let running: HashSet<&str> = procs.iter().map(|(_, p)| p.as_str()).collect();
     let mut seen = HashSet::new();
-    read_entries()
+    let live = entries
         .into_iter()
         .filter(|e| {
             let lower = e.exe.to_ascii_lowercase();
-            running.contains(&lower) && !is_shell_owned(&lower) && seen.insert(lower)
+            running.contains(lower.as_str()) && !is_shell_owned(&lower) && seen.insert(lower)
         })
-        .collect()
+        .collect();
+    (live, procs)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -479,12 +478,14 @@ fn window_icon_of(pids: &HashSet<u32>) -> Option<String> {
 }
 
 pub fn list() -> Vec<TrayIcon> {
-    let entries = live_entries();
+    let (entries, procs) = live_entries();
     // Live UIA names when Windows already exposes the tray (never revealed for this).
-    if let Ok(Some((names, complete))) = on_uia_thread(exposed_tray_names) {
-        reconcile(&entries, &names, complete);
+    let exposed = overflow_window().is_some() || super::taskbar::explorer_tray().is_some_and(|t| unsafe { IsWindowVisible(t) }.as_bool());
+    if exposed {
+        if let Ok(Some((names, complete))) = on_uia_thread(exposed_tray_names) {
+            reconcile(&entries, &names, complete);
+        }
     }
-    let procs = running();
     let pids = |exe_lower: &str| procs.iter().filter(|(_, p)| p == exe_lower).map(|(pid, _)| *pid).collect::<HashSet<u32>>();
     let own = own_exe();
     let seen = SEEN_NAMES.lock().clone();
@@ -501,11 +502,13 @@ pub fn list() -> Vec<TrayIcon> {
             .find(|(exe, _)| *exe == lower)
             .map(|(_, n)| n.clone())
             .unwrap_or_else(|| candidates_for(&e.exe, &e.tooltip).into_iter().next().unwrap_or_default());
-        let icon_png = apps_enum::icon_data_url(&e.exe)
+        let live = super::tray_live::look(&lower);
+        let icon_png = live.icon_png
+            .or_else(|| apps_enum::icon_data_url(&e.exe))
             .or_else(|| window_icon_of(&pids(&lower)))
             .or_else(|| e.snapshot.as_ref().map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))));
         let key = if e.exe.is_empty() { String::new() } else { super::app_search::stable_key(&e.exe) };
-        out.push(TrayIcon { id: e.id, name: clean_name(&name), is_self: lower == own, can_quit: !super::tray_learn::is_anti_cheat(&e.exe), exe: e.exe, key, icon_png, is_hidden_overflow: !e.promoted });
+        out.push(TrayIcon { id: e.id, name: clean_name(&name), is_self: lower == own, can_quit: !super::tray_learn::is_anti_cheat(&e.exe), exe: e.exe, key, icon_png, tip: live.tip, is_hidden_overflow: !e.promoted });
     }
     by_app(out, |i| apps_enum::friendly_name(&i.exe))
 }
@@ -857,12 +860,13 @@ fn post_tray_click(pids: &HashSet<u32>, menu: bool) -> Option<Vec<isize>> {
     }
     let messages = if menu { tray_menu_messages(host, cursor.x, cursor.y) } else { tray_click_messages(host, cursor.x, cursor.y) };
     let to = if host == TrayHost::Walk { ctx.walk } else { vec![hwnd] };
-    deliver(pids, hwnd, &to, &messages, menu)
+    deliver(pids, hwnd, &to, &messages, menu, CLICK_ANSWER)
 }
 
+const CLICK_ANSWER: Duration = Duration::from_millis(900);
+
 /// Post `messages` to the windows `to` and wait for the app to show something: its new windows, None when nothing came.
-fn deliver(pids: &HashSet<u32>, hwnd: HWND, to: &[HWND], messages: &[(u32, usize, isize)], menu: bool) -> Option<Vec<isize>> {
-    const CLICK_ANSWER: Duration = Duration::from_millis(900);
+fn deliver(pids: &HashSet<u32>, hwnd: HWND, to: &[HWND], messages: &[(u32, usize, isize)], menu: bool, max: Duration) -> Option<Vec<isize>> {
     let shown_before: HashSet<isize> = windows_of(pids).iter().filter(|w| w.visible).map(|w| w.hwnd.0 as isize).collect();
     let fg_before = unsafe { GetForegroundWindow() };
     unsafe {
@@ -881,7 +885,7 @@ fn deliver(pids: &HashSet<u32>, hwnd: HWND, to: &[HWND], messages: &[(u32, usize
     }
     // PostMessage succeeds whether or not the app reacts: wait for a window (panel, menu) of the app to appear.
     let start = Instant::now();
-    while start.elapsed() < CLICK_ANSWER {
+    while start.elapsed() < max {
         std::thread::sleep(Duration::from_millis(50));
         let fg = unsafe { GetForegroundWindow() };
         let fresh: Vec<isize> = windows_of(pids).iter().filter(|w| w.visible && !shown_before.contains(&(w.hwnd.0 as isize))).map(|w| w.hwnd.0 as isize).collect();
@@ -926,13 +930,13 @@ fn raise_menus(shown: &[isize]) {
     }
 }
 
-/// The right click on an app whose icon was learned (`tray_learn`).
-fn learned_menu(key: &str, pids: &HashSet<u32>, hwnd: HWND, mut learned: super::tray_learn::Learned) -> Option<Vec<isize>> {
+/// The right click on an app whose icon was learned (`tray_learn`); `max`: how long its menu may take.
+fn learned_menu(key: &str, pids: &HashSet<u32>, hwnd: HWND, mut learned: super::tray_learn::Learned, max: Duration) -> Option<Vec<isize>> {
     let mut cursor = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut cursor);
     }
-    let shown = super::tray_learn::versions(&learned).into_iter().find_map(|v| deliver(pids, hwnd, &[hwnd], &super::tray_learn::right_click(&learned, v, cursor.x, cursor.y), true).map(|shown| (v, shown)));
+    let shown = super::tray_learn::versions(&learned).into_iter().find_map(|v| deliver(pids, hwnd, &[hwnd], &super::tray_learn::right_click(&learned, v, cursor.x, cursor.y), true, max).map(|shown| (v, shown)));
     let (version, windows) = shown?;
     learned.version = Some(version);
     super::tray_learn::remember(key, hwnd, learned);
@@ -953,12 +957,14 @@ pub fn open_menu(id: &str) -> Result<Vec<isize>, String> {
     }
     let key = super::app_search::stable_key(&target.exe);
     let shown = super::tray_learn::known(&key, &target.pids)
-        .and_then(|(hwnd, learned)| learned_menu(&key, &target.pids, hwnd, learned))
+        .and_then(|(hwnd, learned)| learned_menu(&key, &target.pids, hwnd, learned, CLICK_ANSWER))
         .or_else(|| post_tray_click(&target.pids, true))
         .or_else(|| match super::tray_learn::learn(&target.pids) {
             Ok((hwnd, learned)) => {
                 crate::win32::exit_log(&format!("tray menu: {} learned {learned:?}", target.exe));
-                learned_menu(&key, &target.pids, hwnd, learned)
+                // Kept even when no menu comes in time: the app is asked only once per run, and a first menu can be slow.
+                super::tray_learn::keep(&key, hwnd, learned.clone());
+                learned_menu(&key, &target.pids, hwnd, learned, CLICK_ANSWER * 2)
             }
             Err(why) => {
                 crate::win32::exit_log(&format!("tray menu: {} not learned: {why}", target.exe));
@@ -1086,7 +1092,7 @@ fn quit_target(t: &Target) -> Result<Outcome, String> {
 }
 
 fn target_by_id(id: &str) -> Result<Target, String> {
-    let e = live_entries().into_iter().find(|e| e.id == id).ok_or_else(|| "this tray app is no longer running".to_string())?;
+    let e = live_entries().0.into_iter().find(|e| e.id == id).ok_or_else(|| "this tray app is no longer running".to_string())?;
     let lower = e.exe.to_ascii_lowercase();
     Ok(Target { pids: pids_of(&lower).into_iter().collect(), candidates: candidates_for(&e.exe, &e.tooltip), exe: e.exe })
 }
@@ -1110,7 +1116,6 @@ pub fn act(id: &str, action: Action) -> Result<Outcome, String> {
         Action::Quit if super::tray_learn::is_anti_cheat(&target.exe) => Err("Herzbar does not close anti-cheat programs".into()),
         Action::Quit => {
             let out = quit_target(&target);
-            *RUNNING.lock() = None;
             out
         }
     }
@@ -1124,7 +1129,7 @@ mod tests {
 
     #[test]
     fn the_card_is_a_to_z_by_app_not_by_status_or_windows_setting() {
-        let icon = |exe: &str, name: &str, hidden: bool| TrayIcon { id: exe.into(), name: name.into(), is_self: false, exe: exe.into(), key: String::new(), icon_png: None, is_hidden_overflow: hidden, can_quit: true };
+        let icon = |exe: &str, name: &str, hidden: bool| TrayIcon { id: exe.into(), name: name.into(), is_self: false, exe: exe.into(), key: String::new(), icon_png: None, tip: None, is_hidden_overflow: hidden, can_quit: true };
         let app = |i: &TrayIcon| match i.exe.as_str() {
             "od" => "Microsoft OneDrive".to_string(),
             "dc" => "discord".to_string(),
@@ -1287,7 +1292,7 @@ mod tests {
     fn real_tray_enumeration_is_silent_and_includes_lucent() {
         let before = shell_state();
         // Running before or after the listing: an app that exits mid-list (a call ending) is not a failure (build 114).
-        let procs_before: HashSet<String> = processes().into_iter().map(|(_, p)| p).collect();
+        let procs_before: HashSet<String> = processes(None).into_iter().map(|(_, p)| p).collect();
         let icons = list();
         let after = shell_state();
         for t in &icons {
@@ -1298,7 +1303,7 @@ mod tests {
         assert_eq!(before.0, after.0, "Shell_TrayWnd visibility changed while listing");
         assert!(before.1 || !after.1, "listing opened the hidden-icons flyout");
         assert!(before.2 || !after.2, "listing opened the legacy overflow window");
-        let mut procs: HashSet<String> = processes().into_iter().map(|(_, p)| p).collect();
+        let mut procs: HashSet<String> = processes(None).into_iter().map(|(_, p)| p).collect();
         procs.extend(procs_before);
         let mut ids = HashSet::new();
         for t in &icons {

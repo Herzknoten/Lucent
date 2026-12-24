@@ -538,6 +538,8 @@ export interface AppEvents {
   "keepawake:update": KeepAwakeState;
   "updates:state": UpdateState;
   "tray:menu-closed": null;
+  /** An app changed its tray icon or hover text; `iconPng` only when the picture is another one. `exe` is lower case. */
+  "tray:live": { exe: string; tip: string | null; iconPng?: string };
   /** The laptop panel's brightness changed outside Herzbar (Fn keys, Windows' slider), in percent. */
   "brightness:changed": number;
   /** The launcher index changed (app installed / removed); payload = app count. */
