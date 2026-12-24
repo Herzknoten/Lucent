@@ -21,10 +21,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINF
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use super::apps_enum::{process_image_path, window_pid, window_title};
+use super::presence;
 use crate::AppState;
 
 const IDLE_CUTOFF_MS: u32 = 5 * 60 * 1000;
 const FLUSH_EVERY: Duration = Duration::from_secs(15);
+/// Locked or display off: nothing to count, only the day change and the hourly prune are left.
+const AWAY_EVERY: Duration = Duration::from_secs(60);
 const BROWSERS: &[&str] = &["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen", "librewolf"];
 
 fn idle_ms() -> u32 {
@@ -92,15 +95,20 @@ fn focus_tick(app: &AppHandle, front: Option<&str>, secs: i64) {
     tracker.tick(&day, front, secs);
 }
 
-fn focus_save(app: &AppHandle) {
+/// `saved`: what the last call wrote or found stored, so an unchanged day does not read the database.
+fn focus_save(app: &AppHandle, saved: &mut Option<(String, crate::focus::FocusDay)>) {
     let Some((day, stats)) = FOCUS.lock().as_ref().map(|t| (t.day.clone(), t.stats.clone())) else { return };
-    let days = focus_days(app);
-    if days.get(&day) == Some(&stats) {
+    if saved.as_ref().is_some_and(|(d, s)| *d == day && *s == stats) {
         return;
     }
-    if let Ok(json) = serde_json::to_string(&crate::focus::with_day(days, &day, &stats)) {
-        let _ = app.state::<AppState>().db.kv_set(crate::focus::KV_KEY, &json);
+    let days = focus_days(app);
+    if days.get(&day) != Some(&stats) {
+        let Ok(json) = serde_json::to_string(&crate::focus::with_day(days, &day, &stats)) else { return };
+        if app.state::<AppState>().db.kv_set(crate::focus::KV_KEY, &json).is_err() {
+            return;
+        }
     }
+    *saved = Some((day, stats));
 }
 
 pub fn start(app: AppHandle) {
@@ -115,6 +123,7 @@ pub fn start(app: AppHandle) {
             let mut pending: HashMap<(String, u32, String, String), i64> = HashMap::new();
             let mut domain_cache: HashMap<(isize, String), Option<String>> = HashMap::new();
             let mut last_flush = Instant::now();
+            let mut focus_saved = None;
             let mut last_prune = Instant::now() - Duration::from_secs(3600);
 
             // Perf (2026-12-09): the foreground window's app is resolved once per window, not every second (an
@@ -122,10 +131,11 @@ pub fn start(app: AppHandle) {
             let mut last_app: Option<(isize, u32, String)> = None;
             let mut away = false;
             loop {
-                std::thread::sleep(Duration::from_secs(if away { 5 } else { 1 }));
+                presence::pause(Duration::from_secs(if away { 5 } else { 1 }), AWAY_EVERY);
 
                 let fg = unsafe { GetForegroundWindow() };
-                away = idle_ms() >= IDLE_CUTOFF_MS;
+                let gone = presence::away();
+                away = gone || idle_ms() >= IDLE_CUTOFF_MS;
                 if !fg.is_invalid() && !away {
                     let pid = window_pid(fg);
                     let cached = last_app.as_ref().filter(|(h, p, _)| *h == fg.0 as isize && *p == pid).map(|(_, _, l)| l.clone());
@@ -170,17 +180,19 @@ pub fn start(app: AppHandle) {
                 if away {
                     focus_tick(&app, None, 0);
                 }
-                if last_flush.elapsed() >= FLUSH_EVERY {
-                    focus_save(&app);
+                // At once when the screen is locked or dark: the next pass can be a minute away.
+                let flush = gone || last_flush.elapsed() >= FLUSH_EVERY;
+                if flush {
+                    focus_save(&app, &mut focus_saved);
+                    last_flush = Instant::now();
                 }
-                if last_flush.elapsed() >= FLUSH_EVERY && !pending.is_empty() {
+                if flush && !pending.is_empty() {
                     let entries: Vec<(String, u32, String, String, i64)> =
                         pending.drain().map(|((d, h, a, dm), s)| (d, h, a, dm, s)).collect();
                     let db = &app.state::<AppState>().db;
                     if let Err(err) = db.add_screen_time(&entries) {
                         eprintln!("[lucent] screen time flush failed: {err}");
                     }
-                    last_flush = Instant::now();
                 }
                 if last_prune.elapsed() >= Duration::from_secs(3600) {
                     let _ = app.state::<AppState>().db.prune_screen_time(60);
