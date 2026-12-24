@@ -282,12 +282,34 @@ fn widget_path() -> Option<PathBuf> {
     local_app_data().map(|d| d.join(HOME).join("widget.json"))
 }
 
-/// A fresh read of widget.json and the small files beside it.
-pub fn read() -> Status {
-    let Some(local) = local_app_data() else { return parse_status(None, None, Path::new(""), |_| false) };
+/// A file syncfit may be replacing just now: three tries before it counts as gone (`was_there`: one not seen before is
+/// simply not there), torn or locked. Err: it is there and could not be read, which says nothing about syncfit.
+fn read_settled(path: &Path, was_there: bool) -> Result<Option<String>, std::io::Error> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let read = std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let settled = match &read {
+            Ok(text) => serde_json::from_str::<Value>(text).is_ok(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound && !was_there,
+        };
+        if settled || attempt == 3 {
+            return match read {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                read => read.map(Some),
+            };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+}
+
+/// A fresh read of widget.json and the small files beside it; None while one of them stays locked.
+pub fn read() -> Option<Status> {
+    let Some(local) = local_app_data() else { return Some(not_found()) };
     let home = local.join(HOME);
-    let text = widget_path().and_then(|p| std::fs::read_to_string(p).ok());
-    let last = std::fs::read_to_string(home.join("last-send.json")).ok();
+    let (widget_was, send_was) = LAST.lock().as_ref().map_or((false, false), |l| (l.found, l.last_send.is_some()));
+    let text = read_settled(&home.join("widget.json"), widget_was).ok()?;
+    let last = read_settled(&home.join("last-send.json"), send_was).ok()?;
     let mut status = parse_status(text.as_deref(), last.as_deref(), &local, |p| p.is_file());
     if let (Some(send), Some(v)) = (status.last_send.as_mut(), last.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok())) {
         send.alive = send.finished_at.is_none() && sender_alive(u(&v, "pid").unwrap_or(0) as u32, v.get("pidStarted").and_then(Value::as_i64).unwrap_or(0));
@@ -295,7 +317,11 @@ pub fn read() -> Status {
     status.dismissed = [SEEN_OURS, SEEN_ICON].iter().filter_map(|f| seen_of(&read_small(&home.join(f))).dismissed).collect();
     status.dismissed.dedup();
     status.repair = repair_state(&home.join("install-recovery.json"));
-    status
+    Some(status)
+}
+
+fn not_found() -> Status {
+    parse_status(None, None, Path::new(""), |_| false)
 }
 
 const SEEN_OURS: &str = "send-seen-herzbar.json";
@@ -449,7 +475,8 @@ static LAST: parking_lot::Mutex<Option<Status>> = parking_lot::Mutex::new(None);
 
 /// The watcher's last read, else a fresh one.
 pub fn current() -> Status {
-    LAST.lock().clone().unwrap_or_else(read)
+    let last = LAST.lock().clone();
+    last.or_else(read).unwrap_or_else(not_found)
 }
 
 /// Send files through syncfit's own headless enqueue. Re-reads widget.json and re-checks argv[0] every time.
@@ -464,7 +491,10 @@ pub fn send(paths: &[String]) -> Result<Send, String> {
         return Err("Nothing to send".into());
     }
     let local = local_app_data().ok_or("LOCALAPPDATA is not set")?;
-    let text = widget_path().and_then(|p| std::fs::read_to_string(p).ok()).ok_or("syncfit is not installed (no widget.json)")?;
+    let text = widget_path()
+        .and_then(|p| read_settled(&p, true).transpose())
+        .ok_or("syncfit is not installed (no widget.json)")?
+        .map_err(|e| format!("syncfit's widget.json could not be read ({e})"))?;
     let v: Value = serde_json::from_str(&text).map_err(|_| "syncfit's widget.json is unreadable".to_string())?;
     if v.get("v").and_then(Value::as_u64) != Some(1) {
         return Err("syncfit's widget.json is a newer version than this Herzbar understands".into());
@@ -534,8 +564,9 @@ pub fn start(app: tauri::AppHandle) {
     use windows::Win32::System::Threading::WaitForSingleObject;
     use windows::core::PCWSTR;
 
+    // False: locked by another program, so the last answer stays and it looks again soon.
     let publish = move |app: &tauri::AppHandle| {
-        let now = read();
+        let Some(now) = read() else { return false };
         let changed = {
             let mut last = LAST.lock();
             let changed = last.as_ref() != Some(&now);
@@ -545,9 +576,10 @@ pub fn start(app: tauri::AppHandle) {
         if changed {
             let _ = app.emit("syncfit:status", &now);
         }
+        true
     };
     let _ = std::thread::Builder::new().name("lucent-syncfit".into()).spawn(move || loop {
-        publish(&app);
+        let mut read_ok = publish(&app);
         let Some(dir) = local_app_data().map(|d| d.join(HOME)).filter(|d| d.is_dir()) else {
             std::thread::sleep(std::time::Duration::from_secs(600));
             continue;
@@ -561,13 +593,14 @@ pub fn start(app: tauri::AppHandle) {
             // A 10 min ceiling re-reads anyway (a missed notification, the folder replaced). Sooner while an install or
             // a send runs: both can end without another write.
             let pending = LAST.lock().as_ref().is_some_and(|x| x.repair == Repair::Installing || x.last_send.as_ref().is_some_and(|l| l.alive));
-            let woke = unsafe { WaitForSingleObject(handle, if pending { 30_000 } else { 600_000 }) };
+            let wait = if !read_ok { 5_000 } else if pending { 30_000 } else { 600_000 };
+            let woke = unsafe { WaitForSingleObject(handle, wait) };
             if woke == WAIT_FAILED {
                 break;
             }
             // The rename lands with its lock file: let the burst settle.
             std::thread::sleep(std::time::Duration::from_millis(200));
-            publish(&app);
+            read_ok = publish(&app);
             if !dir.is_dir() || unsafe { FindNextChangeNotification(handle) }.is_err() {
                 break;
             }
@@ -640,6 +673,23 @@ mod tests {
         assert_eq!(off.send_problem.as_deref(), Some("transfer-folders-unresolved"));
         assert!(!parse_status(Some(r#"{"v":2}"#), None, local, |_| true).supported);
         assert!(!parse_status(None, None, local, |_| true).found);
+    }
+
+    /// Build 236: a widget.json another program held for a moment read as « syncfit is not installed ».
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_a_missing_one() {
+        let dir = std::env::temp_dir().join(format!("herzbar-syncfit-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("locked.json")).unwrap();
+        // A folder in its place: there, but not readable, on every system.
+        assert!(read_settled(&dir.join("locked.json"), true).is_err());
+        assert!(matches!(read_settled(&dir.join("none.json"), true), Ok(None)));
+        // Torn at first, whole a moment later.
+        let torn = dir.join("torn.json");
+        std::fs::write(&torn, "{\"v\":").unwrap();
+        let writer = { let torn = torn.clone(); std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(80)); std::fs::write(torn, "{\"v\":1}").unwrap() }) };
+        assert_eq!(read_settled(&torn, true).unwrap().as_deref(), Some("{\"v\":1}"));
+        writer.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
