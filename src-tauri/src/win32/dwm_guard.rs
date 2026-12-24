@@ -17,7 +17,9 @@ const TRACE_AFTER_MS: u64 = 120_000;
 /// Lines written in the current trace window (capped, so a call in a hot loop cannot fill the disk).
 static TRACE_LINES: AtomicU64 = AtomicU64::new(0);
 const TRACE_CAP: u64 = 5000;
-static TRACE_FILE: parking_lot::Mutex<Option<std::fs::File>> = parking_lot::Mutex::new(None);
+/// The open log and its size.
+static TRACE_FILE: parking_lot::Mutex<Option<(std::fs::File, u64)>> = parking_lot::Mutex::new(None);
+const TRACE_MAX: u64 = 4 << 20;
 
 /// Diagnostic (build 107; dwm.exe crashed in udwm.dll 78 s after a resume, inside a quiet period, 2026-12-13):
 /// while tracing, each call Herzbar makes that touches DWM or a window's shape, position, style or z-order is logged
@@ -68,12 +70,25 @@ fn trace_line(text: &str) {
     if f.is_none() {
         let Some(dir) = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join(crate::storage::db::APP_DIR)) else { return };
         let path = dir.join("dwm-trace.log");
-        // Kept small: a fresh file once it passes 4 MB.
-        let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 4 << 20);
-        *f = std::fs::OpenOptions::new().create(true).append(!big).write(true).truncate(big).open(path).ok();
+        // Kept small: a fresh file once it passes 4 MB. The full one stays beside it, it may hold the calls before a
+        // crash.
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > TRACE_MAX) {
+            let _ = std::fs::rename(&path, dir.join("dwm-trace.1.log"));
+        }
+        *f = std::fs::OpenOptions::new().create(true).append(true).open(path).ok().map(|file| {
+            let len = file.metadata().map_or(0, |m| m.len());
+            // Could not be renamed (someone has it open): tried again after as much more, not on every line.
+            (file, if len > TRACE_MAX { 0 } else { len })
+        });
     }
-    if let Some(file) = f.as_mut() {
-        let _ = writeln!(file, "{} {text}", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ"));
+    if let Some((file, len)) = f.as_mut() {
+        let line = format!("{} {text}\n", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ"));
+        let _ = file.write_all(line.as_bytes());
+        *len += line.len() as u64;
+        if *len > TRACE_MAX {
+            // Closed here, so the next line can rename it.
+            *f = None;
+        }
     }
 }
 /// Work put off while quiet, by key (last one wins), run once it is over.
@@ -95,6 +110,8 @@ pub fn quiet() -> bool {
     now_ms() < QUIET_UNTIL.load(Ordering::SeqCst)
 }
 
+static LAST_WHY: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
 /// Starts (or extends) a quiet period.
 pub fn hush(why: &str, secs: u64) {
     let now = now_ms();
@@ -107,7 +124,12 @@ pub fn hush(why: &str, secs: u64) {
         super::window_previews::clear_live();
         super::exit_log(&format!("dwm guard: quiet for {secs} s ({why})"));
     }
-    trace_line(&format!("=== quiet {secs} s ({why}), tracing until +{} s", secs + TRACE_AFTER_MS / 1000));
+    // The lock screen hushes every second: written once.
+    let mut last = LAST_WHY.lock();
+    if prev <= now || *last != why || why != "locked" {
+        trace_line(&format!("=== quiet {secs} s ({why}), tracing until +{} s", secs + TRACE_AFTER_MS / 1000));
+        *last = why.to_string();
+    }
 }
 
 /// Runs `job` now, or once the quiet period is over (only the latest job per `key`).
@@ -164,9 +186,17 @@ pub fn start() {
     let _ = std::thread::Builder::new().name("lucent-dwm-guard".into()).spawn(|| {
         let mut watch = Watch::default();
         let mut last_displays: Option<[i32; 5]> = None;
+        let mut was_locked = false;
         loop {
             let d = displays();
-            if let Some((cause, secs)) = watch.step(now_ms(), super::win_key::input_desktop_is_default(), d) {
+            let seen = watch.step(now_ms(), super::win_key::input_desktop_is_default(), d);
+            let locked = matches!(seen, Some((Cause::Locked, _)));
+            if was_locked && !locked {
+                // The crashes came 1.5 to 2 min after this moment.
+                trace_line("=== no longer locked");
+            }
+            was_locked = locked;
+            if let Some((cause, secs)) = seen {
                 hush(&format!("{cause:?}").to_lowercase(), secs);
             }
             // Monitors coming back one by one, in the trace.

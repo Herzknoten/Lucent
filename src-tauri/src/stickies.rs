@@ -371,10 +371,14 @@ fn open_window(app: &AppHandle, n: &Sticky) -> Result<(), String> {
 /// Moves and resizes are saved half a second after they stop (a drag fires dozens).
 fn track_bounds(app: &AppHandle, window: &WebviewWindow, id: String) {
     static PENDING: Mutex<Vec<(String, [i32; 4], std::time::Instant)>> = Mutex::new(Vec::new());
-    static WRITER: std::sync::Once = std::sync::Once::new();
+    // The writer: parked while nothing is pending, woken by the next move.
+    static WRITER: std::sync::OnceLock<Option<std::thread::Thread>> = std::sync::OnceLock::new();
     let handle = app.clone();
-    WRITER.call_once(move || {
-        let _ = std::thread::Builder::new().name("lucent-stickies".into()).spawn(move || loop {
+    WRITER.get_or_init(move || {
+        let writer = std::thread::Builder::new().name("lucent-stickies".into()).spawn(move || loop {
+            if PENDING.lock().is_empty() {
+                std::thread::park();
+            }
             std::thread::sleep(Duration::from_millis(250));
             let due: Vec<(String, [i32; 4])> = {
                 let mut p = PENDING.lock();
@@ -394,6 +398,7 @@ fn track_bounds(app: &AppHandle, window: &WebviewWindow, id: String) {
                 Ok(())
             });
         });
+        writer.ok().map(|w| w.thread().clone())
     });
     let w = window.clone();
     window.on_window_event(move |e| {
@@ -413,9 +418,14 @@ fn track_bounds(app: &AppHandle, window: &WebviewWindow, id: String) {
         if matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
             let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) else { return };
             let b = [p.x, p.y, s.width as i32, s.height as i32];
-            let mut pending = PENDING.lock();
-            pending.retain(|(i, _, _)| i != &id);
-            pending.push((id.clone(), b, std::time::Instant::now()));
+            {
+                let mut pending = PENDING.lock();
+                pending.retain(|(i, _, _)| i != &id);
+                pending.push((id.clone(), b, std::time::Instant::now()));
+            }
+            if let Some(Some(writer)) = WRITER.get() {
+                writer.unpark();
+            }
         }
     });
 }

@@ -707,6 +707,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 } else if wparam.0 == HSHELL_FLASH {
                     dispatch(SentinelEvent::Flash(lparam.0));
                 } else if shell_changes_windows(wparam.0) {
+                    // A new title (6) changes no window's place, and a busy terminal sends it every second.
+                    if wparam.0 != 6 {
+                        super::window_manager::notify_windows_changed();
+                    }
                     dispatch(SentinelEvent::WindowsChanged);
                 }
                 return LRESULT(0);

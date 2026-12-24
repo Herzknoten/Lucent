@@ -716,30 +716,29 @@ fn async_win() -> String {
 
 // ------------------------------------------------------------------------------------------------ winkey.log
 // Build 110 diagnostic: the helper's own log, %APPDATA%\herzbar\winkey.log. The hook only pushes a line to a buffer
-// (a low-level hook must answer fast); a thread writes it out every 300 ms.
+// (a low-level hook must answer fast); a thread writes out what came within 300 ms of the first line, and sleeps
+// while there is none.
 
-static WLOG: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+static WLOG: OnceCell<std::sync::mpsc::SyncSender<String>> = OnceCell::new();
 
 fn wlog(text: String) {
-    let mut b = WLOG.lock();
-    if b.len() < 2000 {
-        b.push(format!("{} {text}", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ")));
+    // Never waits: past 2000 unwritten lines the rest is dropped.
+    if let Some(log) = WLOG.get() {
+        let _ = log.try_send(format!("{} {text}", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ")));
     }
 }
 
 fn wlog_start() {
-    let _ = std::thread::Builder::new().name("lucent-winkey-log".into()).spawn(|| {
+    let (log, lines) = std::sync::mpsc::sync_channel::<String>(2000);
+    let _ = WLOG.set(log);
+    let _ = std::thread::Builder::new().name("lucent-winkey-log".into()).spawn(move || {
         use std::io::Write;
         let path = crate::storage::db::data_dir().join("winkey.log");
-        loop {
+        while let Ok(first) = lines.recv() {
             std::thread::sleep(std::time::Duration::from_millis(300));
-            let lines: Vec<String> = std::mem::take(&mut *WLOG.lock());
-            if lines.is_empty() {
-                continue;
-            }
             let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 2 << 20);
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(!big).write(true).truncate(big).open(&path) {
-                for l in lines {
+                for l in std::iter::once(first).chain(lines.try_iter()) {
                     let _ = writeln!(f, "{l}");
                 }
             }

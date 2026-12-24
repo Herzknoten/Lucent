@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, WM_NCACTIVATE, WM_NCDESTROY, WNDPROC,
 };
 
-use super::{appbar, from_wide, memory, taskbar};
+use super::{appbar, from_wide, memory, presence, taskbar};
 use crate::AppState;
 use crate::graphics;
 use crate::i18n::{Lang, Text, tr};
@@ -265,6 +265,10 @@ fn sync_extra_docks(app: &AppHandle, settings: &crate::storage::settings::Settin
         if index == 0 || index > others.len() {
             HIT_REGIONS.lock().remove(window.label());
             OVERLAY_READY.lock().retain(|l| l != window.label());
+            // A destroyed page never runs its own cleanup: its readings were collected for good. Here, not on the
+            // Destroyed event, which can come after a dock with the same label was built again.
+            super::telemetry::set_demand(window.label(), false);
+            super::telemetry::set_gpu_demand(window.label(), false);
             let _ = window.destroy();
         }
     }
@@ -341,6 +345,7 @@ fn place(window: &WebviewWindow, g: MonitorRect) {
     crate::win32::dwm_guard::trace("dock set_position+set_size", window.hwnd().map(|h| h.0 as isize).unwrap_or(0));
     let _ = window.set_size(PhysicalSize::new(g.width, g.height));
     let _ = window.set_position(PhysicalPosition::new(g.x, g.y));
+    super::backdrop::wake();
 }
 
 /// A left / right dock is this much thicker than the horizontal bar (`SIDE_SCALE` in DockContainer.tsx).
@@ -368,14 +373,17 @@ pub fn snap_to_cursor(app: &AppHandle) -> Option<DockEdge> {
     let monitor = app.monitor_from_point(cursor.x, cursor.y).ok().flatten()?;
     let rect = MonitorRect { x: monitor.position().x, y: monitor.position().y, width: monitor.size().width, height: monitor.size().height };
     let edge = edge_for_cursor(cursor.y, rect);
-    {
+    let settings = {
         let state = app.state::<AppState>();
         let mut settings = state.settings.write();
         settings.position = edge.as_str().to_string();
         settings.monitor = monitor.name().cloned();
         let _ = settings.save(&state.db);
-    }
+        settings.clone()
+    };
     relayout_and_broadcast(app);
+    // The pages save the whole document they hold: with the old place in it, their next change moved the dock back.
+    let _ = app.emit("settings:changed", &settings);
     Some(edge)
 }
 
@@ -706,6 +714,7 @@ pub fn on_modal_destroyed(label: &str) {
     }
     HIT_REGIONS.lock().remove(label);
     super::telemetry::set_demand(label, false);
+    super::telemetry::set_gpu_demand(label, false);
     memory::request_trim(memory::WINDOW_CLOSE_TRIM_DELAY);
 }
 
@@ -839,8 +848,27 @@ const HIT_TEST_EVERY: Duration = Duration::from_millis(33);
 const HIT_TEST_IDLE_EVERY: Duration = Duration::from_millis(100);
 /// A full pass at least this often while the cursor rests far away (re-asserts the click-through style).
 const HIT_WATCHDOG_EVERY: Duration = Duration::from_millis(1000);
+/// The same while it rests near a rect: a lost click-through style there swallows clicks where he is working.
+const HIT_WATCHDOG_NEAR_EVERY: Duration = Duration::from_millis(250);
+/// The hit-test and fullscreen loops while nobody can see the bar (`nobody_here`).
+const AWAY_EVERY: Duration = Duration::from_secs(2);
 /// Bumped by every `set_hit_regions`: the regions changed since the last pass.
 static HIT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Time since the last key or pointer input in this session.
+pub(crate) fn idle_for() -> Duration {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let ms = unsafe { if GetLastInputInfo(&mut info).as_bool() { GetTickCount().wrapping_sub(info.dwTime) } else { 0 } };
+    Duration::from_millis(ms.into())
+}
+
+/// Locked or dark, and no input for 10 s: should an unlock ever go unheard, the bar is slow for one tick after the
+/// first move, not until the next lock.
+pub(crate) fn nobody_here() -> bool {
+    presence::away() && idle_for() >= Duration::from_secs(10)
+}
 
 /// One hit-test pass. Returns whether the cursor is near an interactive rect (fast polling).
 fn hit_test_tick() -> bool {
@@ -997,20 +1025,25 @@ pub fn start_hit_testing() {
             let mut last_full = Instant::now();
             let mut near = false;
             loop {
-                // Perf (2026-12-09): a still cursor far from every rect, with no region changed and nothing held open,
-                // gives the same answer as the last pass: skip it (rect mapping, window shape, style re-asserts) and
-                // run a full pass once a second as the watchdog for a lost click-through style. Any move runs one.
+                // Perf (2026-12-09): a still cursor, with no region changed and nothing held open, gives the same answer
+                // as the last pass: skip it (rect mapping, window shape, style re-asserts) and run a full pass once a
+                // second (4 times near a rect) as the watchdog for a lost click-through style. Any move runs one.
                 let mut cursor = POINT::default();
                 let _ = unsafe { GetCursorPos(&mut cursor) };
                 let now = (cursor, HIT_GENERATION.load(Ordering::SeqCst));
                 let held = HIT_REGIONS.lock().values().any(|e| e.hold || e.capture_all || e.held_at.is_some_and(|t| t.elapsed() < SHAPE_LINGER * 2));
                 let same = last.is_some_and(|(p, g)| p.x == now.0.x && p.y == now.0.y && g == now.1);
-                if near || held || !same || last_full.elapsed() >= HIT_WATCHDOG_EVERY {
+                if held || !same || last_full.elapsed() >= if near { HIT_WATCHDOG_NEAR_EVERY } else { HIT_WATCHDOG_EVERY } {
                     near = hit_test_tick();
                     last_full = Instant::now();
                 }
                 last = Some(now);
-                std::thread::sleep(if near { HIT_TEST_EVERY } else { HIT_TEST_IDLE_EVERY });
+                let every = if near { HIT_TEST_EVERY } else { HIT_TEST_IDLE_EVERY };
+                if nobody_here() {
+                    presence::pause(every, AWAY_EVERY);
+                } else {
+                    std::thread::sleep(every);
+                }
             }
         })
         .expect("spawn hit-test thread");
@@ -1129,6 +1162,8 @@ pub fn mark_overlay_ready(app: &AppHandle, label: &str) {
     if !is_dock_label(label) && label != "toast" {
         return;
     }
+    // A reloaded page starts out thinking the bar is shown.
+    RESYNC.store(3, Ordering::SeqCst);
     {
         let mut ready = OVERLAY_READY.lock();
         if ready.iter().any(|l| l == label) {
@@ -1160,6 +1195,7 @@ pub fn show_no_activate(window: &WebviewWindow) {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
+        super::backdrop::wake();
     }
 }
 
@@ -1169,6 +1205,7 @@ fn hide_overlay(window: &WebviewWindow) {
         unsafe {
             let _ = ShowWindow(HWND(raw.0 as *mut core::ffi::c_void), SW_HIDE);
         }
+        super::backdrop::wake();
     }
 }
 
@@ -1319,8 +1356,23 @@ fn fullscreen_in_front(dock_hwnd: HWND) -> bool {
     }
     // Richard, 2026-12-13: a click on ANOTHER screen brought this screen's bar back over a fullscreen app that is
     // still there. With the foreground elsewhere, the top window on this screen decides.
+    // Perf (build 236): that walk over every window ran 3 times a second per screen without the focus. Its answer is
+    // kept while neither the foreground nor the set of windows changes, and asked again after `TOP_WALK_EVERY` anyway.
+    let front = unsafe { GetForegroundWindow() }.0 as isize;
+    let key = dock_hwnd.0 as isize;
+    let changed = *WINDOWS_CHANGED_AT.lock();
+    let now = Instant::now();
+    if let Some(a) = TOP_ANSWERS.lock().iter().find(|a| a.dock == key && a.still_good(front, dock_monitor, changed, now)) {
+        return a.hide;
+    }
     let top = windows_on_top(dock_monitor);
     let hide = top_on_monitor_hides(&top, dock_monitor);
+    {
+        let mut answers = TOP_ANSWERS.lock();
+        // Docks that are gone go with their old answer.
+        answers.retain(|a| a.dock != key && now.duration_since(a.at) < TOP_WALK_EVERY);
+        answers.push(TopAnswer { dock: key, front, monitor: dock_monitor, at: now, hide });
+    }
     if hide {
         // Which window hid the bar while the focus is elsewhere, once per window (there was no trace of it).
         static LAST: Mutex<String> = Mutex::new(String::new());
@@ -1338,6 +1390,38 @@ fn fullscreen_in_front(dock_hwnd: HWND) -> bool {
         log_near_miss("top window", first, hide, false);
     }
     hide
+}
+
+/// What the top window on a dock's screen last said (`fullscreen_in_front`).
+struct TopAnswer {
+    dock: isize,
+    front: isize,
+    monitor: RECT,
+    at: Instant,
+    hide: bool,
+}
+
+impl TopAnswer {
+    /// Pure: same foreground, same screen, recent, and read once the last window change had settled (a minimize is
+    /// announced before the window is gone).
+    fn still_good(&self, front: isize, monitor: RECT, changed: Option<Instant>, now: Instant) -> bool {
+        self.front == front
+            && self.monitor == monitor
+            && now.duration_since(self.at) < TOP_WALK_EVERY
+            && changed.is_none_or(|c| self.at.saturating_duration_since(c) >= TOP_SETTLE)
+    }
+}
+
+static TOP_ANSWERS: Mutex<Vec<TopAnswer>> = Mutex::new(Vec::new());
+/// A window that only moves or resizes on another screen raises no event: this is how late it can be noticed.
+const TOP_WALK_EVERY: Duration = Duration::from_millis(1500);
+const TOP_SETTLE: Duration = Duration::from_millis(1000);
+/// Last foreground change, or window created, destroyed or minimized.
+static WINDOWS_CHANGED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// From the sentinel's shell hook and foreground events: the next fullscreen checks look at the windows again.
+pub fn notify_windows_changed() {
+    *WINDOWS_CHANGED_AT.lock() = Some(Instant::now());
 }
 
 /// Build 118 (Richard: « fullscreen dock isnt hiding »): a window that covers the dock's monitor but did not hide the
@@ -1433,6 +1517,8 @@ static FG_WAKE: Lazy<(Mutex<bool>, Condvar)> = Lazy::new(|| (Mutex::new(false), 
 
 /// Called from the WinEvent hook: re-evaluate fullscreen immediately instead of on the next tick.
 pub fn notify_foreground_changed() {
+    notify_windows_changed();
+    super::backdrop::wake();
     let (lock, cvar) = &*FG_WAKE;
     *lock.lock() = true;
     cvar.notify_one();
@@ -1749,14 +1835,24 @@ fn sample_auto_hide(app: &AppHandle, dock_hwnd: HWND, edge: DockEdge) -> Option<
     Some((sample, move_to, near))
 }
 
+/// An extra dock's window handle: the one its page registered. `window.hwnd()` waits on the main thread, and the
+/// watcher asked for it up to 60 times a second per screen; only a page that has not reported yet still costs that.
+fn extra_hwnd(window: &WebviewWindow) -> Option<HWND> {
+    let known = HIT_REGIONS.lock().get(window.label()).map_or(0, |e| e.hwnd);
+    let hwnd = HWND(known as *mut core::ffi::c_void);
+    if known != 0 && unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return Some(hwnd);
+    }
+    Some(HWND(window.hwnd().ok()?.0))
+}
+
 /// Same sample for an extra dock: its own rects and its own monitor's edge (it never moves).
-fn sample_extra(window: &WebviewWindow, edge: DockEdge) -> Option<(AutoHideSample, bool)> {
-    let hwnd = HWND(window.hwnd().ok()?.0);
+fn sample_extra(label: &str, hwnd: HWND, edge: DockEdge) -> Option<(AutoHideSample, bool)> {
     let mut cursor = POINT::default();
     unsafe { GetCursorPos(&mut cursor) }.ok()?;
     let monitor = monitor_rect_of(hwnd)?;
     let rect = hwnd_rect(hwnd.0 as isize)?;
-    let (rects, held) = hit_state_of(window.label());
+    let (rects, held) = hit_state_of(label);
     let scale = super::os::dpi_for_window(hwnd).max(96) as f64 / 96.0;
     let margin = (AUTO_HIDE_MARGIN * scale).round() as i32;
     let span = if edge.vertical() { (rect.top, rect.bottom) } else { (rect.left, rect.right) };
@@ -1799,7 +1895,7 @@ pub fn dock_under_cursor(app: &AppHandle) -> Option<(String, HWND)> {
 /// Put the dock on another monitor (same edge) and remember it, like a drag-snap does. A move already asked
 /// for (the window has not landed yet) is not asked again on every tick.
 fn move_dock_to(app: &AppHandle, monitor_name: String) {
-    {
+    let settings = {
         let state = app.state::<AppState>();
         let mut settings = state.settings.write();
         if settings.monitor.as_deref() == Some(monitor_name.as_str()) {
@@ -1807,8 +1903,11 @@ fn move_dock_to(app: &AppHandle, monitor_name: String) {
         }
         settings.monitor = Some(monitor_name);
         let _ = settings.save(&state.db);
-    }
+        settings.clone()
+    };
     relayout_and_broadcast(app);
+    // As in `snap_to_cursor`: a page holding the old monitor would move the dock back with its next change.
+    let _ = app.emit("settings:changed", &settings);
 }
 
 /// One monitor as the display watcher compares it: name, position, size, scale (x1000).
@@ -1832,6 +1931,13 @@ pub fn first_dock_report() -> bool {
 pub fn dock_reported() -> bool {
     DOCK_REPORTED.load(Ordering::SeqCst)
 }
+
+/// Slide-state broadcasts still owed at the quick pace, to a page that just (re)loaded (`mark_overlay_ready`). Three:
+/// the first can come before the page listens. They woke every page each 5 s all day before (perf, build 236).
+static RESYNC: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const RESYNC_EVERY: Duration = Duration::from_secs(5);
+/// Otherwise only as a fallback: every change is broadcast when it happens.
+const REBROADCAST_EVERY: Duration = Duration::from_secs(60);
 
 /// A fullscreen app has the main dock hidden (Alt+Space then leaves it alone).
 static MAIN_FULLSCREEN: AtomicBool = AtomicBool::new(false);
@@ -1904,9 +2010,18 @@ pub fn start_fullscreen_watch(app: AppHandle) {
             let mut extra_auto: HashMap<String, AutoHide> = HashMap::new();
             let mut stale: HashMap<String, StaleHold> = HashMap::new();
             let mut dwm = super::compositor::RestartWatch::default();
+            let mut was_away = false;
             loop {
                 let auto_on = app.state::<AppState>().settings.read().auto_hide_dock;
-                let foreground_changed = wait_foreground_change(if auto_on { auto_poll.min(FULLSCREEN_POLL) } else { FULLSCREEN_POLL });
+                let mut poll = if auto_on { auto_poll.min(FULLSCREEN_POLL) } else { FULLSCREEN_POLL };
+                if nobody_here() {
+                    presence::pause(poll, AWAY_EVERY);
+                    poll = Duration::ZERO;
+                }
+                let foreground_changed = wait_foreground_change(poll);
+                // Somebody is back: the taskbar, a restarted dwm and the screens are looked at in this very pass.
+                let back = was_away && !presence::away();
+                was_away = presence::away();
 
                 let Some(dock) = app.get_webview_window("dock") else { continue };
                 if cached_hwnd == 0 {
@@ -1917,7 +2032,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                 }
                 let dock_hwnd = HWND(cached_hwnd as *mut core::ffi::c_void);
 
-                if last_housekeeping.elapsed() >= HOUSEKEEPING_EVERY {
+                if back || last_housekeeping.elapsed() >= HOUSEKEEPING_EVERY {
                     last_housekeeping = Instant::now();
                     // A new dwm.exe forgot every window's transparency: the dock became a black band.
                     if dwm.step(super::compositor::compositor_window()) {
@@ -1974,10 +2089,19 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                         }
                     }
                 }
-                if last_broadcast.elapsed() >= Duration::from_secs(5) {
-                    // Periodic re-broadcast so a reloaded webview resyncs its slide state.
+                let resync = RESYNC.load(Ordering::SeqCst) > 0;
+                if last_broadcast.elapsed() >= if resync { RESYNC_EVERY } else { REBROADCAST_EVERY } {
+                    // Re-broadcast so a reloaded webview resyncs its slide state.
                     last_broadcast = Instant::now();
+                    if resync {
+                        RESYNC.fetch_sub(1, Ordering::SeqCst);
+                    }
                     emit_hidden(&app, hidden, auto.is_hidden());
+                    for window in extra_docks(&app) {
+                        let label = window.label();
+                        let away = extra_hidden.get(label).copied().unwrap_or(false) || extra_auto.get(label).is_some_and(|m| m.is_hidden());
+                        let _ = app.emit("dock:autohide-extra", (label, away));
+                    }
                 }
 
                 let (enabled, auto_on, edge, dwell_on, desktop_only) = {
@@ -1992,17 +2116,26 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                     let app_in_front = desktop_only && !desktop_in_front(foreground_info(unsafe { GetForegroundWindow() }).as_ref());
                     fullscreen = app_in_front || (enabled && fullscreen_in_front(dock_hwnd));
                     // Each extra dock hides only for a fullscreen app on its own monitor.
-                    for window in extra_docks(&app) {
-                        let Ok(raw) = window.hwnd() else { continue };
-                        let hide = app_in_front || (enabled && fullscreen_in_front(HWND(raw.0)));
+                    let extras = extra_docks(&app);
+                    extra_hidden.retain(|label, _| extras.iter().any(|w| w.label() == label));
+                    for window in extras {
+                        let Some(hwnd) = extra_hwnd(&window) else { continue };
+                        let hide = app_in_front || (enabled && fullscreen_in_front(hwnd));
                         let was = extra_hidden.insert(window.label().to_string(), hide).unwrap_or(false);
                         if hide && !was {
                             hide_overlay(&window);
+                            // Its page listens to this event only, for either reason: it stops its timers.
+                            let _ = app.emit("dock:autohide-extra", (window.label(), true));
                         } else if !hide && (was || (foreground_changed && !super::dwm_guard::quiet())) {
                             // Re-raised on a foreground change only outside a DWM quiet period: right after a
                             // resume the foreground flips every few seconds (lock screen, shell), and each raise made
                             // the acrylic re-stack under it, a z-order churn seen in dwm-trace.log (build 110).
                             show_no_activate(&window);
+                            if was {
+                                // Still slid away if auto-hide had put it there before.
+                                let away = extra_auto.get(window.label()).is_some_and(|m| m.is_hidden());
+                                let _ = app.emit("dock:autohide-extra", (window.label(), away));
+                            }
                         }
                     }
                 }
@@ -2093,7 +2226,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                                 continue;
                             }
                             let machine = extra_auto.entry(label.clone()).or_default();
-                            let sample = if auto_on { sample_extra(&window, edge) } else { Some((AutoHideSample::default(), true)) };
+                            let sample = if auto_on { extra_hwnd(&window).and_then(|h| sample_extra(&label, h, edge)) } else { Some((AutoHideSample::default(), true)) };
                             let Some((mut s, near)) = sample else { continue };
                             s.hold |= genie && !machine.is_hidden();
                             if near || matches!(machine.phase, AutoHidePhase::Leaving(_)) {
@@ -2114,8 +2247,12 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                         // click-through, a drag that lost its pointerup) froze auto-hide, and a stuck capture kept
                         // the whole dock window eating clicks. The dock closes what it has open (hitRegions.ts).
                         let now = Instant::now();
-                        let mut docks: Vec<(String, HWND)> = vec![("dock".to_string(), dock_hwnd)];
-                        docks.extend(extra_docks(&app).iter().filter_map(|w| Some((w.label().to_string(), HWND(w.hwnd().ok()?.0)))));
+                        let mut docks: Vec<(String, HWND)> = Vec::new();
+                        // No dock holds anything (nearly always): nothing can be stale.
+                        if HIT_REGIONS.lock().iter().any(|(l, e)| is_dock_label(l) && (e.hold || e.capture_all)) {
+                            docks.push(("dock".to_string(), dock_hwnd));
+                            docks.extend(extra_docks(&app).iter().filter_map(|w| Some((w.label().to_string(), extra_hwnd(w)?))));
+                        }
                         stale.retain(|label, _| docks.iter().any(|(l, _)| l == label));
                         for (label, hwnd) in docks {
                             let idle = hold_is_idle(&label, hwnd);
@@ -2229,6 +2366,24 @@ pub fn diagnostics(app: &AppHandle) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_walk_is_reused_only_while_nothing_changed() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let left = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let right = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        let a = TopAnswer { dock: 1, front: 7, monitor: right, at: t0 + ms(2000), hide: true };
+        assert!(a.still_good(7, right, None, t0 + ms(2300)));
+        assert!(a.still_good(7, right, Some(t0), t0 + ms(2300)));
+        // Another window in front, the dock on another screen, or simply old.
+        assert!(!a.still_good(8, right, None, t0 + ms(2300)));
+        assert!(!a.still_good(7, left, None, t0 + ms(2300)));
+        assert!(!a.still_good(7, right, None, t0 + ms(3500)));
+        // A window changed since, or so shortly before that its minimize may still have been playing.
+        assert!(!a.still_good(7, right, Some(t0 + ms(2100)), t0 + ms(2300)));
+        assert!(!a.still_good(7, right, Some(t0 + ms(1500)), t0 + ms(2300)));
+    }
 
     #[test]
     fn stale_hold_fires_after_a_full_idle_period_then_rearms() {
