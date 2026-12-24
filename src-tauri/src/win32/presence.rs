@@ -74,6 +74,11 @@ pub fn display_status(status: u32) {
     PRESENCE.set(|s| s.dark = status == 0);
 }
 
+/// Neither, whatever was heard last.
+pub fn somebody_is_here() {
+    PRESENCE.set(|s| *s = State::default());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

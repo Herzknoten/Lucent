@@ -187,6 +187,7 @@ pub fn start() {
         let mut watch = Watch::default();
         let mut last_displays: Option<[i32; 5]> = None;
         let mut was_locked = false;
+        let mut open_for = 0u32;
         loop {
             let d = displays();
             let seen = watch.step(now_ms(), super::win_key::input_desktop_is_default(), d);
@@ -196,6 +197,12 @@ pub fn start() {
                 trace_line("=== no longer locked");
             }
             was_locked = locked;
+            // An unlock Windows never told: input on an open desktop for a while means somebody is here. (Wrong at worst
+            // on the lock screen's picture, and then the loops only rest less.)
+            open_for = if locked { 0 } else { open_for.saturating_add(1) };
+            if open_for >= 5 && super::presence::away() && super::window_manager::idle_for() < Duration::from_secs(2) {
+                super::presence::somebody_is_here();
+            }
             if let Some((cause, secs)) = seen {
                 hush(&format!("{cause:?}").to_lowercase(), secs);
             }
