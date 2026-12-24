@@ -23,6 +23,7 @@ import { useI18n } from "../i18n";
 import { useCapture } from "../lib/hitRegions";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { patchSettings, usePreview, useSettings } from "../lib/hooks";
+import { useSyncfitTile } from "../lib/syncfit";
 import type { TrayAction, TrayIcon, WidgetProps } from "../types/lucent";
 
 const SAMPLE: TrayIcon[] = [
@@ -204,7 +205,11 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
   const gridRef = useRef<HTMLDivElement | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const [icons, setIcons] = useState<TrayIcon[]>(lastIcons);
+  const [listed, setIcons] = useState<TrayIcon[]>(lastIcons);
+  // syncfit's warning icon stays registered while it is hidden, and its warnings are the syncfit tile's while that is
+  // on the bar (Richard, 2026-12-23: one icon).
+  const syncfitTile = useSyncfitTile();
+  const icons = useMemo(() => (syncfitTile ? listed.filter((i) => !/[\\/]SyncFitRecoveryTray\.exe$/i.test(i.exe)) : listed), [listed, syncfitTile]);
   const [loaded, setLoaded] = useState(lastIcons.length > 0);
   const [error, setError] = useState<string | null>(null);
   // Viewport coordinates: the name lives in a portal above the card, so the card never clips it (a single row

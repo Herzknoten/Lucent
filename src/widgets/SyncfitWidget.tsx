@@ -17,7 +17,7 @@ import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, useNow, usePreview, useTelemetryDemand } from "../lib/hooks";
 import { NOT_RUNNING, syncHeadline, type SyncHeadline } from "../lib/health";
 import { lookNow, useHealth, useShowsSync } from "../lib/syncHealth";
-import { CONFIRM_LATE_MS, clockOf, conflictKey, conflictName, plainError, sendPhase, sendTrouble, syncfitRunning, useSyncfit, type SendTrouble } from "../lib/syncfit";
+import { CONFIRM_LATE_MS, clockOf, conflictKey, conflictName, plainError, sendPhase, sendTrouble, syncfitRunning, useIsSyncfitTile, useSyncfit, type SendTrouble } from "../lib/syncfit";
 import type { SyncfitSend, SyncfitStatus, WidgetProps } from "../types/lucent";
 
 const SAMPLE: SyncfitStatus = {
@@ -184,6 +184,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
   const health = useHealth(!preview);
   const link = running ? syncHeadline(health) : null;
   useShowsSync(!preview && running);
+  useIsSyncfitTile(!preview);
   // rec-dev came or went, by syncfit's word, or the flyout opened: look now, not at the next five minutes.
   const peer = s?.peerConnected ?? null;
   useEffect(() => {

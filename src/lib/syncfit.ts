@@ -1,7 +1,7 @@
 // syncfit (Richard, 2026-12-09): the backend watches syncfit's widget.json and pushes "syncfit:status" on change
 // (no polling). One store for every window; the tile and the drop verb both read it.
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { ipc, subscribe } from "./ipc";
 import type { SyncfitConflict, SyncfitSend, SyncfitStatus } from "../types/lucent";
 
@@ -32,6 +32,32 @@ export function useSyncfit(): SyncfitStatus | null {
       return () => listeners.delete(l);
     },
     () => state,
+  );
+}
+
+// The syncfit tile is on this bar (and shows its warnings).
+let tiles = 0;
+const tileListeners = new Set<() => void>();
+
+export function useIsSyncfitTile(on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    const change = (by: number) => {
+      tiles += by;
+      tileListeners.forEach((l) => l());
+    };
+    change(1);
+    return () => change(-1);
+  }, [on]);
+}
+
+export function useSyncfitTile(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      tileListeners.add(l);
+      return () => tileListeners.delete(l);
+    },
+    () => tiles > 0,
   );
 }
 
