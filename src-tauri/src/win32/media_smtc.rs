@@ -1,8 +1,8 @@
 //! Windows System Media Transport Controls (GlobalSystemMediaTransportControlsSessionManager).
 //!
-//! A dedicated MTA thread owns every WinRT object. Once per second it enumerates *all* media
-//! sessions (`GetSessions()`), picks the one to show, emits `media:state` when anything changes,
-//! and executes transport commands sent over a channel.
+//! A dedicated MTA thread owns every WinRT object. When Windows says something changed (and on a slow
+//! poll besides, see `poll_every`) it enumerates *all* media sessions (`GetSessions()`), picks the one
+//! to show, emits `media:state` when anything changes, and executes transport commands sent over a channel.
 //!
 //! Session choice: Windows' "current" session is frequently a background browser tab, so Liner
 //! (tryliner.fun) wins whenever it has a session (playing first, then paused) before any other
@@ -23,6 +23,7 @@ use base64::engine::general_purpose::STANDARD;
 use once_cell::sync::OnceCell;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
+use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
@@ -34,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
 };
 
-use super::liner;
+use super::{liner, presence};
 
 /// How long Liner's renderer gets to acknowledge a transport command before media keys are sent.
 const ACK_TIMEOUT: Duration = Duration::from_millis(250);
@@ -43,6 +44,19 @@ const ACK_POLL: Duration = Duration::from_millis(25);
 const CROSSFADE_HOLD: Duration = Duration::from_secs(6);
 /// Chromium may publish the new title before the new cover: keep re-reading for this long.
 const COVER_REFRESH: Duration = Duration::from_secs(4);
+/// A track without a cover is asked again at every look for this long, then only at `SLOW_POLL`.
+const COVER_RETRY: Duration = Duration::from_secs(10);
+/// The rate before Windows' change events were used, still the fastest: for Liner, a cover on its way, and whenever
+/// the events cannot be trusted.
+const FAST_POLL: Duration = Duration::from_secs(1);
+/// A running Liner without a media session: only its window title says what plays, and that raises no event.
+const LINER_POLL: Duration = Duration::from_secs(3);
+/// The safety net under the change events.
+const SLOW_POLL: Duration = Duration::from_secs(10);
+/// A track change comes as several events within a moment (title gone, new title, cover): look once they are in.
+const SETTLE: Duration = Duration::from_millis(300);
+/// This many changes found by the slow poll without an event: the events are not to be trusted on this PC.
+const MISSED_LIMIT: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaCommand {
@@ -118,17 +132,38 @@ struct Request {
     reply: Sender<Result<(), String>>,
 }
 
-static SENDER: OnceCell<parking_lot::Mutex<Sender<Request>>> = OnceCell::new();
+/// What a media session event was about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// Sessions came or went.
+    Sessions,
+    /// Title, artist or cover.
+    Properties,
+    /// Play state, timeline, which session is current.
+    Other,
+}
+
+enum Message {
+    Request(Request),
+    Changed(Change),
+}
+
+static SENDER: OnceCell<parking_lot::Mutex<Sender<Message>>> = OnceCell::new();
 static LATEST: OnceCell<parking_lot::Mutex<MediaState>> = OnceCell::new();
 
 pub fn latest() -> MediaState {
     LATEST.get().map(|m| m.lock().clone()).unwrap_or_default()
 }
 
+/// The shown session is playing. Without the copy of the whole state, cover included, that `latest` makes.
+pub fn is_playing() -> bool {
+    LATEST.get().is_some_and(|m| m.lock().status == "Playing")
+}
+
 pub fn send(command: MediaCommand) -> Result<(), String> {
     let sender = SENDER.get().ok_or("media service not running")?.lock().clone();
     let (tx, rx) = mpsc::channel();
-    sender.send(Request { command, reply: tx }).map_err(|e| e.to_string())?;
+    sender.send(Message::Request(Request { command, reply: tx })).map_err(|e| e.to_string())?;
     rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "media command timed out".to_string())?
 }
 
@@ -229,9 +264,132 @@ pub fn resolve_metadata(
     }
 }
 
+/// What decides how soon the thread looks again by itself.
+#[derive(Clone, Copy, Default)]
+struct Look<'a> {
+    /// A media session is shown, with this status.
+    session: Option<&'a str>,
+    is_liner: bool,
+    /// A Liner process has a window.
+    liner_running: bool,
+    /// A cover is on its way, or a command was just sent.
+    settling: bool,
+    /// Every change event is registered and none was missed.
+    events: bool,
+    away: bool,
+}
+
+/// Pure: how long until the next look when no change event comes first.
+fn poll_every(l: Look) -> Duration {
+    if l.settling {
+        return FAST_POLL;
+    }
+    match l.session {
+        Some("Paused" | "Stopped" | "Closed") if l.away => SLOW_POLL,
+        // Liner's title fallback and crossfades are caught by looking often, not by events.
+        Some(_) if l.is_liner || !l.events => FAST_POLL,
+        None if !l.events => FAST_POLL,
+        None if l.liner_running => LINER_POLL,
+        _ => SLOW_POLL,
+    }
+}
+
+/// Pure: a change event moves the next look (`due`) to when its burst is in, never closer to the `last` one than the
+/// fast poll, so a player that reports its position all the time costs no more than polling did.
+fn due_after_change(now: Instant, last: Instant, due: Instant) -> Instant {
+    due.min((now + SETTLE).max(last + FAST_POLL))
+}
+
 // ---------------------------------------------------------------------------------------------
 // WinRT plumbing
 // ---------------------------------------------------------------------------------------------
+
+/// The manager's change events, taken off again on drop. The handlers run on threads of Windows' own and only post.
+struct ManagerEvents {
+    manager: GlobalSystemMediaTransportControlsSessionManager,
+    sessions: i64,
+    current: i64,
+}
+
+impl ManagerEvents {
+    fn new(manager: &GlobalSystemMediaTransportControlsSessionManager, tx: &Sender<Message>) -> Option<Self> {
+        let (a, b) = (tx.clone(), tx.clone());
+        let sessions = manager
+            .SessionsChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = a.send(Message::Changed(Change::Sessions));
+                Ok(())
+            }))
+            .ok()?;
+        let current = manager
+            .CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = b.send(Message::Changed(Change::Other));
+                Ok(())
+            }))
+            .map_err(|_| manager.RemoveSessionsChanged(sessions))
+            .ok()?;
+        Some(Self { manager: manager.clone(), sessions, current })
+    }
+}
+
+impl Drop for ManagerEvents {
+    fn drop(&mut self) {
+        let _ = self.manager.RemoveSessionsChanged(self.sessions);
+        let _ = self.manager.RemoveCurrentSessionChanged(self.current);
+    }
+}
+
+/// One session's change events. Every session has them, not only the shown one: which one is shown depends on the
+/// play state of all.
+struct SessionEvents {
+    session: GlobalSystemMediaTransportControlsSession,
+    playback: Option<i64>,
+    properties: Option<i64>,
+    timeline: Option<i64>,
+}
+
+impl SessionEvents {
+    fn new(session: GlobalSystemMediaTransportControlsSession, tx: &Sender<Message>) -> Self {
+        let (a, b, c) = (tx.clone(), tx.clone(), tx.clone());
+        let playback = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = a.send(Message::Changed(Change::Other));
+            Ok(())
+        }));
+        let properties = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = b.send(Message::Changed(Change::Properties));
+            Ok(())
+        }));
+        let timeline = session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = c.send(Message::Changed(Change::Other));
+            Ok(())
+        }));
+        Self { playback: playback.ok(), properties: properties.ok(), timeline: timeline.ok(), session }
+    }
+
+    fn complete(&self) -> bool {
+        self.playback.is_some() && self.properties.is_some() && self.timeline.is_some()
+    }
+}
+
+impl Drop for SessionEvents {
+    fn drop(&mut self) {
+        if let Some(token) = self.playback {
+            let _ = self.session.RemovePlaybackInfoChanged(token);
+        }
+        if let Some(token) = self.properties {
+            let _ = self.session.RemoveMediaPropertiesChanged(token);
+        }
+        if let Some(token) = self.timeline {
+            let _ = self.session.RemoveTimelinePropertiesChanged(token);
+        }
+    }
+}
+
+fn list_sessions(
+    manager: &GlobalSystemMediaTransportControlsSessionManager,
+) -> windows::core::Result<Vec<GlobalSystemMediaTransportControlsSession>> {
+    let list = manager.GetSessions()?;
+    Ok((0..list.Size()?).filter_map(|i| list.GetAt(i).ok()).collect())
+}
 
 fn send_media_key(key: VIRTUAL_KEY) -> Result<(), String> {
     let input = |flags| INPUT {
@@ -273,15 +431,7 @@ fn observe(session: &GlobalSystemMediaTransportControlsSession) -> Observed {
 /// Every session plus the index of the one to present.
 fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager) -> Option<(GlobalSystemMediaTransportControlsSession, String)> {
     let current = manager.GetCurrentSession().ok().map(|s| session_aumid(&s));
-    let mut sessions: Vec<GlobalSystemMediaTransportControlsSession> = Vec::new();
-    if let Ok(list) = manager.GetSessions() {
-        let count = list.Size().unwrap_or(0);
-        for i in 0..count {
-            if let Ok(session) = list.GetAt(i) {
-                sessions.push(session);
-            }
-        }
-    }
+    let mut sessions = list_sessions(manager).unwrap_or_default();
     // GetSessions can momentarily lag behind GetCurrentSession; never lose the current one.
     if sessions.is_empty() {
         sessions.extend(manager.GetCurrentSession().ok());
@@ -365,6 +515,9 @@ struct Cover {
     data: Option<String>,
     /// Re-read until this instant even when `data` is set (title often precedes the cover).
     refresh_until: Instant,
+    /// Still nothing after this: ask only every `SLOW_POLL`.
+    retry_until: Instant,
+    asked_at: Instant,
     /// Previous track's cover, shown until the new one arrives or the hold expires.
     carried: Option<(String, Instant)>,
 }
@@ -381,17 +534,25 @@ struct HeldMetadata {
 struct Poller {
     cover: Option<Cover>,
     held: Option<HeldMetadata>,
-    idle_polls: u32,
+    /// The last snapshot showed a media session.
+    session: bool,
+    /// When Liner's windows were last looked for, and whether there was one.
+    windows_at: Option<Instant>,
+    liner_running: bool,
+    pids: liner::KnownPids,
     windowed: Option<MediaState>,
 }
 
 impl Poller {
     /// A running Liner that exposes no media session at all: show what its window title says.
     fn window_only_state(&mut self) -> MediaState {
-        // Enumerating windows every second for players that are not running would be wasteful.
-        self.idle_polls = self.idle_polls.wrapping_add(1);
-        if self.idle_polls % 3 == 1 {
-            self.windowed = liner::window_metadata().filter(|(_, artist)| !artist.is_empty()).map(|(title, artist)| MediaState {
+        // Enumerating windows at every look for players that are not running would be wasteful.
+        let every = if self.liner_running { LINER_POLL } else { SLOW_POLL };
+        if self.windows_at.is_none_or(|t| t.elapsed() >= every) {
+            self.windows_at = Some(Instant::now());
+            let windows = liner::windows_known(&mut self.pids);
+            self.liner_running = !windows.is_empty();
+            self.windowed = liner::window_metadata(&windows).filter(|(_, artist)| !artist.is_empty()).map(|(title, artist)| MediaState {
                 available: true,
                 title,
                 artist,
@@ -406,6 +567,24 @@ impl Poller {
         self.windowed.clone().unwrap_or_default()
     }
 
+    /// The player announced new properties: its cover may follow (many publish the title first). Not while the outgoing
+    /// cover is still carried: a longer wait would outlast it.
+    fn properties_changed(&mut self) {
+        if let Some(cover) = self.cover.as_mut().filter(|c| c.carried.is_none()) {
+            let now = Instant::now();
+            cover.refresh_until = now + COVER_REFRESH;
+            cover.retry_until = now + COVER_RETRY;
+        }
+    }
+
+    /// The cover may still change without anything else happening.
+    fn cover_settling(&self) -> bool {
+        let now = Instant::now();
+        self.cover.as_ref().is_some_and(|c| {
+            now < c.refresh_until || (c.data.is_none() && now < c.retry_until) || c.carried.as_ref().is_some_and(|(_, until)| *until > now)
+        })
+    }
+
     fn cover_for(&mut self, session: &GlobalSystemMediaTransportControlsSession, state: &MediaState) -> Option<String> {
         let now = Instant::now();
         let key = format!("{}|{}|{}|{}", state.source_app, state.title, state.artist, state.album);
@@ -417,10 +596,12 @@ impl Poller {
                 .filter(|p| state.is_liner && p.source == state.source_app)
                 .and_then(|p| p.data.or(p.carried.filter(|(_, until)| *until > now).map(|(data, _)| data)))
                 .map(|data| (data, now + CROSSFADE_HOLD));
-            self.cover = Some(Cover { source: state.source_app.clone(), key, data: None, refresh_until: now + COVER_REFRESH, carried });
+            self.cover = Some(Cover { source: state.source_app.clone(), key, data: None, refresh_until: now + COVER_REFRESH, retry_until: now + COVER_RETRY, asked_at: now, carried });
         }
         let cover = self.cover.as_mut()?;
-        if cover.data.is_none() || now < cover.refresh_until {
+        let missing = cover.data.is_none() && (now < cover.retry_until || now.duration_since(cover.asked_at) >= SLOW_POLL);
+        if missing || now < cover.refresh_until {
+            cover.asked_at = now;
             if let Some(fresh) = read_thumbnail(session) {
                 // A cover identical to the carried one is the outgoing track's: not "arrived" yet.
                 let stale = cover.carried.as_ref().is_some_and(|(old, _)| *old == fresh) && now < cover.refresh_until;
@@ -436,9 +617,11 @@ impl Poller {
     fn snapshot(&mut self, manager: &GlobalSystemMediaTransportControlsSessionManager) -> MediaState {
         let Some((session, aumid)) = choose_session(manager) else {
             self.cover = None;
+            self.session = false;
             return self.window_only_state();
         };
-        self.idle_polls = 0;
+        self.session = true;
+        self.windows_at = None;
         self.windowed = None;
 
         let mut state = MediaState { available: true, is_liner: liner::is_liner_aumid(&aumid), source_app: aumid, ..Default::default() };
@@ -478,8 +661,8 @@ impl Poller {
                     .as_ref()
                     .filter(|h| h.source == state.source_app && now.duration_since(h.at) < CROSSFADE_HOLD)
                     .map(|h| (h.title.as_str(), h.artist.as_str(), h.album.as_str()));
-                let (title, artist, album) =
-                    resolve_metadata((&state.title, &state.artist, &state.album), liner::window_metadata(), held);
+                let window = liner::window_metadata(&liner::windows_known(&mut self.pids));
+                let (title, artist, album) = resolve_metadata((&state.title, &state.artist, &state.album), window, held);
                 state.title = title;
                 state.artist = artist;
                 state.album = album;
@@ -579,32 +762,106 @@ fn execute(manager: &GlobalSystemMediaTransportControlsSessionManager, command: 
     Ok(())
 }
 
-fn run(app: AppHandle, rx: Receiver<Request>) {
+fn run(app: AppHandle, tx: Sender<Message>, rx: Receiver<Message>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let mut manager: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
     let mut last_sent: Option<MediaState> = None;
     let mut poller = Poller::default();
+    let mut manager_events: Option<ManagerEvents> = None;
+    let mut session_events: Vec<SessionEvents> = Vec::new();
+    // The app ids `session_events` belong to, and whether Windows said they changed.
+    let mut watched: Vec<String> = Vec::new();
+    let mut rewatch = true;
+    let mut missed = 0u8;
+    let mut command_at: Option<Instant> = None;
+    let mut last = Instant::now();
+    let mut wait = FAST_POLL;
     loop {
         if manager.is_none() {
             manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|op| op.join()).ok();
+            manager_events = manager.as_ref().and_then(|m| ManagerEvents::new(m, &tx));
+            rewatch = true;
         }
-        match rx.recv_timeout(Duration::from_millis(1000)) {
-            Ok(request) => {
-                let result = match &manager {
-                    Some(m) => execute(m, request.command),
-                    None => Err("media service unavailable".into()),
-                };
-                let _ = request.reply.send(result);
+        let mut due = last + wait;
+        let mut announced = false;
+        loop {
+            match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(Message::Request(request)) => {
+                    let result = match &manager {
+                        Some(m) => execute(m, request.command),
+                        None => Err("media service unavailable".into()),
+                    };
+                    let _ = request.reply.send(result);
+                    command_at = Some(Instant::now());
+                    announced = true;
+                    break;
+                }
+                Ok(Message::Changed(change)) => {
+                    announced = true;
+                    match change {
+                        Change::Sessions => rewatch = true,
+                        Change::Properties => poller.properties_changed(),
+                        Change::Other => {}
+                    }
+                    due = due_after_change(Instant::now(), last, due);
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
         }
+        let had_session = poller.session;
+        let mut dead = false;
         let state = match &manager {
-            Some(m) => poller.snapshot(m),
+            Some(m) => {
+                // Registered before the read, so nothing that changes in between is lost.
+                match list_sessions(m) {
+                    Ok(list) => {
+                        let ids: Vec<String> = list.iter().map(session_aumid).collect();
+                        if rewatch || ids != watched {
+                            session_events = list.into_iter().map(|s| SessionEvents::new(s, &tx)).collect();
+                            watched = ids;
+                            rewatch = false;
+                        }
+                    }
+                    Err(_) => dead = true,
+                }
+                poller.snapshot(m)
+            }
             None => MediaState::default(),
         };
+        // Nobody can promise that every player's events arrive: a change only the slow poll found counts against them.
+        let slow = wait >= SLOW_POLL && !announced;
+        let same = |l: &MediaState| (&l.source_app, &l.status, &l.title, &l.artist) == (&state.source_app, &state.status, &state.title, &state.artist);
+        if slow && missed < MISSED_LIMIT && (had_session || poller.session) && last_sent.as_ref().is_some_and(|l| !same(l)) {
+            missed += 1;
+            if missed == MISSED_LIMIT {
+                super::exit_log(&format!("media: change events were missed ({}), back to a look every second", state.source_app));
+            }
+        }
+        // Until the current session is among the watched ones its events are not ours.
+        let events = missed < MISSED_LIMIT
+            && !dead
+            && manager_events.is_some()
+            && session_events.iter().all(SessionEvents::complete)
+            && (!poller.session || !session_events.is_empty());
+        wait = poll_every(Look {
+            session: poller.session.then_some(state.status.as_str()),
+            is_liner: state.is_liner,
+            liner_running: poller.liner_running,
+            settling: poller.cover_settling() || command_at.is_some_and(|t| t.elapsed() < COVER_REFRESH),
+            events,
+            away: presence::away(),
+        });
+        if dead {
+            // The media service restarted: ask for a new manager before the next look.
+            session_events.clear();
+            watched.clear();
+            manager_events = None;
+            manager = None;
+        }
+        last = Instant::now();
         if last_sent.as_ref() != Some(&state) {
             if let Some(latest) = LATEST.get() {
                 *latest.lock() = state.clone();
@@ -631,12 +888,12 @@ struct MediaEvent<'a> {
 }
 
 pub fn start(app: AppHandle) {
-    let (tx, rx) = mpsc::channel::<Request>();
-    let _ = SENDER.set(parking_lot::Mutex::new(tx));
+    let (tx, rx) = mpsc::channel::<Message>();
+    let _ = SENDER.set(parking_lot::Mutex::new(tx.clone()));
     let _ = LATEST.set(parking_lot::Mutex::new(MediaState::default()));
     std::thread::Builder::new()
         .name("lucent-media".into())
-        .spawn(move || run(app, rx))
+        .spawn(move || run(app, tx, rx))
         .expect("spawn media thread");
 }
 
@@ -661,6 +918,36 @@ mod tests {
         assert_eq!(json["coverKept"], true);
         assert_eq!(json["title"], "Song");
         assert!(json["thumbnail"].is_null());
+    }
+
+    #[test]
+    fn events_allow_the_slow_poll_and_liner_keeps_its_rate() {
+        let playing = Look { session: Some("Playing"), events: true, ..Default::default() };
+        assert_eq!(poll_every(playing), SLOW_POLL);
+        assert_eq!(poll_every(Look { settling: true, ..playing }), FAST_POLL);
+        assert_eq!(poll_every(Look { events: false, ..playing }), FAST_POLL);
+        assert_eq!(poll_every(Look { is_liner: true, ..playing }), FAST_POLL);
+        // Away changes nothing while something plays; a paused player can wait.
+        assert_eq!(poll_every(Look { is_liner: true, away: true, ..playing }), FAST_POLL);
+        assert_eq!(poll_every(Look { session: Some("Paused"), is_liner: true, away: true, ..playing }), SLOW_POLL);
+        // No session: Liner may still show in its window title.
+        let none = Look { events: true, ..Default::default() };
+        assert_eq!(poll_every(none), SLOW_POLL);
+        assert_eq!(poll_every(Look { liner_running: true, away: true, ..none }), LINER_POLL);
+        assert_eq!(poll_every(Look { events: false, ..none }), FAST_POLL);
+    }
+
+    #[test]
+    fn a_change_event_looks_soon_but_never_faster_than_once_a_second() {
+        let last = Instant::now();
+        let due = last + SLOW_POLL;
+        let at = |ms: u64| last + Duration::from_millis(ms);
+        // Long after the last look: once the burst is in, and later events of the burst do not push it back.
+        assert_eq!(due_after_change(at(5_000), last, due), at(5_300));
+        assert_eq!(due_after_change(at(5_100), last, at(5_300)), at(5_300));
+        // Right after the last look.
+        assert_eq!(due_after_change(at(100), last, due), at(1_000));
+        assert_eq!(due_after_change(at(950), last, at(1_000)), at(1_000));
     }
 
     fn cand(aumid: &str, status: Status, is_current: bool) -> Candidate {
