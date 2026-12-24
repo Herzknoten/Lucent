@@ -104,18 +104,19 @@ export function upcomingEvents(now = Date.now()): UpcomingEvent[] {
   if (!data?.events) return [];
   const nowDate = new Date(now);
   return data.events
+    .filter((event) => new Date(event.end).getTime() > now)
     .map((event) => {
       const start = new Date(event.start);
       return {
         event,
         minutesUntil: (start.getTime() - now) / 60000,
-        startTimeFormatted: startTimeFormatted(start, event.allDay, nowDate),
-        end: new Date(event.end).getTime(),
+        // Written out only when read (a renewal toast): the tick runs every 5 s over up to 100 events.
+        get startTimeFormatted() {
+          return startTimeFormatted(start, event.allDay, nowDate);
+        },
       };
     })
-    .filter((e) => e.end > now)
-    .sort((a, b) => a.minutesUntil - b.minutesUntil)
-    .map(({ event, minutesUntil, startTimeFormatted: s }) => ({ event, minutesUntil, startTimeFormatted: s }));
+    .sort((a, b) => a.minutesUntil - b.minutesUntil);
 }
 
 function emitCalendarTick(): void {
