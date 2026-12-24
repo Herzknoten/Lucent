@@ -1329,8 +1329,23 @@ fn fullscreen_in_front(dock_hwnd: HWND) -> bool {
     }
     // Richard, 2026-12-13: a click on ANOTHER screen brought this screen's bar back over a fullscreen app that is
     // still there. With the foreground elsewhere, the top window on this screen decides.
+    // Perf (build 236): that walk over every window ran 3 times a second per screen without the focus. Its answer is
+    // kept while neither the foreground nor the set of windows changes, and asked again after `TOP_WALK_EVERY` anyway.
+    let front = unsafe { GetForegroundWindow() }.0 as isize;
+    let key = dock_hwnd.0 as isize;
+    let changed = *WINDOWS_CHANGED_AT.lock();
+    let now = Instant::now();
+    if let Some(a) = TOP_ANSWERS.lock().iter().find(|a| a.dock == key && a.still_good(front, dock_monitor, changed, now)) {
+        return a.hide;
+    }
     let top = windows_on_top(dock_monitor);
     let hide = top_on_monitor_hides(&top, dock_monitor);
+    {
+        let mut answers = TOP_ANSWERS.lock();
+        // Docks that are gone go with their old answer.
+        answers.retain(|a| a.dock != key && now.duration_since(a.at) < TOP_WALK_EVERY);
+        answers.push(TopAnswer { dock: key, front, monitor: dock_monitor, at: now, hide });
+    }
     if hide {
         // Which window hid the bar while the focus is elsewhere, once per window (there was no trace of it).
         static LAST: Mutex<String> = Mutex::new(String::new());
@@ -1348,6 +1363,38 @@ fn fullscreen_in_front(dock_hwnd: HWND) -> bool {
         log_near_miss("top window", first, hide, false);
     }
     hide
+}
+
+/// What the top window on a dock's screen last said (`fullscreen_in_front`).
+struct TopAnswer {
+    dock: isize,
+    front: isize,
+    monitor: RECT,
+    at: Instant,
+    hide: bool,
+}
+
+impl TopAnswer {
+    /// Pure: same foreground, same screen, recent, and read once the last window change had settled (a minimize is
+    /// announced before the window is gone).
+    fn still_good(&self, front: isize, monitor: RECT, changed: Option<Instant>, now: Instant) -> bool {
+        self.front == front
+            && self.monitor == monitor
+            && now.duration_since(self.at) < TOP_WALK_EVERY
+            && changed.is_none_or(|c| self.at.saturating_duration_since(c) >= TOP_SETTLE)
+    }
+}
+
+static TOP_ANSWERS: Mutex<Vec<TopAnswer>> = Mutex::new(Vec::new());
+/// A window that only moves or resizes on another screen raises no event: this is how late it can be noticed.
+const TOP_WALK_EVERY: Duration = Duration::from_millis(1500);
+const TOP_SETTLE: Duration = Duration::from_millis(1000);
+/// Last foreground change, or window created, destroyed or minimized.
+static WINDOWS_CHANGED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// From the sentinel's shell hook and foreground events: the next fullscreen checks look at the windows again.
+pub fn notify_windows_changed() {
+    *WINDOWS_CHANGED_AT.lock() = Some(Instant::now());
 }
 
 /// Build 118 (Richard: « fullscreen dock isnt hiding »): a window that covers the dock's monitor but did not hide the
@@ -1443,6 +1490,7 @@ static FG_WAKE: Lazy<(Mutex<bool>, Condvar)> = Lazy::new(|| (Mutex::new(false), 
 
 /// Called from the WinEvent hook: re-evaluate fullscreen immediately instead of on the next tick.
 pub fn notify_foreground_changed() {
+    notify_windows_changed();
     let (lock, cvar) = &*FG_WAKE;
     *lock.lock() = true;
     cvar.notify_one();
@@ -2281,6 +2329,24 @@ pub fn diagnostics(app: &AppHandle) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_walk_is_reused_only_while_nothing_changed() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let left = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let right = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        let a = TopAnswer { dock: 1, front: 7, monitor: right, at: t0 + ms(2000), hide: true };
+        assert!(a.still_good(7, right, None, t0 + ms(2300)));
+        assert!(a.still_good(7, right, Some(t0), t0 + ms(2300)));
+        // Another window in front, the dock on another screen, or simply old.
+        assert!(!a.still_good(8, right, None, t0 + ms(2300)));
+        assert!(!a.still_good(7, left, None, t0 + ms(2300)));
+        assert!(!a.still_good(7, right, None, t0 + ms(3500)));
+        // A window changed since, or so shortly before that its minimize may still have been playing.
+        assert!(!a.still_good(7, right, Some(t0 + ms(2100)), t0 + ms(2300)));
+        assert!(!a.still_good(7, right, Some(t0 + ms(1500)), t0 + ms(2300)));
+    }
 
     #[test]
     fn stale_hold_fires_after_a_full_idle_period_then_rearms() {
