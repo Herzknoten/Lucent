@@ -130,8 +130,8 @@ pub fn is_anti_cheat(exe: &str) -> bool {
 
 /// Pure: a running game, by file name (`exe`, readable for protected games too) or folder (`path`, when readable).
 fn is_game(exe: &str, path: &str) -> bool {
-    const EXES: [&str; 7] = ["valorant.exe", "valorant-win64-shipping.exe", "league of legends.exe", "leagueclient.exe", "easyanticheat.exe", "easyanticheat_eos.exe", "beservice.exe"];
-    const FOLDERS: [&str; 4] = ["\\steamapps\\common\\", "\\epic games\\", "\\xboxgames\\", "\\riot games\\"];
+    const EXES: [&str; 12] = ["robloxplayerbeta.exe", "overwatch.exe", "wow.exe", "diablo iv.exe", "cod.exe", "valorant.exe", "valorant-win64-shipping.exe", "league of legends.exe", "leagueclient.exe", "easyanticheat.exe", "easyanticheat_eos.exe", "beservice.exe"];
+    const FOLDERS: [&str; 8] = ["\\ea games\\", "\\origin games\\", "\\ubisoft game launcher\\games\\", "\\gog galaxy\\games\\", "\\steamapps\\common\\", "\\epic games\\", "\\xboxgames\\", "\\riot games\\"];
     const NOT: [&str; 4] = ["\\riot client\\", "\\epic games\\launcher\\", "\\epic games\\epic online services\\", "\\wallpaper_engine\\"];
     EXES.contains(&exe) || (FOLDERS.iter().any(|f| path.contains(f)) && !NOT.iter().any(|n| path.contains(n)))
 }
@@ -247,6 +247,11 @@ pub(super) static BUSY: Mutex<()> = Mutex::new(());
 
 fn hand_on(msg: u32, w: WPARAM, l: LPARAM) -> usize {
     let mut answer = 0usize;
+    if msg != WM_COPYDATA && !unsafe { InSendMessage() }.as_bool() {
+        // Posted here, so nobody waits for an answer.
+        let _ = unsafe { PostMessageW(Some(HWND(REAL.load(Ordering::SeqCst) as *mut _)), msg, w, l) };
+        return 0;
+    }
     // Not SMTO_BLOCK: Explorer may ask the sender something meanwhile. A hung Explorer never holds an app for long.
     unsafe { SendMessageTimeoutW(HWND(REAL.load(Ordering::SeqCst) as *mut _), msg, w, l, SMTO_ABORTIFHUNG, 3000, Some(&mut answer)) };
     answer
@@ -329,6 +334,7 @@ pub(super) fn open_window(real: HWND) -> Option<HWND> {
         let hwnd = CreateWindowExW(ex, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None).ok()?;
         // Apps with fewer rights (sandboxed ones) reach Explorer's window, so they must reach this one too.
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
+        share_taskband(hwnd, real);
         raise(hwnd);
         Some(hwnd)
     }
@@ -338,8 +344,32 @@ pub(super) fn raise(hwnd: HWND) {
     let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
 }
 
+/// Programs find the taskbar's buttons (progress, badges, thumbnail buttons) through this property of the first tray
+/// window.
+pub(super) fn share_taskband(hwnd: HWND, real: HWND) {
+    unsafe {
+        let band = GetPropW(real, w!("TaskbandHWND"));
+        if !band.is_invalid() && GetPropW(hwnd, w!("TaskbandHWND")) != band {
+            let _ = SetPropW(hwnd, w!("TaskbandHWND"), Some(band));
+        }
+    }
+}
+
+/// Answers what waits for this thread's window.
+pub(super) fn serve() {
+    let mut m = MSG::default();
+    while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+        unsafe { DispatchMessageW(&m) };
+    }
+}
+
 pub(super) fn close_window(hwnd: HWND) {
     unsafe {
+        // Behind Explorer's first, so new calls go there, then those already on their way: destroying the window would
+        // answer them « refused », and an app that starts right now would lose its icon.
+        let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        serve();
+        let _ = RemovePropW(hwnd, w!("TaskbandHWND"));
         let _ = DestroyWindow(hwnd);
         if let Ok(module) = GetModuleHandleW(None) {
             let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(module.into()));
@@ -366,10 +396,7 @@ fn ask_and_wait(ask: &[isize], own: Option<HWND>) -> bool {
         let mut heard: Option<Instant> = None;
         while start.elapsed() < LONGEST && heard.is_none_or(|t| t.elapsed() < SETTLE) {
             MsgWaitForMultipleObjects(None, false, 30, QS_ALLINPUT);
-            let mut m = MSG::default();
-            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                DispatchMessageW(&m);
-            }
+            serve();
             if let Some(hwnd) = own.filter(|_| raised.elapsed() > Duration::from_millis(100)) {
                 raise(hwnd);
                 raised = Instant::now();
@@ -475,6 +502,7 @@ mod tests {
         assert!(is_game("valorant-win64-shipping.exe", ""));
         assert!(is_game("cs2.exe", r"c:\program files (x86)\steam\steamapps\common\counter-strike\cs2.exe"));
         assert!(is_game("x.exe", r"c:\riot games\valorant\live\x.exe"));
+        assert!(is_game("bf6.exe", r"d:\ea games\battlefield 6\bf6.exe") && is_game("robloxplayerbeta.exe", ""));
         for (exe, path) in [("steam.exe", r"c:\program files (x86)\steam\steam.exe"), ("riotclientservices.exe", r"c:\riot games\riot client\riotclientservices.exe"), ("vgtray.exe", r"c:\program files\riot vanguard\vgtray.exe"), ("epicgameslauncher.exe", r"c:\program files (x86)\epic games\launcher\portal\epicgameslauncher.exe")] {
             assert!(!is_game(exe, path), "{exe}");
         }

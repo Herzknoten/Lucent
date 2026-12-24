@@ -8,8 +8,12 @@
 //! beyond its file name.
 //!
 //! The same condition as for `tray_learn` (Richard, because of anti-cheat): never while a game or a fullscreen app is
-//! open. The window goes away then and comes back afterwards; anti-cheat programs' own icons are passed on unread.
-//! It also goes the moment Explorer ends: a starting Explorer that finds a tray would not become the shell.
+//! open. The window goes away then (within a second) and comes back afterwards; anti-cheat programs' own icons are
+//! passed on unread. It also goes the moment Explorer ends: a starting Explorer that finds a tray would not become the
+//! shell.
+//!
+//! Every program's tray and appbar calls wait for the window's thread, so that thread only passes on, copies the icon
+//! handle and looks for games; pictures are drawn on another.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -19,7 +23,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use once_cell::sync::Lazy;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde::Serialize;
 use tauri::AppHandle;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
@@ -134,6 +138,7 @@ struct Todo {
     tell: HashSet<String>,
 }
 static TODO: Lazy<Mutex<Todo>> = Lazy::new(|| Mutex::new(Todo::default()));
+static WORK: Condvar = Condvar::new();
 
 pub fn standing() -> bool {
     STANDING.load(Ordering::SeqCst)
@@ -141,13 +146,13 @@ pub fn standing() -> bool {
 
 pub(super) fn asked(pid: u32) -> bool {
     let asked = ASKED.lock();
-    asked.1.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) && asked.0.contains(&pid)
+    asked.1.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) && asked.0.contains(&pid)
 }
 
 /// The live look of an app's first visible icon.
 pub fn look(exe_lower: &str) -> Look {
     let icons = ICONS.lock();
-    let Some(icon) = icons.get(exe_lower).and_then(|l| l.iter().find(|i| !i.hidden)) else { return Look::default() };
+    let Some(icon) = icons.get(exe_lower).and_then(|l| l.iter().find(|i| !i.hidden && alive(i))) else { return Look::default() };
     Look { icon_png: icon.shown.clone(), tip: Some(icon.text.clone()).filter(|t| !t.is_empty()) }
 }
 
@@ -156,12 +161,18 @@ pub(super) fn heard(data: &[u8], taken: bool) {
     if !standing() {
         return;
     }
-    let Some(said) = parse(data).filter(|s| taken || s.call == NIM_DELETE) else { return };
-    let pid = apps_enum::window_pid(HWND(said.hwnd as usize as *mut _));
+    // Whose it is comes before what it says.
+    let Some(hwnd) = data.get(12..16).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) else { return };
+    let pid = apps_enum::window_pid(HWND(hwnd as usize as *mut _));
+    // Herzbar's own icon follows its theme, and the bar shows its app icon.
+    if pid == std::process::id() {
+        return;
+    }
     let exe = apps_enum::process_image_path(pid).unwrap_or_default().to_ascii_lowercase();
     if exe.is_empty() || tray_learn::is_anti_cheat(&exe) {
         return;
     }
+    let Some(said) = parse(data).filter(|s| taken || s.call == NIM_DELETE) else { return };
     let mut icons = ICONS.lock();
     let of_app = icons.entry(exe.clone()).or_default();
     let place = of_app.iter().position(|i| i.hwnd == said.hwnd && i.id == said.id);
@@ -172,7 +183,7 @@ pub(super) fn heard(data: &[u8], taken: bool) {
     } else {
         let i = place.unwrap_or_else(|| {
             // Windows of an earlier run of the app are gone, and so are their icons.
-            of_app.retain(|i| unsafe { IsWindow(Some(HWND(i.hwnd as usize as *mut _))) }.as_bool());
+            of_app.retain(alive);
             of_app.push(Icon { hwnd: said.hwnd, id: said.id.clone(), hidden: false, text: String::new(), png: None, shown: None });
             of_app.len() - 1
         });
@@ -187,6 +198,7 @@ pub(super) fn heard(data: &[u8], taken: bool) {
                 if let Some(old) = TODO.lock().draw.insert((exe.clone(), said.hwnd, said.id.clone()), copy.0 as isize) {
                     let _ = unsafe { DestroyIcon(HICON(old as *mut _)) };
                 }
+                WORK.notify_one();
             }
         }
         if (icon.hidden, &icon.text) == (before.0, &before.1) {
@@ -194,6 +206,42 @@ pub(super) fn heard(data: &[u8], taken: bool) {
         }
     }
     TODO.lock().tell.insert(exe);
+    WORK.notify_one();
+}
+
+fn alive(icon: &Icon) -> bool {
+    unsafe { IsWindow(Some(HWND(icon.hwnd as usize as *mut _))) }.as_bool()
+}
+
+/// No longer listening: a text heard earlier may be old from here on (« Syncing »), so the app's name shows instead.
+fn forget_texts() {
+    let mut icons = ICONS.lock();
+    icons.values_mut().for_each(|l| l.retain(alive));
+    icons.retain(|_, l| !l.is_empty());
+    let mut todo = TODO.lock();
+    for (exe, list) in icons.iter_mut() {
+        for icon in list.iter_mut().filter(|i| !i.text.is_empty()) {
+            icon.text.clear();
+            todo.tell.insert(exe.clone());
+        }
+    }
+    WORK.notify_one();
+}
+
+/// The drawing thread: pictures, their files and the page. A shell call for an exe's own icon can take seconds.
+fn draw_loop(app: AppHandle) {
+    let mut told = HashMap::new();
+    loop {
+        {
+            let mut todo = TODO.lock();
+            while todo.draw.is_empty() && todo.tell.is_empty() {
+                WORK.wait(&mut todo);
+            }
+        }
+        draw();
+        tell(&app, &mut told);
+        std::thread::sleep(REDRAW);
+    }
 }
 
 /// Draws what came in; an unchanged picture (many apps send theirs with every text) tells nobody.
@@ -277,10 +325,22 @@ fn ask_changers() {
     if list.is_empty() {
         return;
     }
-    let mut exe_of: HashMap<u32, bool> = HashMap::new();
-    let windows: Vec<(HWND, u32)> = tray_learn::top_level().into_iter().map(|h| (h, apps_enum::window_pid(h))).collect();
-    let mut wanted = |pid: u32| *exe_of.entry(pid).or_insert_with(|| apps_enum::process_image_path(pid).is_some_and(|p| list.contains(&p.to_ascii_lowercase())));
-    let ask: Vec<(HWND, u32)> = windows.into_iter().filter(|(_, pid)| wanted(*pid)).collect();
+    let own = std::process::id();
+    let mut exe_of: HashMap<u32, Option<String>> = HashMap::new();
+    let mut ask: Vec<(HWND, u32)> = Vec::new();
+    // The window its icon belongs to when that is known, else all of the app's. Never Herzbar itself: its sentinel
+    // takes this message for a new Explorer.
+    let heard: HashMap<String, HashSet<u32>> = ICONS.lock().iter().map(|(exe, l)| (exe.clone(), l.iter().filter(|i| alive(i)).map(|i| i.hwnd).collect())).collect();
+    for h in tray_learn::top_level() {
+        let pid = apps_enum::window_pid(h);
+        let exe = exe_of.entry(pid).or_insert_with(|| {
+            apps_enum::process_image_path(pid).map(|p| p.to_ascii_lowercase()).filter(|p| pid != own && list.contains(p) && !tray_learn::is_anti_cheat(p))
+        });
+        let Some(exe) = exe else { continue };
+        if heard.get(exe.as_str()).is_none_or(|l| l.is_empty() || l.contains(&(h.0 as usize as u32))) {
+            ask.push((h, pid));
+        }
+    }
     *ASKED.lock() = (ask.iter().map(|(_, pid)| *pid).collect(), Some(Instant::now()));
     unsafe {
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -300,12 +360,15 @@ pub fn start(app: &AppHandle) {
     if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let app = app.clone();
+    let drawer = app.clone();
+    let _ = std::thread::Builder::new().name("lucent-tray-draw".into()).spawn(move || draw_loop(drawer));
     let _ = std::thread::Builder::new().name("lucent-tray-live".into()).spawn(move || {
-        let (mut said, mut told) = (String::new(), HashMap::new());
+        let mut said = String::new();
         loop {
+            // Before the look at what runs: a game that starts during it counts as new.
+            let known = processes();
             let why = if window_manager::overlays_hidden() { Some("a fullscreen app is in front".to_string()) } else { tray_learn::blocked() };
-            let why = why.or_else(|| stand(&app, &mut told).err());
+            let why = why.or_else(|| stand(known).err());
             // One log line per kind of reason, not per video.
             if let Some(why) = why {
                 if why != said {
@@ -331,14 +394,15 @@ fn processes() -> HashSet<u32> {
 }
 
 /// Listens until a game or fullscreen app opens or Explorer ends (Ok), or says why it could not begin.
-fn stand(app: &AppHandle, told: &mut HashMap<String, Option<String>>) -> Result<(), String> {
-    let mut known = processes();
-    // `known` first: a game that starts from here on counts as new.
-    let (hwnd, explorer) = {
+fn stand(mut known: HashSet<u32>) -> Result<(), String> {
+    let (hwnd, real, explorer) = {
         let _one = tray_learn::BUSY.lock();
         let real = taskbar::explorer_tray().ok_or("no Explorer tray")?;
         if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok() != Some(real) {
             return Err("another program stands in for the tray".into());
+        }
+        if apps_enum::window_pid(real) != apps_enum::window_pid(unsafe { GetShellWindow() }) {
+            return Err("the tray is not Explorer's".into());
         }
         let explorer = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, apps_enum::window_pid(real)) }.map_err(|e| format!("Explorer cannot be watched: {e}"))?;
         let Some(hwnd) = tray_learn::open_window(real) else {
@@ -346,45 +410,29 @@ fn stand(app: &AppHandle, told: &mut HashMap<String, Option<String>>) -> Result<
             return Err("the window could not open".into());
         };
         STANDING.store(true, Ordering::SeqCst);
-        (hwnd, explorer)
+        (hwnd, real, explorer)
     };
     ask_changers();
-    let (mut looked, mut covered, mut drawn) = (Instant::now(), Instant::now(), Instant::now());
-    let mut front = unsafe { GetForegroundWindow() };
+    let mut looked = Instant::now();
     loop {
-        let waiting = { let t = TODO.lock(); !t.draw.is_empty() || !t.tell.is_empty() };
-        let wait = if waiting { REDRAW.saturating_sub(drawn.elapsed()) } else if super::presence::away() { LOOK * 5 } else { LOOK };
+        let wait = if super::presence::away() { LOOK * 5 } else { LOOK };
         let woke = unsafe { MsgWaitForMultipleObjects(Some(&[explorer]), false, wait.as_millis() as u32, QS_ALLINPUT) };
         if woke == WAIT_OBJECT_0 {
             break;
         }
-        let mut m = MSG::default();
-        while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
-            unsafe { DispatchMessageW(&m) };
-        }
-        if waiting && drawn.elapsed() >= REDRAW {
-            draw();
-            tell(app, told);
-            drawn = Instant::now();
-        }
+        tray_learn::serve();
         if looked.elapsed() < LOOK {
             continue;
         }
         looked = Instant::now();
         let now = processes();
         let new: Vec<u32> = now.difference(&known).copied().collect();
-        let in_front = unsafe { GetForegroundWindow() };
-        if window_manager::overlays_hidden() || tray_learn::games_among(&new) {
+        // The last one also sees a video on another screen. Explorer can drop its tray window without ending.
+        if window_manager::overlays_hidden() || tray_learn::games_among(&new) || !unsafe { IsWindow(Some(real)) }.as_bool() || tray_learn::fullscreen().is_some() {
             break;
         }
-        // A fullscreen app on another screen, or one that grew without coming to the front.
-        if in_front != front || covered.elapsed() > LOOK * 5 {
-            covered = Instant::now();
-            if tray_learn::fullscreen().is_some() {
-                break;
-            }
-        }
-        (known, front) = (now, in_front);
+        known = now;
+        tray_learn::share_taskband(hwnd, real);
         if unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok() != Some(hwnd) {
             tray_learn::raise(hwnd);
         }
@@ -393,6 +441,7 @@ fn stand(app: &AppHandle, told: &mut HashMap<String, Option<String>>) -> Result<
     STANDING.store(false, Ordering::SeqCst);
     tray_learn::close_window(hwnd);
     let _ = unsafe { CloseHandle(explorer) };
+    forget_texts();
     Ok(())
 }
 
