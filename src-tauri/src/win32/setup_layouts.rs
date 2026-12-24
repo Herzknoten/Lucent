@@ -28,6 +28,13 @@ const SETTLE: Duration = Duration::from_secs(5);
 const WHEN_QUIET: Duration = Duration::from_secs(20);
 const CAPTURE_AFTER: Duration = Duration::from_secs(25);
 const TICK: Duration = Duration::from_secs(5);
+/// The tick while the PC is locked or its display off. Well under what `slept` takes for a sleep, and short enough that
+/// a wake is still noticed soon when the lock screen stays up.
+const TICK_AWAY: Duration = Duration::from_secs(10);
+/// The displays are asked by name at least this often, and at once when a rect or a scale changed.
+const NAMES_EVERY: Duration = Duration::from_secs(60);
+/// No input for this long: nobody moved a window or an icon since the last look (icons: every sixth tick).
+const UNTOUCHED: Duration = Duration::from_secs(90);
 /// How long after a fullscreen app has left the front before anything is looked at again.
 const AFTER_GAME: Duration = Duration::from_secs(20);
 /// More windows than this on one screen are left where they are by « Tidy now »: the frames would be too small.
@@ -474,11 +481,15 @@ fn align_displays(db: &Db, tries: &mut Vec<Instant>) -> bool {
     }
 }
 
+fn rects() -> Vec<(R, u32)> {
+    monitors().into_iter().map(|m| (m.0, m.2)).collect()
+}
+
 /// What the watcher compares from one look to the next: each monitor's rect and DPI (not its work area: Herzbar's
 /// own bar changes that) and the setup key, so a different monitor of the same size on the same port is a change.
 fn observe() -> (Vec<(R, u32)>, String, String) {
     let (key, label) = current();
-    (monitors().into_iter().map(|m| (m.0, m.2)).collect(), key, label)
+    (rects(), key, label)
 }
 
 /// Started once. Every few seconds: a display change, once it has stood still (and DWM is no longer fragile), puts
@@ -506,8 +517,9 @@ pub fn start(app: AppHandle) {
         let mut align_tries: Vec<Instant> = Vec::new();
         let mut last_tick = std::time::SystemTime::now();
         let mut woke_pending = false;
+        let mut named_at = Instant::now();
         loop {
-            std::thread::sleep(TICK);
+            super::presence::pause(TICK, TICK_AWAY);
             let Some(state) = app.try_state::<crate::AppState>() else { continue };
             let db = &state.db;
             // A long gap between two ticks is a sleep (build 195; Richard, 2026-12-20: every sleep disconnects his
@@ -532,7 +544,15 @@ pub fn start(app: AppHandle) {
                 icons_look = None;
                 continue;
             }
-            let now = observe();
+            // Asking Windows for the displays' names is a driver round trip per screen: skipped while nothing is going
+            // on and every rect and scale is as before. A same-size screen swapped on the same port changes only the
+            // name, so it is asked again each minute (and by `still` before anything is saved or moved).
+            let now = if !woke && game.is_none() && changed_at.is_none() && named_at.elapsed() < NAMES_EVERY && rects() == seen.0 {
+                seen.clone()
+            } else {
+                named_at = Instant::now();
+                observe()
+            };
             if let Some((last, first)) = game {
                 if last.elapsed() < AFTER_GAME {
                     continue;
@@ -658,8 +678,10 @@ pub fn start(app: AppHandle) {
             if Instant::now() < capture_from || !enabled(db, &key) {
                 continue;
             }
+            // What stands was looked at after the last input, and it is what is saved: nothing to read again.
+            let untouched = super::window_manager::idle_for() >= UNTOUCHED;
             tick = tick.wrapping_add(1);
-            if tick % 6 == 0 {
+            if tick % 6 == 0 && (icons_owed || !untouched || icons_look.is_none() || icons_look != icons_saved) {
                 if icons_owed {
                     if still(&seen) && scale_fits(db, &icons_key(&key), &scale) && super::desktop_icons::place_named(saved_icons(db, &key)).is_some() {
                         icons_owed = false;
@@ -677,6 +699,9 @@ pub fn start(app: AppHandle) {
                     }
                     icons_look = Some(now_icons);
                 }
+            }
+            if untouched && last_look.is_some() && last_look == last_saved {
+                continue;
             }
             // Another virtual desktop shows other windows: its own record, and two fresh looks before saving.
             let desktop_here = desktop_now();
