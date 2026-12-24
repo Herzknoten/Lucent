@@ -114,19 +114,47 @@ fn user_text(rec: &Value) -> Option<String> {
     Some(text.to_string())
 }
 
-/// The opening of a session's transcript (`<config>/projects/<folder>/<sessionId>.jsonl`), cached: it never changes.
-fn transcript_opening(sessions_dir: &std::path::Path, session_id: &str) -> Option<Opening> {
-    static CACHE: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::HashMap<String, Option<Opening>>>> = once_cell::sync::Lazy::new(Default::default);
-    if let Some(hit) = CACHE.lock().get(session_id) {
-        return hit.clone();
-    }
+/// A session's transcript, `<config>/projects/<folder>/<sessionId>.jsonl`. Its folder is remembered: finding it looks
+/// into every project folder.
+fn transcript_path(sessions_dir: &std::path::Path, session_id: &str) -> Option<PathBuf> {
+    static CACHE: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::HashMap<String, PathBuf>>> = once_cell::sync::Lazy::new(Default::default);
     let projects = sessions_dir.parent()?.join("projects");
+    let known = CACHE.lock().get(session_id).cloned();
+    if let Some(path) = known.filter(|p| p.starts_with(&projects) && p.is_file()) {
+        return Some(path);
+    }
     let file = format!("{session_id}.jsonl");
     let path = std::fs::read_dir(&projects).ok()?.flatten().map(|d| d.path().join(&file)).find(|p| p.is_file())?;
+    let mut cache = CACHE.lock();
+    if cache.len() > 64 {
+        cache.clear();
+    }
+    cache.insert(session_id.to_string(), path.clone());
+    Some(path)
+}
+
+/// The opening of a session's transcript, cached: it never changes once it is there. A transcript without one yet (new,
+/// or begun with a slash command) is read again when it has grown, until its first 400 lines held none.
+fn transcript_opening(sessions_dir: &std::path::Path, session_id: &str) -> Option<Opening> {
+    const LINES: usize = 400;
+    /// With the file length it was read at; None: nothing more to look for.
+    type Cache = std::collections::HashMap<String, (Option<Opening>, Option<u64>)>;
+    static CACHE: once_cell::sync::Lazy<parking_lot::Mutex<Cache>> = once_cell::sync::Lazy::new(Default::default);
+    let known = CACHE.lock().get(session_id).cloned();
+    if let Some((found, None)) = known {
+        return found;
+    }
+    let path = transcript_path(sessions_dir, session_id)?;
+    let len = std::fs::metadata(&path).ok()?.len();
+    if known.is_some_and(|(_, at)| at == Some(len)) {
+        return None;
+    }
     use std::io::BufRead;
     let reader = std::io::BufReader::new(std::fs::File::open(&path).ok()?);
     let mut found = None;
-    for line in reader.lines().take(400).map_while(Result::ok) {
+    let mut read = 0;
+    for line in reader.lines().take(LINES).map_while(Result::ok) {
+        read += 1;
         if !line.contains("\"type\":\"user\"") && !line.contains("\"type\": \"user\"") {
             continue;
         }
@@ -137,7 +165,8 @@ fn transcript_opening(sessions_dir: &std::path::Path, session_id: &str) -> Optio
             break;
         }
     }
-    CACHE.lock().insert(session_id.to_string(), found.clone());
+    let again = (found.is_none() && read < LINES).then_some(len);
+    CACHE.lock().insert(session_id.to_string(), (found.clone(), again));
     found
 }
 
@@ -214,9 +243,7 @@ fn transcript_tail(sessions_dir: &std::path::Path, session_id: &str) -> Option<T
     use std::io::{Read, Seek, SeekFrom};
     type Cache = std::collections::HashMap<String, (u64, std::time::SystemTime, Tail)>;
     static CACHE: once_cell::sync::Lazy<parking_lot::Mutex<Cache>> = once_cell::sync::Lazy::new(Default::default);
-    let projects = sessions_dir.parent()?.join("projects");
-    let file = format!("{session_id}.jsonl");
-    let path = std::fs::read_dir(&projects).ok()?.flatten().map(|d| d.path().join(&file)).find(|p| p.is_file())?;
+    let path = transcript_path(sessions_dir, session_id)?;
     let meta = std::fs::metadata(&path).ok()?;
     let (len, modified) = (meta.len(), meta.modified().ok()?);
     let before = CACHE.lock().get(session_id).cloned();
@@ -417,32 +444,47 @@ fn alive(pid: u32, _started_at_ms: Option<i64>) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
 
+/// Every `sessions` folder there is, with its account's compaction window.
+fn accounts() -> Vec<(PathBuf, Option<i64>)> {
+    sessions_dirs()
+        .into_iter()
+        .filter(|d| d.is_dir())
+        .map(|d| {
+            let window = compact_window(&d);
+            (d, window)
+        })
+        .collect()
+}
+
 /// Every live Claude Code session on this PC (empty when Claude Code is not used here).
 pub fn sessions() -> Vec<Value> {
+    sessions_in(&accounts())
+}
+
+fn sessions_in(accounts: &[(PathBuf, Option<i64>)]) -> Vec<Value> {
     let now = chrono::Utc::now().timestamp_millis();
     let mut out: Vec<Value> = Vec::new();
-    for dir in sessions_dirs() {
-        let Ok(read) = std::fs::read_dir(&dir) else { continue };
-        let window = compact_window(&dir);
+    for (dir, window) in accounts {
+        let Ok(read) = std::fs::read_dir(dir) else { continue };
         for s in read
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
             .filter_map(|e| std::fs::read_to_string(e.path()).ok())
             .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
-            .filter_map(|meta| entry(&meta, now, alive, |id| transcript_opening(&dir, id)))
+            .filter_map(|meta| entry(&meta, now, alive, |id| transcript_opening(dir, id)))
         {
             let mut s = s;
             let needs = matches!(s.get("state").and_then(Value::as_str), Some("waiting" | "done"));
-            if let Some(tail) = s["id"].as_str().map(str::to_string).and_then(|id| transcript_tail(&dir, &id)) {
+            if let Some(tail) = s["id"].as_str().map(str::to_string).and_then(|id| transcript_tail(dir, &id)) {
                 if needs {
                     s["ask"] = json!(tail.ask);
                 }
                 if let Some(tokens) = tail.context.filter(|t| *t > 0) {
                     s["contextTokens"] = json!(tokens);
-                    s["compactsAt"] = json!(compacts_at(window, tokens));
+                    s["compactsAt"] = json!(compacts_at(*window, tokens));
                 }
             }
-            s["resume"] = resume_line(s["id"].as_str().unwrap_or(""), s["cwd"].as_str().unwrap_or(""), account_of(&dir).as_deref())
+            s["resume"] = resume_line(s["id"].as_str().unwrap_or(""), s["cwd"].as_str().unwrap_or(""), account_of(dir).as_deref())
                 .map(Value::String)
                 .unwrap_or(Value::Null);
             if let Some(fields) = s.as_object_mut() {
@@ -599,6 +641,47 @@ mod tests {
         assert_eq!(compacts_at(Some(400_000), 500_000), None);
     }
 
+    /// Build 236: a session that began with a slash command, or whose file was still empty, kept the folder's name.
+    #[test]
+    fn an_opening_written_later_is_found() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("herzbar-opening-{}", std::process::id()));
+        let (sessions, project) = (root.join("sessions"), root.join("projects").join("p"));
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("s-late.jsonl");
+        let user = |text: &str| json!({"type": "user", "message": {"content": text}}).to_string();
+        std::fs::write(&file, format!("{}\n", user("<command-name>/clear</command-name>"))).unwrap();
+        assert_eq!(transcript_opening(&sessions, "s-late"), None);
+        assert_eq!(transcript_opening(&sessions, "s-late"), None);
+        writeln!(std::fs::OpenOptions::new().append(true).open(&file).unwrap(), "{}", user("compare my insurance plans")).unwrap();
+        assert_eq!(transcript_opening(&sessions, "s-late").and_then(|o| o.title).as_deref(), Some("compare my insurance plans"));
+        // Moved to another project folder: found again.
+        let moved = root.join("projects").join("q");
+        std::fs::create_dir_all(&moved).unwrap();
+        assert_eq!(transcript_path(&sessions, "s-late"), Some(file.clone()));
+        std::fs::rename(&file, moved.join("s-late.jsonl")).unwrap();
+        assert_eq!(transcript_path(&sessions, "s-late"), Some(moved.join("s-late.jsonl")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_folders_are_looked_at_often_only_while_a_dot_can_change() {
+        let of = |states: &[&str]| states.iter().map(|s| json!({ "state": s })).collect::<Vec<_>>();
+        for shown in ["working", "waiting", "done"] {
+            assert_eq!(rescan_ms(&of(&["idle", shown]), false), 3_000, "{shown}");
+        }
+        assert_eq!(rescan_ms(&of(&["working"]), true), 15_000);
+        assert_eq!(rescan_ms(&of(&["idle", "idle"]), false), 15_000);
+        assert_eq!(rescan_ms(&[], false), 60_000);
+    }
+
+    #[test]
+    fn a_kept_answer_goes_on_counting_idle_time() {
+        let kept = json!({ "sessions": [{ "id": "a", "idleS": 5 }, { "id": "b", "idleS": null }], "sig": "x" });
+        assert_eq!(aged(kept, 20), json!({ "sessions": [{ "id": "a", "idleS": 25 }, { "id": "b", "idleS": null }], "sig": "x" }));
+    }
+
     #[test]
     fn a_resume_line_opens_the_session_in_its_folder_or_is_not_offered() {
         let id = "0b1c2d3e-aaaa-4bbb-8ccc-0123456789ab";
@@ -669,8 +752,8 @@ mod tests {
 
 // ---------------------------------------------------------------------------------------------
 // Live updates (Richard, 2026-12-10: « pulsing dots have a very strong lag of up to 10 seconds »): the dots were polled
-// every 20 s. Now this PC's session folders are watched (a change wakes the reader at once, plus a 3 s rescan for
-// sessions whose process died and for « finished » turning idle), and rec-dev's endpoint is long-polled (it answers
+// every 20 s. Now this PC's session folders are watched (a change wakes the reader at once, plus a rescan, `rescan_ms`,
+// for sessions whose process died and for « finished » turning idle), and rec-dev's endpoint is long-polled (it answers
 // within half a second of a change). Each change is pushed to the tile as `claude:sessions`.
 
 static LOCAL: parking_lot::Mutex<Vec<Value>> = parking_lot::Mutex::new(Vec::new());
@@ -678,6 +761,10 @@ static REMOTE: parking_lot::Mutex<Option<Value>> = parking_lot::Mutex::new(None)
 static REMOTE_ERROR: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
 /// When rec-dev last answered (ms since 1970): how old its rows are while it does not.
 static REMOTE_AT: parking_lot::Mutex<Option<i64>> = parking_lot::Mutex::new(None);
+/// The address REMOTE came from.
+static REMOTE_URL: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+/// The long poll answers at least every 25 s; older than this it has a problem.
+const REMOTE_FRESH_MS: i64 = 45_000;
 static SHOWN: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
 
 /// What the dots show (idle seconds tick and do not count).
@@ -694,6 +781,26 @@ pub fn remote_at() -> Option<i64> {
 /// The status endpoint's last good answer: what the list keeps showing while it does not answer.
 pub fn last_remote() -> Option<Value> {
     REMOTE.lock().clone()
+}
+
+/// The long poll's answer and when it came, while it is recent and from `url`: no request of its own is needed then.
+pub fn fresh_remote(url: &str) -> Option<(Value, i64)> {
+    let at = remote_at()?;
+    let age = chrono::Utc::now().timestamp_millis() - at;
+    if !(0..REMOTE_FRESH_MS).contains(&age) || REMOTE_ERROR.lock().is_some() || *REMOTE_URL.lock() != url {
+        return None;
+    }
+    Some((aged(last_remote()?, age / 1000), at))
+}
+
+/// Pure. rec-dev's answer `seconds` later: its « idle for » times have gone on.
+fn aged(mut remote: Value, seconds: i64) -> Value {
+    for s in remote.get_mut("sessions").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(idle) = s.get("idleS").and_then(Value::as_i64) {
+            s["idleS"] = json!(idle + seconds);
+        }
+    }
+    remote
 }
 
 /// The merged list as the `claude_sessions` command answers it.
@@ -726,6 +833,19 @@ pub fn start(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move { poll_remote(app).await });
 }
 
+/// Pure. How long the watcher waits for a file change before it looks anyway. A session that starts waiting writes its
+/// file, which wakes the watcher at once whatever this says; the look is for what no file tells: a process that died,
+/// a « finished » that is 30 minutes old. Idle sessions are not on the bar, and with none only a new file matters.
+fn rescan_ms(sessions: &[Value], away: bool) -> u32 {
+    if sessions.is_empty() {
+        60_000
+    } else if away || sessions.iter().all(|s| s["state"] == "idle") {
+        15_000
+    } else {
+        3_000
+    }
+}
+
 #[cfg(windows)]
 fn watch_local(app: tauri::AppHandle) {
     use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
@@ -737,26 +857,31 @@ fn watch_local(app: tauri::AppHandle) {
     use windows::core::PCWSTR;
     loop {
         // The account folders are listed again each minute (a new .claude-<name>).
-        let handles: Vec<HANDLE> = sessions_dirs()
+        let accounts = accounts();
+        let handles: Vec<HANDLE> = accounts
             .iter()
-            .filter(|d| d.is_dir())
-            .filter_map(|d| {
+            .filter_map(|(d, _)| {
                 let wide: Vec<u16> = d.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
                 unsafe { FindFirstChangeNotificationW(PCWSTR(wide.as_ptr()), false, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME) }.ok()
             })
             .collect();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
-            *LOCAL.lock() = sessions();
+            let found = sessions_in(&accounts);
+            // A folder that could not be watched is only read by looking.
+            let every = if handles.len() < accounts.len() { 3_000 } else { rescan_ms(&found, crate::win32::presence::away()) };
+            *LOCAL.lock() = found;
             publish(&app);
-            if std::time::Instant::now() >= until {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
                 break;
             }
+            let wait = every.min(left.as_millis() as u32 + 1);
             if handles.is_empty() {
-                std::thread::sleep(std::time::Duration::from_secs(3));
+                std::thread::sleep(std::time::Duration::from_millis(wait.into()));
                 continue;
             }
-            let woke = unsafe { WaitForMultipleObjects(&handles, false, 3000) };
+            let woke = unsafe { WaitForMultipleObjects(&handles, false, wait) };
             if woke == WAIT_FAILED {
                 std::thread::sleep(std::time::Duration::from_secs(3));
                 break;
@@ -922,6 +1047,7 @@ async fn poll_remote(app: tauri::AppHandle) {
                 announce(&app, &v);
                 let next = v.get("sig").and_then(Value::as_str).map(String::from);
                 *REMOTE.lock() = Some(v);
+                *REMOTE_URL.lock() = url;
                 *REMOTE_AT.lock() = Some(chrono::Utc::now().timestamp_millis());
                 *REMOTE_ERROR.lock() = None;
                 publish(&app);

@@ -20,6 +20,7 @@ use super::{accounts, google_calendar, ical_parser, prayer_times, stack};
 use crate::AppState;
 use crate::storage::secrets;
 use crate::storage::settings::Settings;
+use crate::win32::presence;
 
 pub const PROVIDERS: &[&str] = &[
     // Build 140 (Richard, 2026-12-13): the creator and revenue providers (Stripe, Polar, Dodo, DataFast, X, YouTube,
@@ -1609,17 +1610,64 @@ pub async fn refresh_all(app: &AppHandle) {
     }
 }
 
+/// Minutes between looks while the session is locked or its display is off. Not « no input »: he may be reading.
+const AWAY_MINUTES: u64 = 30;
+
+/// Everything, back at the screen: what he is about to need first. Returns what failed.
+async fn refresh_on_return(app: &AppHandle) -> Vec<&'static str> {
+    const FIRST: [&str; 2] = ["calendar", "ntfy"];
+    let mut failed = Vec::new();
+    for id in FIRST.into_iter().chain(PROVIDERS.iter().copied().filter(|p| !FIRST.contains(p))) {
+        if refresh(app, id).await.status == "error" {
+            failed.push(id);
+        }
+    }
+    failed
+}
+
+/// A minute, or while away until somebody is back: at once when he came back since the loop last looked (`skipped`).
+async fn next_minute(skipped: bool) {
+    if skipped || presence::away() {
+        let _ = tauri::async_runtime::spawn_blocking(|| presence::pause(Duration::ZERO, Duration::from_secs(60))).await;
+    } else {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut minute: u64 = 0;
+        let mut skipped = false;
+        let mut failed: Vec<&str> = Vec::new();
         refresh_all(&app).await;
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            next_minute(skipped).await;
             minute += 1;
             let (poll, simulation) = {
                 let s = app.state::<AppState>().settings.read().clone();
                 (s.providers.poll_minutes.max(1) as u64, s.simulation)
             };
+            if presence::away() && !simulation {
+                skipped = true;
+                if minute % poll.max(AWAY_MINUTES) == 0 {
+                    for id in PROVIDERS {
+                        // Back in the middle of it (offline this can take minutes): his own refresh comes first.
+                        if !presence::away() {
+                            break;
+                        }
+                        refresh(&app, id).await;
+                    }
+                }
+                continue;
+            }
+            if std::mem::take(&mut skipped) {
+                failed = refresh_on_return(&app).await;
+                continue;
+            }
+            // After a wake he can be back before the network is: what failed then is asked once more.
+            for id in std::mem::take(&mut failed) {
+                refresh(&app, id).await;
+            }
             // Simulation refreshes every minute so drifting values exercise the automations.
             if simulation || minute % poll == 0 {
                 refresh_all(&app).await;

@@ -35,6 +35,12 @@ use windows::core::{GUID, PCWSTR, PWSTR};
 use super::{from_wide, wide};
 
 const INDEX_TTL: Duration = Duration::from_secs(60);
+/// For reads the bar makes by itself: every app-strip refresh names its Store apps from the index, and at 60 s that
+/// rebuilt all of it (and trimmed every working set) each minute. Installs arrive through the watcher; this is its net.
+const PASSIVE_TTL: Duration = Duration::from_secs(3600);
+/// For such a read that finds nothing: a scan the AppsFolder did not answer leaves an index without Store apps, and
+/// their pins would have no name and no way to open until the next one.
+const MISS_TTL: Duration = Duration::from_secs(300);
 const MAX_DEPTH: usize = 6;
 const MAX_ENTRIES: usize = 6000;
 pub const MAX_RESULTS: usize = 8;
@@ -402,15 +408,15 @@ fn rebuild() -> Arc<Vec<Entry>> {
 
 /// Stale-while-revalidate: an expired index is still answered at once while a background thread
 /// rescans, so newly installed apps show up without ever making a keystroke wait.
-fn index() -> Arc<Vec<Entry>> {
+fn index(ttl: Duration) -> Arc<Vec<Entry>> {
     let cached = INDEX.lock().clone();
     match cached {
         Some((at, entries)) => {
-            if at.elapsed() >= INDEX_TTL && !REFRESHING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            if at.elapsed() >= ttl && !REFRESHING.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 let _ = std::thread::Builder::new().name("lucent-app-index".into()).spawn(|| {
-                    rebuild();
+                    // Tells the open search when something changed: its results came from the old index.
+                    reconcile();
                     REFRESHING.store(false, std::sync::atomic::Ordering::SeqCst);
-                    super::memory::request_trim(Duration::from_secs(2));
                 });
             }
             entries
@@ -559,7 +565,7 @@ unsafe extern "system" fn watch_proc(
 }
 
 pub fn search(query: &str) -> Vec<AppHit> {
-    rank(&index(), query, MAX_RESULTS)
+    rank(&index(INDEX_TTL), query, MAX_RESULTS)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -747,13 +753,14 @@ pub fn packaged_target(path: &str) -> Option<String> {
 /// (launch target, name as Start shows it) of the app whose package holds `path`: "Outlook", not "Olk" (build 148).
 pub fn packaged_app(path: &str) -> Option<(String, String)> {
     let wanted = format!("{APPS_FOLDER_PREFIX}{}!", package_family(path)?).to_ascii_lowercase();
-    index().iter().map(|e| &e.hit).find(|h| h.path.to_ascii_lowercase().starts_with(&wanted)).map(|h| (h.path.clone(), h.name.clone()))
+    let find = |ttl| index(ttl).iter().map(|e| &e.hit).find(|h| h.path.to_ascii_lowercase().starts_with(&wanted)).map(|h| (h.path.clone(), h.name.clone()));
+    find(PASSIVE_TTL).or_else(|| find(MISS_TTL))
 }
 
 /// True when `path` is something the index produced (the launcher only launches those).
 pub fn is_indexed(path: &str) -> bool {
     let wanted = path.to_ascii_lowercase();
-    index().iter().any(|e| e.hit.path.to_ascii_lowercase() == wanted)
+    index(INDEX_TTL).iter().any(|e| e.hit.path.to_ascii_lowercase() == wanted)
 }
 
 #[cfg(test)]
