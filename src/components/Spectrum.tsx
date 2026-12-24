@@ -1,9 +1,12 @@
 // A canvas spectrum (rounded bars) fed by lib/spectrum.ts. Colour comes from the element's CSS `color`, so a
 // tint or theme variable works. It eases toward the levels each frame, settles to a flat line when they stop, and
-// stops drawing while the window is hidden.
+// stops drawing once settled (the next levels wake it) or while the window is hidden.
 
 import { useEffect, useRef } from "react";
-import { BANDS, spectrumNow } from "../lib/spectrum";
+import { BANDS, onSpectrum, spectrumNow } from "../lib/spectrum";
+
+/** Shortest time between two drawings: every second frame of a 120 Hz screen, every frame of a 60 or 75 Hz one. */
+const MIN_FRAME_MS = 12.5;
 
 export function Spectrum(props: {
   /** Bars drawn (the 16 bands are averaged into fewer, or interpolated across more). */
@@ -14,7 +17,7 @@ export function Spectrum(props: {
   gap?: number;
   className?: string;
   style?: React.CSSProperties;
-  /** Called every frame with the bass energy 0..1 (for pulses elsewhere). */
+  /** Called with the bass energy 0..1 when it changes (for pulses elsewhere), and with 0 at the end. */
   onBass?: (bass: number) => void;
 }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
@@ -30,9 +33,22 @@ export function Spectrum(props: {
     let color = getComputedStyle(canvas).color;
     let frame = 0;
     let raf = 0;
-    const draw = () => {
-      raf = requestAnimationFrame(draw);
+    let drawnAt = 0;
+    let steps = 0;
+    let lastBass = -1;
+    const wake = () => {
+      if (!raf) raf = requestAnimationFrame(draw);
+    };
+    const draw = (now: number) => {
+      raf = 0;
       if (document.hidden) return;
+      steps += 1;
+      if (now - drawnAt < MIN_FRAME_MS) return wake();
+      drawnAt = now;
+      // The easing is per display frame: the skipped ones count, so the bars move at the same speed as before.
+      const ease = 1 - 0.65 ** steps;
+      steps = 0;
+      let moving = false;
       const dpr = window.devicePixelRatio || 1;
       const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
       const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
@@ -42,7 +58,8 @@ export function Spectrum(props: {
       }
       if (++frame % 60 === 0) color = getComputedStyle(canvas).color;
       const { levels, bass } = spectrumNow();
-      onBass.current?.(bass);
+      if (bass !== lastBass) onBass.current?.(bass);
+      lastBass = bass;
       ctx.clearRect(0, 0, w, h);
       ctx.fillStyle = color;
       const g = gap * dpr;
@@ -61,7 +78,8 @@ export function Spectrum(props: {
           const k = Math.floor(pos);
           v = levels[k] + (levels[Math.min(BANDS - 1, k + 1)] - levels[k]) * (pos - k);
         }
-        shown[i] += (v - shown[i]) * 0.35;
+        shown[i] += (v - shown[i]) * ease;
+        if (Math.abs(v - shown[i]) > 0.002) moving = true;
         const bh = Math.max(Math.min(bw, 2.5 * dpr), shown[i] * h);
         const x = i * (bw + g);
         const y = mirror ? (h - bh) / 2 : h - bh;
@@ -71,9 +89,16 @@ export function Spectrum(props: {
         else ctx.rect(x, y, bw, bh);
         ctx.fill();
       }
+      if (moving) wake();
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    const off = onSpectrum(wake);
+    wake();
+    return () => {
+      off();
+      cancelAnimationFrame(raf);
+      // Paused or slid away: no pulse left standing on the cover.
+      onBass.current?.(0);
+    };
   }, [bars, mirror, gap]);
   // A canvas with only left/right insets keeps its intrinsic 300 px: the wrapper takes the box, the canvas fills it.
   return (

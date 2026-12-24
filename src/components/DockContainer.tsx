@@ -39,7 +39,7 @@ import { createPortal } from "react-dom";
 import { getHub, useHub } from "../engine/DataHub";
 import { APP_ICON_THEMES, GLASS_TINTS, SIZE_ORDER, SIZES, THEMES, THEME_ORDER, concentric, frostPreset } from "../engine/ThemeEngine";
 import { LANGUAGES, useI18n } from "../i18n";
-import { pushDragCapture, useHitRegion } from "../lib/hitRegions";
+import { pushDragCapture, registerHitElement, useHitRegion } from "../lib/hitRegions";
 import { GLASS_BULGE, MAG_HEADROOM, attachMagnifier } from "../lib/magnify";
 import { patchSettings, useSettings } from "../lib/hooks";
 import { broadcast, ipc, isExtraDock, subscribe, type HitRect } from "../lib/ipc";
@@ -284,7 +284,25 @@ export function DockContainer() {
   // Magnification: label pill + a hit region that also covers the headroom while icons are grown.
   const magLabelRef = useRef<HTMLDivElement | null>(null);
   const headroomRef = useRef<HTMLDivElement | null>(null);
-  const [magnifying, setMagnifying] = useState(false);
+  const magnifying = useRef(false);
+  const headroomOff = useRef<(() => void) | null>(null);
+  // Refs, not state: the hover animation starting and settling must not render the whole bar.
+  const syncHeadroom = () => {
+    const el = headroomRef.current;
+    if (el && magnifying.current && !getHub().fullscreen) headroomOff.current ??= registerHitElement(el);
+    else {
+      headroomOff.current?.();
+      headroomOff.current = null;
+    }
+  };
+  useEffect(syncHeadroom, [fullscreen]);
+  useEffect(
+    () => () => {
+      headroomOff.current?.();
+      headroomOff.current = null;
+    },
+    [],
+  );
   const itemRefs = useRef(new Map<string, HTMLDivElement>());
   // Full bar: the middle zone is centred on the screen, like the Windows 11 taskbar, not between the left and right
   // zones (it moved whenever an app or tray icon came or went). The shorter side's spacer takes the difference.
@@ -305,57 +323,84 @@ export function DockContainer() {
     setSqueeze(0);
     setCompact(false);
   }, [layout]);
+  // One observer for the bar's lifetime, and a measurement only when something it reads changed: every render (each media
+  // event, each drag move) used to build a new observer and measure all tiles twice.
+  const measureRef = useRef<() => void>(() => undefined);
+  measureRef.current = () => {
+    const strip = scrollRef.current;
+    const pill = pillRef.current;
+    // Slid away or sliding, the pill is scaled about its middle: measured as it rests (nothing measures again after).
+    const scale = pill ? new DOMMatrixReadOnly(getComputedStyle(pill).transform).a || 1 : 1;
+    const mid = window.innerWidth / 2;
+    const atRest = (x: number) => mid + (x - mid) / scale;
+    let leftEdge = 0;
+    let leftWidth = 0;
+    let rightEdge = window.innerWidth;
+    for (const el of itemRefs.current.values()) {
+      const zone = el.dataset.zone;
+      const box = el.getBoundingClientRect();
+      if (box.width === 0) continue;
+      if (zone === "0") {
+        leftEdge = Math.max(leftEdge, atRest(box.right));
+        leftWidth += box.width / scale;
+      } else if (zone === "4") rightEdge = Math.min(rightEdge, atRest(box.left));
+    }
+    const shrunk = leftWidth < leftAt.current - 8;
+    leftAt.current = leftWidth;
+    if (strip) {
+      if ((squeezeAt.current !== null && squeezeAt.current !== window.innerWidth) || (shrunk && (compact || squeeze > 0))) {
+        squeezeAt.current = null;
+        setSqueeze(0);
+        setCompact(false);
+        return;
+      }
+      if (strip.scrollWidth - strip.clientWidth > 1 && (!compact || squeeze < squeezable.length)) {
+        squeezeAt.current = window.innerWidth;
+        if (!compact) setCompact(true);
+        else setSqueeze(squeeze + 1);
+        return;
+      }
+    }
+    const shift = Math.round(window.innerWidth - rightEdge - leftEdge);
+    setCenterShift((prev) => (Math.abs(prev - shift) > 1 ? shift : prev));
+  };
+  const watched = useRef<{ ro: ResizeObserver; tiles: Set<Element> } | null>(null);
   useEffect(() => {
     if (!full) return;
-    const measure = () => {
-      const strip = scrollRef.current;
-      let leftEdge = 0;
-      let leftWidth = 0;
-      let rightEdge = window.innerWidth;
-      for (const el of itemRefs.current.values()) {
-        const zone = el.dataset.zone;
-        const box = el.getBoundingClientRect();
-        if (box.width === 0) continue;
-        if (zone === "0") {
-          leftEdge = Math.max(leftEdge, box.right);
-          leftWidth += box.width;
-        } else if (zone === "4") rightEdge = Math.min(rightEdge, box.left);
-      }
-      const shrunk = leftWidth < leftAt.current - 8;
-      leftAt.current = leftWidth;
-      if (strip) {
-        if ((squeezeAt.current !== null && squeezeAt.current !== window.innerWidth) || (shrunk && (compact || squeeze > 0))) {
-          squeezeAt.current = null;
-          setSqueeze(0);
-          setCompact(false);
-          return;
-        }
-        if (strip.scrollWidth - strip.clientWidth > 1 && (!compact || squeeze < squeezable.length)) {
-          squeezeAt.current = window.innerWidth;
-          if (!compact) setCompact(true);
-          else setSqueeze(squeeze + 1);
-          return;
-        }
-      }
-      const shift = Math.round(window.innerWidth - rightEdge - leftEdge);
-      setCenterShift((prev) => (Math.abs(prev - shift) > 1 ? shift : prev));
-    };
+    const measure = () => measureRef.current();
     const ro = new ResizeObserver(measure);
-    for (const el of itemRefs.current.values()) ro.observe(el);
+    // The strip too: a badge or the update chip beside it moves the tiles without resizing any.
+    if (scrollRef.current) ro.observe(scrollRef.current);
+    watched.current = { ro, tiles: new Set() };
     window.addEventListener("resize", measure);
-    measure();
     return () => {
       ro.disconnect();
+      watched.current = null;
       window.removeEventListener("resize", measure);
     };
+  }, [full]);
+  // Tiles come and go with the layout, the context, switched-off modules and the squeeze: the observer follows them.
+  useEffect(() => {
+    const w = watched.current;
+    if (!w) return;
+    const tiles = new Set<Element>(itemRefs.current.values());
+    if (tiles.size === w.tiles.size && [...tiles].every((el) => w.tiles.has(el))) return;
+    for (const el of w.tiles) if (!tiles.has(el)) w.ro.unobserve(el);
+    for (const el of tiles) if (!w.tiles.has(el)) w.ro.observe(el);
+    w.tiles = tiles;
+    measureRef.current();
   });
+  // Each squeeze step measures again until the strip fits; a drag's end puts the moved tiles back in place.
+  const dragging = drag !== null;
+  useEffect(() => {
+    if (full) measureRef.current();
+  }, [full, squeezable, squeeze, compact, dragging]);
   const pending = useRef<Pending | null>(null);
   const finishRef = useRef<(e?: { pointerId: number; screenX: number; screenY: number }) => void>(() => undefined);
   const scrollTarget = useRef<number | null>(null);
   const scrollAnim = useRef(0);
 
   useHitRegion(pillRef, !fullscreen);
-  useHitRegion(headroomRef, !fullscreen && magnifying);
 
   const theme = THEMES[settings?.theme ?? "liquid-glass"] ?? THEMES["liquid-glass"];
   const size = SIZES[settings?.size ?? "medium"];
@@ -854,7 +899,10 @@ export function DockContainer() {
       edge: () => positionRef.current,
       bulge: () => bulgeRef.current,
       label: magLabelRef.current,
-      onActiveChange: setMagnifying,
+      onActiveChange: (active) => {
+        magnifying.current = active;
+        syncHeadroom();
+      },
     });
   }, []);
 

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { getHub, setHub, useHub } from "../engine/DataHub";
 import { SAMPLE_MEDIA, SAMPLE_PROVIDER_DATA, sampleTelemetry } from "../widgets/samples";
 import { ipc } from "./ipc";
@@ -141,6 +141,20 @@ export function useTelemetry(): TelemetrySample[] {
   const live = useHub((s) => s.telemetry);
   useTelemetryDemand();
   return preview && live.length < 2 ? SAMPLE_TELEMETRY : live;
+}
+
+/** The latest sample's `keys` only: renders when one of them changes, not at every sample. `keys` holds plain values. */
+export function useTelemetryFields<K extends keyof TelemetrySample>(keys: readonly K[]): Pick<TelemetrySample, K> | undefined {
+  const preview = usePreview();
+  const kept = useRef<TelemetrySample | undefined>(undefined);
+  useTelemetryDemand();
+  return useHub((s) => {
+    const list = preview && s.telemetry.length < 2 ? SAMPLE_TELEMETRY : s.telemetry;
+    const next = list[list.length - 1];
+    const prev = kept.current;
+    if (!prev || !next || keys.some((k) => !Object.is(prev[k], next[k]))) kept.current = next;
+    return kept.current;
+  });
 }
 
 export function useMedia(): MediaState {

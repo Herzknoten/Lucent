@@ -5,17 +5,17 @@
 // level, and a way into Windows' own Quick Settings and Settings.
 
 import { RefreshCw, Bluetooth, ChevronRight, Coffee, EthernetPort, Moon, RadioTower, Camera, Settings2, SlidersHorizontal, SunMedium, Wifi, WifiOff, type LucideIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { BluetoothView, SignInNotice, WifiView } from "../components/SystemMenu";
 import { AvPanel, type AvPage } from "../components/AvPanel";
 import { Popover, Sparkline, useBarCompact, WidgetCard } from "../components/ui";
 import { FlyoutPage } from "../lib/motion";
 import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
-import { patchSettings, useGraphRange, useLocalState, useMetricSeries, usePreview, useSettings, useTelemetry } from "../lib/hooks";
-import type { BrightnessDisplay, KeepAwakeState, WidgetProps } from "../types/lucent";
+import { patchSettings, useGraphRange, useLocalState, useMetricSeries, usePreview, useSettings, useTelemetry, useTelemetryFields } from "../lib/hooks";
+import type { BrightnessDisplay, KeepAwakeState, TelemetrySample, WidgetProps } from "../types/lucent";
 import { batteryIconFor } from "../components/BatteryIcon";
-import { BatteryPanel, NetworkPanel, batteryColor, batteryState, useRadios } from "./SystemWidgets";
+import { BatteryPanel, NetworkPanel, batteryState, useRadios } from "./SystemWidgets";
 import { formatBytesPerSecond } from "../lib/format";
 import { POWER_MODE_SHORT, PowerIcon, PowerView, currentMode, usePowerMode } from "./PowerView";
 import { QuickHeadphones } from "./QuickHeadphones";
@@ -67,14 +67,62 @@ function Tile(props: { icon: LucideIcon; label: string; sub?: string; on: boolea
   );
 }
 
+/** What the closed tile shows of a sample. */
+const TILE_FIELDS = ["networkType", "networkAdapter", "netBlocked", "batteryPercent", "charging", "onAc"] as const;
+/** How long the flyout's live part stays after closing: past useRadios' 15 s hold of a switch just clicked. */
+const FLYOUT_KEEP_MS = 16_000;
+
+/** The flyout and what it reads from every sample; mounted only around its use, so the closed tile renders on change. */
+function LiveFlyout(props: {
+  anchor: RefObject<HTMLElement | null>;
+  open: boolean;
+  onClose: () => void;
+  children: (radios: ReturnType<typeof useRadios>, history: TelemetrySample[]) => ReactNode;
+}) {
+  const radios = useRadios();
+  const history = useTelemetry();
+  // Mounted closed, opened before the first paint: Popover plays its opening on that change.
+  const [shown, setShown] = useState(false);
+  useLayoutEffect(() => setShown(props.open), [props.open]);
+  return (
+    <Popover anchor={props.anchor} open={shown} onClose={props.onClose} width={336} testId="control-center">
+      {props.children(radios, history)}
+    </Popover>
+  );
+}
+
+/** The small charge curve on the bar; it follows the range picked in the battery panel. */
+function BatteryCurve({ percent, charging }: { percent: number; charging: boolean }) {
+  const history = useTelemetry();
+  const [range] = useGraphRange("battery");
+  const values = useMetricSeries("battery", range, history.map((h) => h.batteryPercent).filter((v): v is number => v !== null).slice(-60));
+  return (
+    <Sparkline
+      values={values}
+      width={28}
+      height={14}
+      // A window of at least 10 points around the recent range, so a slow drain still shows a slope.
+      min={Math.max(0, Math.min(...values, percent) - 5)}
+      max={Math.min(100, Math.max(Math.max(...values, percent) + 5, Math.min(...values, percent) + 10))}
+      color={charging ? "var(--lb-green)" : percent <= 15 ? "var(--lb-red)" : "var(--lb-text)"}
+    />
+  );
+}
+
 export function StatusGroupWidget({ span }: WidgetProps) {
   const { t } = useI18n();
   const preview = usePreview();
   const settings = useSettings();
-  const { state, toggle, busy, last } = useRadios();
+  const last = useTelemetryFields(TILE_FIELDS);
   const audio = useAudio();
   const ref = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
+  const [flyoutKept, setFlyoutKept] = useState(false);
+  useEffect(() => {
+    if (open) return setFlyoutKept(true);
+    const timer = window.setTimeout(() => setFlyoutKept(false), FLYOUT_KEEP_MS);
+    return () => window.clearTimeout(timer);
+  }, [open]);
   const [page, setPage] = useState<"main" | "wifi" | "bluetooth" | "battery" | "network" | "power" | AvPage>("main");
   // Build 156: the volume and brightness tiles' « More » opens this panel on its Sound or Screens page.
   useEffect(() => {
@@ -89,11 +137,7 @@ export function StatusGroupWidget({ span }: WidgetProps) {
   }, []);
   // The sixth tile: Windows' power mode (Dell's thermal mode follows it when synced); its page has Dell's settings.
   const power = usePowerMode(open && !preview);
-  const history = useTelemetry();
   // Optional: battery % and a small charge curve on the bar itself (off by default, as on Windows).
-  // The bar curve follows the range picked in the battery panel.
-  const [batteryRange] = useGraphRange("battery");
-  const batteryCurve = useMetricSeries("battery", batteryRange, history.map((h) => h.batteryPercent).filter((v): v is number => v !== null).slice(-60));
   const [showPercent, setShowPercent] = useLocalState<boolean>(BATTERY_PERCENT_KEY, legacyDetail());
   const [showCurve, setShowCurve] = useLocalState<boolean>(BATTERY_CURVE_KEY, legacyDetail());
   useEffect(() => {
@@ -196,7 +240,6 @@ export function StatusGroupWidget({ span }: WidgetProps) {
     setOpen(false);
     void ipc.openTarget(uri).catch(() => undefined);
   };
-  const radio = (key: "wifi" | "bluetooth") => ({ on: state(key), busy: busy === key, onToggle: () => void toggle(key) });
   const title = [blockedText ?? netText, audio.available ? (audio.muted ? t("volume.mute") : `${audio.volume}%`) : null, percent !== null ? `${percent}%${charging ? " ⚡" : plugged ? " · plugged in, not charging" : ""}` : null].filter(Boolean).join(" · ");
 
   return (
@@ -242,21 +285,13 @@ export function StatusGroupWidget({ span }: WidgetProps) {
           {audio.available && <VolumeGlyph level={level} size={15} />}
           {percent !== null && showCurve && !compact && (
             <span className="lb-keep-size flex items-center" style={{ order: 1 }} data-testid="status-battery-detail">
-              <Sparkline
-                values={batteryCurve}
-                width={28}
-                height={14}
-                // A window of at least 10 points around the recent range, so a slow drain still shows a slope.
-                min={Math.max(0, Math.min(...batteryCurve, percent) - 5)}
-                max={Math.min(100, Math.max(Math.max(...batteryCurve, percent) + 5, Math.min(...batteryCurve, percent) + 10))}
-                color={charging ? "var(--lb-green)" : percent <= 15 ? "var(--lb-red)" : "var(--lb-text)"}
-              />
+              <BatteryCurve percent={percent} charging={charging} />
             </span>
           )}
           {percent !== null && (
             <span className="relative flex items-center gap-0.5" title={[plugged ? "Plugged in, not charging (a charge limit is holding the battery)" : null, ...lowAccessories.map(([n, b]) => `${n}: ${b}%`)].filter(Boolean).join("\n") || undefined}>
               {lowAccessories.length > 0 && <span data-testid="accessory-low-dot" className="absolute -end-0.5 -top-0.5 h-[6px] w-[6px] rounded-full" style={{ background: "var(--lb-red)" }} />}
-              <BatIcon size={16} strokeWidth={2} className="lb-glyph-battery" style={{ color: charging || (percent ?? 100) <= 15 ? batteryColor(last ?? undefined) : undefined }} />
+              <BatIcon size={16} strokeWidth={2} className="lb-glyph-battery" style={{ color: charging ? "var(--lb-green)" : percent <= 15 ? "var(--lb-red)" : undefined }} />
               <span className={`${showPercent ? "" : "lb-caption "}font-semibold tabular-nums`} style={{ fontSize: "var(--lb-small, 11px)" }}>
                 {percent}%
               </span>
@@ -264,7 +299,11 @@ export function StatusGroupWidget({ span }: WidgetProps) {
           )}
         </div>
       </WidgetCard>
-      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={336} testId="control-center">
+      {(open || flyoutKept) && (
+      <LiveFlyout anchor={ref} open={open} onClose={() => setOpen(false)}>
+        {({ state, toggle, busy }, history) => {
+        const radio = (key: "wifi" | "bluetooth") => ({ on: state(key), busy: busy === key, onToggle: () => void toggle(key) });
+        return (
         <FlyoutPage id={page}>
         {page === "wifi" ? (
           <WifiView radioOn={state("wifi")} openPage={openPage} radio={radio("wifi")} onBack={() => setPage("main")} />
@@ -407,7 +446,10 @@ export function StatusGroupWidget({ span }: WidgetProps) {
           </div>
         )}
         </FlyoutPage>
-      </Popover>
+        );
+        }}
+      </LiveFlyout>
+      )}
     </>
   );
 }

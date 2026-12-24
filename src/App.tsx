@@ -9,7 +9,7 @@ import { applyTheme } from "./engine/ThemeEngine";
 import { I18nProvider, normalizeLang } from "./i18n";
 import { isMiniPlayerDetached, MiniPlayer } from "./widgets/MediaController";
 import { useSettings } from "./lib/hooks";
-import { broadcast, ipc, subscribe } from "./lib/ipc";
+import { broadcast, ipc, isExtraDock, subscribe } from "./lib/ipc";
 import { installTooltips } from "./lib/tooltips";
 import { installActivityTrail, installErrorReporter } from "./lib/reportErrors";
 
@@ -70,6 +70,9 @@ function DockWindow() {
     if (!new URLSearchParams(window.location.search).get("extra")) void ipc.stickyRestore().catch(() => undefined);
   }, []);
   useEffect(() => {
+    // The rules run in the main dock only (it always exists and ticks while hidden): one per monitor sent every
+    // toast and music pause once per screen.
+    if (isExtraDock) return startHub();
     const stopHub = startHub({ calendarTicks: true });
     const stopEngine = AutomationEngine.start();
     const offTest = subscribe("automation:test", ({ rule }) => {
