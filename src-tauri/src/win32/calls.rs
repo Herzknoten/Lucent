@@ -248,9 +248,8 @@ const KNOWN_KEY: &str = "capture_known_apps";
 
 /// One notice, once per app, the first time it takes the microphone or the camera; always a log line. The very
 /// first run only learns what is open, so the apps he already uses then stay silent.
-fn watch_newcomers(app: &AppHandle) {
+fn watch_newcomers(app: &AppHandle, mic: &[Holder], cam: &[Holder]) {
     use tauri::Manager;
-    let (mic, cam) = (mic_holders(), cam_holders());
     if mic.is_empty() && cam.is_empty() {
         return;
     }
@@ -258,7 +257,7 @@ fn watch_newcomers(app: &AppHandle) {
     let stored: Option<Vec<String>> = db.kv_get(KNOWN_KEY).and_then(|j| serde_json::from_str(&j).ok());
     let first_run = stored.is_none();
     let mut known = stored.unwrap_or_default();
-    let new = newcomers(&known, &mic, &cam);
+    let new = newcomers(&known, mic, cam);
     if new.is_empty() {
         return;
     }
@@ -282,9 +281,26 @@ fn watch_newcomers(app: &AppHandle) {
     }
 }
 
+/// Only the default microphone's mute (`microphone::state()` would walk every holder again); false without one.
+fn mic_muted() -> bool {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eCommunications};
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    let read = || unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let endpoint: IAudioEndpointVolume = enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications)?.Activate(CLSCTX_ALL, None)?;
+        endpoint.GetMute()
+    };
+    read().is_ok_and(|m| m.as_bool())
+}
+
 pub fn state() -> CallState {
-    let muted = super::microphone::state().muted;
-    let mut s = call_from(&mic_holders(), &cam_holders(), muted);
+    state_from(&mic_holders(), &cam_holders())
+}
+
+fn state_from(mic: &[Holder], cam: &[Holder]) -> CallState {
+    let mut s = call_from(mic, cam, mic_muted());
     // Also while only meeting mode says Zoom (Zoom muted can let go of the microphone session).
     if (s.active && s.app.as_deref() == Some("Zoom")) || (!s.active && crate::meeting::state().app.as_deref() == Some("Zoom")) {
         let z = super::zoom_ctl::state();
@@ -336,7 +352,9 @@ pub fn start(app: AppHandle) {
                 if arm_cam {
                     let _ = RegNotifyChangeKeyValue(cam, true, filter, Some(cam_event), true);
                 }
-                let now = state();
+                // Read once per pass: each walk asks the audio service about every capture endpoint.
+                let (on_mic, on_cam) = (mic_holders(), cam_holders());
+                let now = state_from(&on_mic, &on_cam);
                 let changed = {
                     let mut last = LAST.lock();
                     let changed = last.as_ref() != Some(&now);
@@ -347,7 +365,7 @@ pub fn start(app: AppHandle) {
                     let _ = app.emit("call:state", &now);
                 }
                 crate::meeting::observe(&app, &now);
-                watch_newcomers(&app);
+                watch_newcomers(&app, &on_mic, &on_cam);
                 // Build 119: the shared monitor's bars go private (Zoom only; one EnumWindows, no UI Automation).
                 let shared = if now.active && now.app.as_deref() == Some("Zoom") { super::zoom_ctl::shared_monitor() } else { None };
                 crate::commands::on_share(&app, shared);

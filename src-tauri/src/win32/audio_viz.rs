@@ -24,6 +24,10 @@ const HIGH_HZ: f32 = 14_000.0;
 /// The quietest level shown (dB below full scale of one band's magnitude).
 const FLOOR_DB: f32 = -62.0;
 const FRAME: Duration = Duration::from_millis(33);
+/// Between looks while everything is silent: well inside the 200 ms the loopback buffer holds.
+const QUIET_FRAME: Duration = Duration::from_millis(100);
+/// No packet for this long is silence, not the normal gap between two packets.
+const SILENT_AFTER: Duration = Duration::from_millis(100);
 
 // ---------------------------------------------------------------------------------------------
 // Pure
@@ -179,7 +183,7 @@ pub fn subscribe(app: &AppHandle, label: &str, on: bool) {
 }
 
 fn wanted(app: &AppHandle) -> bool {
-    app.state::<crate::AppState>().settings.read().music_visualizer && super::media_smtc::latest().status == "Playing"
+    app.state::<crate::AppState>().settings.read().music_visualizer && super::media_smtc::is_playing()
 }
 
 struct Capture {
@@ -255,20 +259,22 @@ fn open() -> Option<Capture> {
     }
 }
 
-/// Reads every packet waiting; false when the device went away (reopen).
-fn drain(c: &Capture, ring: &mut Vec<f32>) -> bool {
+/// Reads every packet waiting; the frames read, or `None` when the device went away (reopen).
+fn drain(c: &Capture, ring: &mut Vec<f32>) -> Option<usize> {
     use windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_SILENT;
+    let mut read = 0;
     unsafe {
         loop {
-            let Ok(n) = c.capture.GetNextPacketSize() else { return false };
+            let Ok(n) = c.capture.GetNextPacketSize() else { return None };
             if n == 0 {
-                return true;
+                return Some(read);
             }
             let mut data: *mut u8 = std::ptr::null_mut();
             let (mut frames, mut flags) = (0u32, 0u32);
             if c.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None).is_err() {
-                return false;
+                return None;
             }
+            read += frames as usize;
             if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                 ring.extend(std::iter::repeat_n(0.0, frames as usize));
             } else {
@@ -291,6 +297,7 @@ fn run(app: AppHandle) {
     let mut ring: Vec<f32> = Vec::with_capacity(N * 4);
     let mut level = [0f32; BANDS];
     let mut quiet_sent = false;
+    let mut heard = Instant::now();
     let mut checked = Instant::now();
     let mut failed_at: Option<Instant> = None;
     while any_subscriber() {
@@ -308,7 +315,6 @@ fn run(app: AppHandle) {
             }
             continue;
         }
-        quiet_sent = false;
         // The default output changed (headphones plugged in): follow it.
         if cap.is_some() && checked.elapsed() > Duration::from_secs(2) {
             checked = Instant::now();
@@ -325,14 +331,26 @@ fn run(app: AppHandle) {
             ring.clear();
         }
         if let Some(c) = &cap {
-            if !drain(c, &mut ring) {
-                cap = None;
+            match drain(c, &mut ring) {
+                None => cap = None,
+                Some(0) => {}
+                Some(_) => heard = Instant::now(),
             }
+        }
+        // Loopback delivers nothing while nothing renders here (playback sent elsewhere, a stalled stream): without
+        // this the last window was analysed again and again and the bars stood still.
+        if heard.elapsed() > SILENT_AFTER {
+            ring.clear();
         }
         let next = if ring.len() >= N && !bins.is_empty() { bands(&ring[ring.len() - N..], &bins) } else { [0.0; BANDS] };
         smooth(&mut level, &next);
-        let _ = app.emit("audio:spectrum", spectrum(&level));
-        std::thread::sleep(FRAME.saturating_sub(start.elapsed()));
+        // Silence is sent once, then looked at more slowly until something sounds.
+        let quiet = level.iter().all(|v| *v == 0.0);
+        if !(quiet && quiet_sent) {
+            let _ = app.emit("audio:spectrum", spectrum(&level));
+        }
+        quiet_sent = quiet;
+        std::thread::sleep(if quiet { QUIET_FRAME } else { FRAME }.saturating_sub(start.elapsed()));
     }
     drop(cap);
     let _ = app.emit("audio:spectrum", spectrum(&[0.0; BANDS]));

@@ -753,13 +753,21 @@ static THREAD: once_cell::sync::OnceCell<std::thread::Thread> = once_cell::sync:
 const VISIBLE_EVERY: Duration = Duration::from_secs(1);
 const HISTORY_EVERY: Duration = Duration::from_secs(10);
 
-/// The metrics every graph can show over time (names shared with the UI's `metricHistory`).
-fn record_history(s: &TelemetrySample) {
+/// Two samples are at least this far apart, however often the thread is woken: rates over a few milliseconds are noise.
+const MIN_GAP: Duration = Duration::from_millis(250);
+/// The whole history is one row (150-200 KB): saved this often and at exit.
+const SAVE_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// The metrics every graph can show over time (names shared with the UI's `metricHistory`). `first`: the rates have no
+/// earlier sample to compare with yet, so their 0 is not a reading.
+fn record_history(s: &TelemetrySample, first: bool) {
     use crate::history::record;
-    record("cpu", s.cpu_percent);
     record("ram", s.ram_percent);
-    record("net_up", s.net_up_bps);
-    record("net_down", s.net_down_bps);
+    if !first {
+        record("cpu", s.cpu_percent);
+        record("net_up", s.net_up_bps);
+        record("net_down", s.net_down_bps);
+    }
     if let Some(v) = s.gpu_percent {
         record("gpu", v);
     }
@@ -777,17 +785,22 @@ const ECO_EVERY: Duration = Duration::from_secs(2);
 /// Windows whose page shows live telemetry right now (`set_demand`). Nobody: the thread sleeps.
 static DEMAND: Lazy<Mutex<Vec<String>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
+/// Pure: does `label` asking for telemetry end the slow, history-only rate (or a thread without any demand)?
+fn demand_wakes(demand: &[String], label: &str, wanted: bool) -> bool {
+    wanted && (demand.is_empty() || (label != "history" && demand.iter().all(|l| l == "history")))
+}
+
 /// A window started or stopped showing telemetry (hardware tile, Quick Toggles, Windows menu,
-/// system monitor). With no window left the telemetry thread parks: no PDH, WMI or radio queries.
+/// system monitor). With no window left only the history samples, every 10 s; the first window gets a sample at once.
 pub fn set_demand(label: &str, wanted: bool) {
     let wake = {
         let mut demand = DEMAND.lock();
-        let was_idle = demand.is_empty();
+        let wake = demand_wakes(&demand, label, wanted);
         demand.retain(|l| l != label);
         if wanted {
             demand.push(label.to_string());
         }
-        was_idle && wanted
+        wake
     };
     if wake {
         if let Some(thread) = THREAD.get() {
@@ -801,10 +814,19 @@ pub fn set_demand(label: &str, wanted: bool) {
 static GPU_DEMAND: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
 
 pub fn set_gpu_demand(label: &str, wanted: bool) {
-    let mut d = GPU_DEMAND.lock();
-    d.retain(|l| l != label);
-    if wanted {
-        d.push(label.to_string());
+    let first = {
+        let mut d = GPU_DEMAND.lock();
+        let first = wanted && d.is_empty();
+        d.retain(|l| l != label);
+        if wanted {
+            d.push(label.to_string());
+        }
+        first
+    };
+    if first {
+        if let Some(thread) = THREAD.get() {
+            thread.unpark();
+        }
     }
 }
 
@@ -836,6 +858,8 @@ pub fn start(app: AppHandle) {
             let mut cpu = CpuMeter { last: None };
             let mut net = NetMeter { last: None };
             let mut radios = RadioStatus::default();
+            let mut radios_due = true;
+            let mut saved_at = Instant::now();
             let mut connection: (&'static str, Option<String>) = ("disconnected", None);
             let mut disk_cache = (0.0, 0.0);
             let mut pdh: Option<Pdh> = None;
@@ -849,13 +873,15 @@ pub fn start(app: AppHandle) {
             let mut blocked_streak = 0u8;
             let mut alerts = Alerts::default();
             loop {
-                // Wildcard counters list the instances alive when added: rebuild now and then so
-                // GPU engines of apps started later are counted.
-                if tick % 60 == 0 {
+                let sampled_at = Instant::now();
+                // A query opened just now has no earlier collection: its rates (GPU, cores) would cover the
+                // microseconds since `open`. They wait for the next sample.
+                let fresh = pdh.is_none() && tick % 60 == 0;
+                if fresh {
                     pdh = Pdh::open();
                 }
                 let history_only = DEMAND.lock().iter().all(|l| l == "history");
-                let with_gpu = gpu_due(!GPU_DEMAND.lock().is_empty(), history_only, tick);
+                let with_gpu = !fresh && gpu_due(!GPU_DEMAND.lock().is_empty(), history_only, tick);
                 let (gpu_percent, vram_used, cores, zones) = pdh.as_ref().map(|p| p.sample(with_gpu, gpu.as_ref().is_some_and(|g| g.2))).unwrap_or_default();
                 let temp = zones.first().map(|z| z.celsius);
                 let was_hot = heat.is_some();
@@ -867,9 +893,18 @@ pub fn start(app: AppHandle) {
                         None => format!("heat: limit lifted ({temp})"),
                     });
                 }
-                *CORES.lock() = cores;
+                *CORES.lock() = if fresh { Vec::new() } else { cores };
                 *ZONES.lock() = zones;
-                if tick % 5 == 0 {
+                // Wildcard counters list the instances alive when added: rebuild now and then so GPU engines of apps
+                // started later are counted. After this sample, so the next one has a whole interval to compare.
+                if tick % 60 == 0 && !fresh {
+                    pdh = Pdh::open();
+                }
+                // Radios and hotspot only show in a broadcast sample; the first one after a pause reads them.
+                if history_only {
+                    radios_due = true;
+                } else if radios_due || tick % 5 == 0 {
+                    radios_due = false;
                     let (wifi, bluetooth) = radio_states();
                     radios = RadioStatus { wifi, bluetooth, hotspot: hotspot_state() };
                 }
@@ -917,12 +952,14 @@ pub fn start(app: AppHandle) {
                     net_blocked: blocked,
                 };
                 // Perf: history-only samples (every 10 s, no tile showing telemetry) are recorded, not broadcast.
-                if !DEMAND.lock().iter().all(|l| l == "history") {
+                // (A window that came during this sample woke the thread: its own sample follows at once.)
+                if !history_only {
                     let _ = app.emit("telemetry:sample", &sample);
                 }
-                record_history(&sample);
+                record_history(&sample, tick == 0);
                 alerts.step(&app, &sample);
-                if tick % 300 == 0 && tick > 0 {
+                if saved_at.elapsed() >= SAVE_EVERY {
+                    saved_at = Instant::now();
                     crate::history::save(&app.state::<crate::AppState>().db);
                 }
                 tick += 1;
@@ -938,6 +975,7 @@ pub fn start(app: AppHandle) {
                 } else {
                     VISIBLE_EVERY
                 });
+                std::thread::sleep(MIN_GAP.saturating_sub(sampled_at.elapsed()));
                 // No tile shows telemetry: sleep until one does (`set_demand` unparks).
                 while DEMAND.lock().is_empty() {
                     std::thread::park();
@@ -1314,7 +1352,7 @@ impl Alerts {
         }
         if s.ts - self.drives_at >= DRIVES_EVERY_MS {
             self.drives_at = s.ts;
-            for d in drives() {
+            for d in drives(false) {
                 let (full, room) = super::system_alerts::drive_state(d.free_gb, d.total_gb, rule.disk_free_gb);
                 if let Some(since) = self.drives.entry(d.root.clone()).or_default().step(s.ts, full, room, 0) {
                     self.send(app, s.ts, &format!("disk {}", d.root), since, d.free_gb, || Some(format!("{:.0}", d.total_gb)));
@@ -1358,23 +1396,99 @@ fn group_processes(instances: Vec<(String, f64)>, top: usize) -> Vec<ProcessMemo
     groups
 }
 
-fn top_memory() -> Vec<ProcessMemory> {
-    unsafe {
-        let mut query = PDH_HQUERY(std::ptr::null_mut());
-        if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
-            return Vec::new();
-        }
-        let mut counter = PDH_HCOUNTER(std::ptr::null_mut());
-        let mut out = Vec::new();
-        if PdhAddEnglishCounterW(query, w!("\\Process(*)\\Working Set - Private"), 0, &mut counter) == 0 && PdhCollectQueryData(query) == 0 {
-            out = group_processes(pdh_array(counter, FMT_DOUBLE_NOCAP), 6);
-        }
-        let _ = PdhCloseQuery(query);
-        out
-    }
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQuerySystemInformation(class: i32, buffer: *mut core::ffi::c_void, length: u32, needed: *mut u32) -> i32;
 }
 
-fn drives() -> Vec<DriveSpace> {
+/// One process at one moment.
+#[derive(Debug, Clone, PartialEq)]
+struct ProcessRow {
+    pid: u64,
+    /// Creation time: a process id is reused, the pair is not.
+    started: i64,
+    /// Executable name without ".exe", as the performance counters name it.
+    name: String,
+    /// Processor time so far, all cores, in 100 ns.
+    busy: i64,
+    /// Private working set in bytes (Task Manager's "Memory").
+    private: i64,
+}
+
+/// Every process in one call: what Task Manager reads. The Process(*) counters this replaces were built anew for
+/// every reading and had to be collected twice, half a second apart.
+fn processes() -> Vec<ProcessRow> {
+    const SYSTEM_PROCESS_INFORMATION: i32 = 5;
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
+    let mut size: u32 = 1024 * 1024;
+    for _ in 0..5 {
+        // u64 storage keeps the records aligned.
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+        let mut needed = 0u32;
+        let status = unsafe { NtQuerySystemInformation(SYSTEM_PROCESS_INFORMATION, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut needed) };
+        if status == STATUS_INFO_LENGTH_MISMATCH {
+            // Processes start between two calls: ask for a little more than it named.
+            size = needed.max(size) + 128 * 1024;
+            continue;
+        }
+        if status < 0 {
+            break;
+        }
+        return process_rows(unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len() * 8) });
+    }
+    Vec::new()
+}
+
+/// Pure: the SYSTEM_PROCESS_INFORMATION records (64-bit layout) in `buf`. The name of each is a pointer into the same
+/// buffer; the idle process has none and is left out.
+fn process_rows(buf: &[u8]) -> Vec<ProcessRow> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while let Some(record) = buf.get(at..).filter(|r| r.len() >= 88) {
+        let u16_at = |o: usize| u16::from_le_bytes([record[o], record[o + 1]]);
+        let i64_at = |o: usize| i64::from_le_bytes(record[o..o + 8].try_into().unwrap_or_default());
+        let next = u32::from_le_bytes([record[0], record[1], record[2], record[3]]) as usize;
+        let name_at = (i64_at(64) as usize).wrapping_sub(buf.as_ptr() as usize);
+        let name = buf.get(name_at..name_at.saturating_add(u16_at(56) as usize)).unwrap_or_default();
+        let name = String::from_utf16_lossy(&name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>());
+        if !name.is_empty() {
+            let stem = name.len().checked_sub(4).filter(|cut| name.is_char_boundary(*cut) && name[*cut..].eq_ignore_ascii_case(".exe"));
+            let name = match stem {
+                Some(cut) => name[..cut].to_string(),
+                None if name == "MemCompression" => "Memory Compression".to_string(),
+                None => name,
+            };
+            out.push(ProcessRow { pid: i64_at(80) as u64, started: i64_at(32), name, busy: i64_at(40) + i64_at(48), private: i64_at(8) });
+        }
+        if next == 0 {
+            break;
+        }
+        at += next;
+    }
+    out
+}
+
+/// Pure: percent of one core per process between two readings `secs` apart (a process started in between counts from 0).
+fn process_shares(before: &[ProcessRow], now: &[ProcessRow], secs: f64) -> Vec<(String, f64)> {
+    let old: std::collections::HashMap<(u64, i64), i64> = before.iter().map(|p| ((p.pid, p.started), p.busy)).collect();
+    now.iter()
+        .map(|p| {
+            let spent = (p.busy - old.get(&(p.pid, p.started)).copied().unwrap_or(0)).max(0);
+            (p.name.clone(), spent as f64 / (secs.max(0.001) * 1e7) * 100.0)
+        })
+        .collect()
+}
+
+fn private_bytes(rows: &[ProcessRow]) -> Vec<(String, f64)> {
+    rows.iter().map(|p| (p.name.clone(), p.private as f64)).collect()
+}
+
+fn top_memory() -> Vec<ProcessMemory> {
+    group_processes(private_bytes(&processes()), 6)
+}
+
+/// `with_temp`: also ask each drive for its temperature.
+fn drives(with_temp: bool) -> Vec<DriveSpace> {
     let mask = unsafe { GetLogicalDrives() };
     (0..26u8)
         .filter(|i| mask & (1 << i) != 0)
@@ -1386,7 +1500,7 @@ fn drives() -> Vec<DriveSpace> {
             }
             let (mut free, mut total) = (0u64, 0u64);
             unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), Some(&mut total), None) }.ok()?;
-            (total > 0).then(|| DriveSpace { root: format!("{letter}:"), free_gb: free as f64 / GIB, total_gb: total as f64 / GIB, temp_c: drive_temp(letter) })
+            (total > 0).then(|| DriveSpace { root: format!("{letter}:"), free_gb: free as f64 / GIB, total_gb: total as f64 / GIB, temp_c: if with_temp { drive_temp(letter) } else { None } })
         })
         .collect()
 }
@@ -1412,42 +1526,50 @@ fn whole_cpu(per_core_sum: f64, cores: usize) -> f64 {
     (per_core_sum / cores.max(1) as f64).clamp(0.0, 100.0)
 }
 
-/// Top CPU / Top RAM tiles: busiest apps over a 0.5 s window, and the biggest by memory.
+/// The last reading of `top_processes`: the next one is compared with it.
+struct ProcessReading {
+    at: Instant,
+    rows: Vec<ProcessRow>,
+    shares: Vec<(String, f64)>,
+}
+
+static PROCESSES: Mutex<Option<ProcessReading>> = Mutex::new(None);
+/// A second caller this soon (another dock, the battery panel) gets the same answer.
+const PROCESSES_SAME: Duration = Duration::from_secs(1);
+/// An earlier reading older than this says nothing about now.
+const PROCESSES_STALE: Duration = Duration::from_secs(10);
+
+/// Top CPU / Top RAM tiles: busiest apps since the last poll (over 0.5 s when there was none lately), and the biggest
+/// by memory.
 pub fn top_processes(top: usize) -> TopProcesses {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let (mut cpu, mut memory) = (Vec::new(), Vec::new());
-    unsafe {
-        let mut query = PDH_HQUERY(std::ptr::null_mut());
-        if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) == 0 {
-            // Both counters in one query: the costly Process object is read once per collection.
-            let (mut busy, mut private) = (PDH_HCOUNTER(std::ptr::null_mut()), PDH_HCOUNTER(std::ptr::null_mut()));
-            let busy_ok = PdhAddEnglishCounterW(query, w!("\\Process(*)\\% Processor Time"), 0, &mut busy) == 0;
-            let private_ok = PdhAddEnglishCounterW(query, w!("\\Process(*)\\Working Set - Private"), 0, &mut private) == 0;
-            // A rate counter: two samples half a second apart.
-            if PdhCollectQueryData(query) == 0 {
+    let mut last = PROCESSES.lock();
+    if !last.as_ref().is_some_and(|l| l.at.elapsed() < PROCESSES_SAME) {
+        let (since, before) = match last.take().filter(|l| l.at.elapsed() < PROCESSES_STALE) {
+            Some(l) => (l.at, l.rows),
+            None => {
+                let first = (Instant::now(), processes());
                 std::thread::sleep(Duration::from_millis(500));
-                if PdhCollectQueryData(query) == 0 {
-                    if busy_ok {
-                        cpu = group_processes(pdh_array(busy, FMT_DOUBLE_NOCAP), top)
-                            .into_iter()
-                            .map(|p| ProcessCpu { name: p.name, percent: whole_cpu(p.bytes, cores), processes: p.processes })
-                            .collect();
-                    }
-                    if private_ok {
-                        memory = group_processes(pdh_array(private, FMT_DOUBLE_NOCAP), top);
-                    }
-                }
+                first
             }
-            let _ = PdhCloseQuery(query);
-        }
+        };
+        let (at, rows) = (Instant::now(), processes());
+        // A reading that failed is not a machine where everything just started.
+        let shares = if before.is_empty() { Vec::new() } else { process_shares(&before, &rows, at.duration_since(since).as_secs_f64()) };
+        *last = Some(ProcessReading { at, rows, shares });
     }
-    TopProcesses { cpu, memory }
+    let Some(reading) = last.as_ref() else { return TopProcesses { cpu: Vec::new(), memory: Vec::new() } };
+    let cpu = group_processes(reading.shares.clone(), top)
+        .into_iter()
+        .map(|p| ProcessCpu { name: p.name, percent: whole_cpu(p.bytes, cores), processes: p.processes })
+        .collect();
+    TopProcesses { cpu, memory: group_processes(private_bytes(&reading.rows), top) }
 }
 
 /// Flyout snapshot: polled every 2 s while the system monitor flyout is open.
 pub fn details() -> SystemDetails {
     static GPU_NAME: Lazy<Option<String>> = Lazy::new(|| gpu_adapter().map(|g| g.0));
-    SystemDetails { cores: CORES.lock().clone(), top_memory: top_memory(), drives: drives(), gpu_name: GPU_NAME.clone(), temps: ZONES.lock().clone(), gpus: gpus() }
+    SystemDetails { cores: CORES.lock().clone(), top_memory: top_memory(), drives: drives(true), gpu_name: GPU_NAME.clone(), temps: ZONES.lock().clone(), gpus: gpus() }
 }
 
 #[cfg(test)]
@@ -1506,6 +1628,61 @@ mod monitor_tests {
     fn processes_group_by_name_biggest_first() {
         let top = group_processes(vec![inst("chrome", 100.0), inst("code", 300.0), inst("chrome#1", 250.0), inst("_Total", 9e9), inst("Idle", 1.0)], 5);
         assert_eq!(top.iter().map(|p| (p.name.as_str(), p.bytes, p.processes)).collect::<Vec<_>>(), vec![("chrome", 350.0, 2), ("code", 300.0, 1)]);
+    }
+
+    /// A SYSTEM_PROCESS_INFORMATION record at `at` in `buf`, its name right behind it.
+    fn put_process(buf: &mut [u8], at: usize, next: usize, pid: u64, name: &str, times: [i64; 3], private: i64) {
+        let base = buf.as_ptr() as usize;
+        let mut put = |o: usize, bytes: &[u8]| buf[at + o..at + o + bytes.len()].copy_from_slice(bytes);
+        put(0, &(next as u32).to_le_bytes());
+        put(8, &private.to_le_bytes());
+        for (i, t) in times.iter().enumerate() {
+            put(32 + i * 8, &t.to_le_bytes());
+        }
+        let wide: Vec<u8> = name.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+        put(56, &(wide.len() as u16).to_le_bytes());
+        put(64, &if name.is_empty() { 0 } else { base + at + 88 }.to_le_bytes());
+        put(80, &pid.to_le_bytes());
+        put(88, &wide);
+    }
+
+    #[test]
+    fn process_records_give_name_times_and_private_memory() {
+        let mut buf = vec![0u8; 600];
+        put_process(&mut buf, 0, 200, 0, "", [0, 0, 900], 8);
+        put_process(&mut buf, 200, 200, 10, "Chrome.EXE", [5, 30, 12], 4096);
+        put_process(&mut buf, 400, 0, 11, "MemCompression", [6, 0, 7], 50);
+        let row = |pid, started, name: &str, busy, private| ProcessRow { pid, started, name: name.into(), busy, private };
+        assert_eq!(process_rows(&buf), vec![row(10, 5, "Chrome", 42, 4096), row(11, 6, "Memory Compression", 7, 50)]);
+        assert!(process_rows(&buf[..40]).is_empty());
+    }
+
+    #[test]
+    fn processor_share_is_the_time_spent_between_two_readings() {
+        let row = |pid, started, busy| ProcessRow { pid, started, name: format!("p{pid}"), busy, private: 0 };
+        // 2 s apart: 1 s of one core, a reused process id, and one that did nothing.
+        let shares = process_shares(&[row(1, 5, 1_000), row(2, 5, 90_000_000), row(3, 5, 7)], &[row(1, 5, 10_001_000), row(2, 9, 5_000_000), row(3, 5, 7)], 2.0);
+        assert_eq!(shares, vec![("p1".to_string(), 50.0), ("p2".to_string(), 25.0), ("p3".to_string(), 0.0)]);
+    }
+
+    /// The real machine: this test process is in the list, under its own name, with memory.
+    #[test]
+    fn real_processes_are_read() {
+        let rows = processes();
+        let own = rows.iter().find(|p| p.pid == u64::from(std::process::id())).expect("own process listed");
+        let exe = std::env::current_exe().unwrap();
+        assert!(own.name.eq_ignore_ascii_case(&exe.file_stem().unwrap().to_string_lossy()), "{own:?}");
+        assert!(own.private > 100_000 && own.started > 0, "{own:?}");
+    }
+
+    #[test]
+    fn the_first_window_after_history_only_wakes_the_sampler() {
+        let labels = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(demand_wakes(&[], "history", true));
+        assert!(!demand_wakes(&labels(&["history"]), "history", true));
+        assert!(demand_wakes(&labels(&["history"]), "dock", true));
+        assert!(!demand_wakes(&labels(&["history"]), "dock", false));
+        assert!(!demand_wakes(&labels(&["history", "dock"]), "flyout", true));
     }
 
     #[test]
