@@ -12,16 +12,24 @@ let bass = 0;
 let users = 0;
 let beat: number | undefined;
 let off: (() => void) | null = null;
+const listeners = new Set<() => void>();
 
 /** The latest levels (0..1, low to high) and bass energy (0..1). */
 export function spectrumNow(): { levels: Float32Array; bass: number } {
   return { levels, bass };
 }
 
+/** Called when new levels came in: a settled visualizer draws again. */
+export function onSpectrum(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 function start() {
   off = subscribe("audio:spectrum", (s) => {
     for (let i = 0; i < BANDS; i++) levels[i] = (s.b[i] ?? 0) / 255;
     bass = s.bass / 255;
+    listeners.forEach((l) => l());
   });
   const ping = () => void ipc.audioVizSubscribe(true).catch(() => undefined);
   ping();

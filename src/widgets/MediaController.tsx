@@ -11,6 +11,7 @@ import { availableMonitors, getCurrentWindow, monitorFromPoint } from "@tauri-ap
 import { Music, Pause, PictureInPicture2, Pin, PinOff, Play, SkipBack, SkipForward, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Popover, useBarZone, WidgetCard } from "../components/ui";
+import { useHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { clamp, formatClock } from "../lib/format";
 import { broadcast, errorMessage, ipc, subscribe } from "../lib/ipc";
@@ -405,7 +406,16 @@ export function MediaController({ span }: WidgetProps) {
   const [detached, setDetached] = useDetached();
   // Live spectrum behind the tile, a bigger one in the flyout, and the cover brightening with the bass.
   const settings = useSettings();
-  const viz = !preview && !detached && visualizerAllowed(settings?.musicVisualizer, playing);
+  // Not while the dock is slid away (auto-hide, fullscreen app): the backend then stops listening too. The slide-out
+  // (260 ms) still shows the bars.
+  const slidAway = useHub((s) => s.fullscreen);
+  const [outOfSight, setOutOfSight] = useState(slidAway);
+  useEffect(() => {
+    if (!slidAway) return setOutOfSight(false);
+    const timer = window.setTimeout(() => setOutOfSight(true), 300);
+    return () => window.clearTimeout(timer);
+  }, [slidAway]);
+  const viz = !preview && !detached && !(slidAway && outOfSight) && visualizerAllowed(settings?.musicVisualizer, playing);
   useSpectrumFeed(viz);
   const pulse = (b: number) => cardRef.current?.style.setProperty("--lb-bass", b.toFixed(3));
   const detach = () => {
