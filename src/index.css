@@ -205,6 +205,12 @@ textarea {
   -webkit-backdrop-filter: blur(30px) saturate(180%);
   box-shadow: var(--lb-shadow);
 }
+/* Perf: no blur behind an opaque flyout on the dock (nothing of it could show). Dock only: in the other windows the
+   blur also anchors positioned children. */
+html[data-window="dock"][data-menu="solid"] :is(.lb-menu, .lb-island, .lb-mag-label, .lb-preview-card) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 
 /* ---- Motion (build 222; Richard, 2026-12-22: « improve animation and ui for all these buttons … smoother similar if
    not better than the win11 experience ») ----
