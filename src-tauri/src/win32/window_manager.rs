@@ -265,6 +265,10 @@ fn sync_extra_docks(app: &AppHandle, settings: &crate::storage::settings::Settin
         if index == 0 || index > others.len() {
             HIT_REGIONS.lock().remove(window.label());
             OVERLAY_READY.lock().retain(|l| l != window.label());
+            // A destroyed page never runs its own cleanup: its readings were collected for good. Here, not on the
+            // Destroyed event, which can come after a dock with the same label was built again.
+            super::telemetry::set_demand(window.label(), false);
+            super::telemetry::set_gpu_demand(window.label(), false);
             let _ = window.destroy();
         }
     }
@@ -368,14 +372,17 @@ pub fn snap_to_cursor(app: &AppHandle) -> Option<DockEdge> {
     let monitor = app.monitor_from_point(cursor.x, cursor.y).ok().flatten()?;
     let rect = MonitorRect { x: monitor.position().x, y: monitor.position().y, width: monitor.size().width, height: monitor.size().height };
     let edge = edge_for_cursor(cursor.y, rect);
-    {
+    let settings = {
         let state = app.state::<AppState>();
         let mut settings = state.settings.write();
         settings.position = edge.as_str().to_string();
         settings.monitor = monitor.name().cloned();
         let _ = settings.save(&state.db);
-    }
+        settings.clone()
+    };
     relayout_and_broadcast(app);
+    // The pages save the whole document they hold: with the old place in it, their next change moved the dock back.
+    let _ = app.emit("settings:changed", &settings);
     Some(edge)
 }
 
@@ -706,6 +713,7 @@ pub fn on_modal_destroyed(label: &str) {
     }
     HIT_REGIONS.lock().remove(label);
     super::telemetry::set_demand(label, false);
+    super::telemetry::set_gpu_demand(label, false);
     memory::request_trim(memory::WINDOW_CLOSE_TRIM_DELAY);
 }
 
@@ -1799,7 +1807,7 @@ pub fn dock_under_cursor(app: &AppHandle) -> Option<(String, HWND)> {
 /// Put the dock on another monitor (same edge) and remember it, like a drag-snap does. A move already asked
 /// for (the window has not landed yet) is not asked again on every tick.
 fn move_dock_to(app: &AppHandle, monitor_name: String) {
-    {
+    let settings = {
         let state = app.state::<AppState>();
         let mut settings = state.settings.write();
         if settings.monitor.as_deref() == Some(monitor_name.as_str()) {
@@ -1807,8 +1815,11 @@ fn move_dock_to(app: &AppHandle, monitor_name: String) {
         }
         settings.monitor = Some(monitor_name);
         let _ = settings.save(&state.db);
-    }
+        settings.clone()
+    };
     relayout_and_broadcast(app);
+    // As in `snap_to_cursor`: a page holding the old monitor would move the dock back with its next change.
+    let _ = app.emit("settings:changed", &settings);
 }
 
 /// One monitor as the display watcher compares it: name, position, size, scale (x1000).
