@@ -19,12 +19,14 @@ import {
   Trash2,
   Zap,
   EyeOff,
+  Gauge,
   Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DropVerbs } from "./DropVerbs";
 import { shownIn, spanIn, useBarContext, withAlways } from "../lib/barContext";
+import { barTiers, rowPairs } from "../lib/usageRows";
 import { BACK, fitBar, sameFit, type FitTile, type Size } from "../lib/barFit";
 import { BarEdge } from "./BarEdge";
 import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
@@ -50,7 +52,7 @@ import { clamp } from "../lib/format";
 import { useAmbientColors } from "../lib/useAmbient";
 import { getWidget, sanitizeLayout, widgetName } from "../widgets/WidgetRegistry";
 import { SearchWidget } from "../widgets/SearchWidget";
-import type { LayoutItem, Span } from "../types/lucent";
+import type { AiUsageData, LayoutItem, Span, UsageTier } from "../types/lucent";
 import { isRtl } from "../lib/rtl";
 
 /** The full bar's timeline strip, logical px: `Settings::TIMELINE_STRIP` in settings.rs (the window and reserved band). */
@@ -805,6 +807,24 @@ export function DockContainer() {
             checked: inst.always === s,
             separatorBefore: i === 1,
             onSelect: () => persist(layout.map((l) => (l.instanceId === inst.instanceId ? withAlways(l, s) : l))),
+          })),
+        });
+      }
+      // An AI tile with more limits than its two rows: which two.
+      const tiers = (def.providerId && (getHub().providers[def.providerId]?.data as Partial<AiUsageData> | null | undefined)?.tiers) || [];
+      const pairs = rowPairs(tiers);
+      if (pairs.length > 0) {
+        const now = barTiers(tiers, inst.rows).slice(0, 2);
+        const label = (tier: UsageTier) => i18n.td(`tier.${tier.key}`, tier.label);
+        items.push({
+          id: "limits",
+          label: `${name} shows`,
+          icon: Gauge,
+          submenu: pairs.map(([a, b]) => ({
+            id: `limits-${a.key}-${b.key}`,
+            label: `${label(a)} and ${label(b)}`,
+            checked: now.includes(a) && now.includes(b),
+            onSelect: () => persist(layout.map((l) => (l.instanceId === inst.instanceId ? { ...l, rows: [a.key, b.key] } : l))),
           })),
         });
       }

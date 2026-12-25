@@ -11,6 +11,7 @@ import { formatMoney, formatPercent, formatResetIn, formatTime, formatWeekdaySho
 import { ipc } from "../lib/ipc";
 import { GRAPH_RANGES, type GraphRange, useGraphRange, useLocalState, useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
 import { clockOrDay } from "../lib/stale";
+import { barTiers } from "../lib/usageRows";
 import { aiAlertLevel } from "../engine/AutomationEngine";
 import type { AiUsageData, ProviderId, UsageTier, WidgetProps } from "../types/lucent";
 
@@ -388,7 +389,7 @@ function UsageDetail({ id, name, data, now, onClose }: { id: ProviderId; name: s
 }
 
 function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: string }) {
-  const { span, providerId, name } = props;
+  const { instance, span, providerId, name } = props;
   const { t, td } = useI18n();
   const view = useProvider<AiUsageData>(providerId);
   const settings = useSettings();
@@ -425,6 +426,8 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
         ? t("ai.left", { amount: formatMoney(data.balance, data.currency ?? "USD") })
         : formatMoney(data.balance, data.currency ?? "USD");
   const toggle = () => !preview && setOpen((o) => !o);
+  // The two picked in the right-click menu first.
+  const limits = barTiers(data.tiers, instance.rows);
   const outNotes = data.tiers.flatMap((tier) => {
     const outAt = runsOutAt(tier, now);
     return outAt === null ? [] : [runOutNote(tier, outAt, now, td(`tier.${tier.key}`, tier.label))];
@@ -438,13 +441,13 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   // narrower than its three units: on the small bars the percentages ran into the columns.
   // Two rows are what the bar's height holds: a third limit stands beside them, as Codex does.
   const beside = [
-    ...(span === "3x1" ? data.tiers.slice(2, 3).map((tier) => ({ key: tier.key, name: td(`tier.${tier.key}`, tier.label), title: tier.label, percent: tier.percent })) : []),
+    ...(span === "3x1" ? limits.slice(2, 3).map((tier) => ({ key: tier.key, name: td(`tier.${tier.key}`, tier.label), title: tier.label, percent: tier.percent })) : []),
     ...(codexTop ? [{ key: "codex", name: "Codex", title: `Codex ${codexTop.label}`, percent: codexTop.percent }] : []),
   ];
   const wide = span === "3x1" && beside.length === 2;
   const hug = span === "1x1" || wide || (span === "2x1" && !!codex && codex.tiers.length > 0);
   if (span === "1x1") {
-    const top = [...data.tiers].sort((a, b) => b.percent - a.percent)[0];
+    const top = limits.slice(0, instance.rows ? 2 : undefined).sort((a, b) => b.percent - a.percent)[0];
     const outAt = top ? runsOutAt(top, now) : null;
     body = (
       <div className="flex w-full items-center gap-1">
@@ -460,7 +463,7 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
       </div>
     );
   } else {
-    const tiers = data.tiers.slice(0, 2);
+    const tiers = limits.slice(0, 2);
     // The 2-wide tile has no room for the mark, the bars and a Codex column: the mark and bars go.
     const tight = !!codexTop && span !== "3x1";
     // Two columns beside the rows need the mark's room too.

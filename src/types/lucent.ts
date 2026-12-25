@@ -318,6 +318,8 @@ export interface LayoutItem {
   awaySpan?: Span;
   /** Build 238: always this size, on every screen (absent: automatic, `span` is only where it starts from). */
   always?: Span;
+  /** Build 240, AI usage tiles: the keys of the two limits it shows (absent: the first two). */
+  rows?: string[];
 }
 
 export interface WidgetProps {
