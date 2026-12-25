@@ -318,7 +318,8 @@ export interface LayoutItem {
   awaySpan?: Span;
   /** Build 238: always this size, on every screen (absent: automatic, `span` is only where it starts from). */
   always?: Span;
-  /** Build 240, AI usage tiles: the keys of the two limits it shows (absent: the first two). */
+  /** What the tile shows, picked in its right-click menu. AI usage (build 240): the keys of its two limits (absent: the
+   *  first two). CPU (build 241): the readings beside it, `CPU_EXTRAS` (absent: memory and GPU). */
   rows?: string[];
 }
 

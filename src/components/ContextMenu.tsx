@@ -20,6 +20,8 @@ export interface MenuItem {
   /** A one-item submenu that is a deliberate confirmation step (Uninstall): kept, not flattened. */
   confirm?: boolean;
   onSelect?: () => void;
+  /** One of several switches: the menu stays open for the next one. */
+  keepOpen?: boolean;
 }
 
 /**
@@ -106,7 +108,7 @@ function MenuList(props: { items: MenuItem[]; onClose: () => void; style: CSSPro
                 if (item.submenu) return openSubmenu(item);
                 noteAction(`menu ${safeId(item.id)}`);
                 item.onSelect?.();
-                onClose();
+                if (!item.keepOpen) onClose();
               }}
             >
               <span className="flex w-4 shrink-0 justify-center">

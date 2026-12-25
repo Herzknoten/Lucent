@@ -27,6 +27,7 @@ import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DropVerbs } from "./DropVerbs";
 import { shownIn, spanIn, useBarContext, withAlways } from "../lib/barContext";
 import { barTiers, rowPairs } from "../lib/usageRows";
+import { CPU_EXTRAS, cpuExtras } from "../widgets/SystemWidgets";
 import { BACK, fitBar, sameFit, type FitTile, type Size } from "../lib/barFit";
 import { BarEdge } from "./BarEdge";
 import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
@@ -825,6 +826,21 @@ export function DockContainer() {
             label: `${label(a)} and ${label(b)}`,
             checked: now.includes(a) && now.includes(b),
             onSelect: () => persist(layout.map((l) => (l.instanceId === inst.instanceId ? { ...l, rows: [a.key, b.key] } : l))),
+          })),
+        });
+      }
+      if (full && inst.widgetId === "cpu") {
+        const on = cpuExtras(inst);
+        items.push({
+          id: "readings",
+          label: `${name} also shows`,
+          icon: Gauge,
+          submenu: CPU_EXTRAS.map(({ key, label }) => ({
+            id: `reading-${key}`,
+            label,
+            checked: on.includes(key),
+            keepOpen: true,
+            onSelect: () => persist(layout.map((l) => (l.instanceId === inst.instanceId ? { ...l, rows: on.includes(key) ? on.filter((k) => k !== key) : [...on, key] } : l))),
           })),
         });
       }

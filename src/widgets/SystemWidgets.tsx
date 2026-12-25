@@ -31,7 +31,7 @@ import { formatBytesPerSecond, formatGb, formatPercent } from "../lib/format";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { GRAPH_RANGES, patchSettings, useGpuDemand, useGraphRange, useMetricSeries, usePolled, usePreview, useSettings, useTelemetry } from "../lib/hooks";
 import { batteryIconFor } from "../components/BatteryIcon";
-import type { BatteryDetails, KeyboardLayoutEntry, PowerModeName, PowerModeState, NetworkDetails, WifiNetwork, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
+import type { LayoutItem, BatteryDetails, KeyboardLayoutEntry, PowerModeName, PowerModeState, NetworkDetails, WifiNetwork, SystemDetails, TelemetrySample, TopProcesses, WidgetProps } from "../types/lucent";
 
 // ---------------------------------------------------------------- quick toggles
 
@@ -771,8 +771,46 @@ function SystemMonitorPanel({ history, open }: { history: TelemetrySample[]; ope
   );
 }
 
+/** What the CPU tile can show beside the processor (build 241; Richard, 2026-12-25: « it can also show memory or gpu or
+ *  smth of my choice not only cpu »), in the order it shows them. */
+export const CPU_EXTRAS = [
+  { key: "ram", label: "Memory" },
+  { key: "gpu", label: "GPU" },
+  { key: "vram", label: "Video memory" },
+  { key: "net", label: "Network speed" },
+  { key: "disk", label: "Free disk space" },
+] as const;
+
+/** The readings picked for a CPU tile; memory and GPU until something is picked. */
+export function cpuExtras(item: LayoutItem): string[] {
+  const picked = item.rows ?? ["ram", "gpu"];
+  return CPU_EXTRAS.map((e) => e.key).filter((k) => picked.includes(k));
+}
+
+/** One reading beside the CPU's: two short lines, as wide as its longest value. The GPU ones come with every tenth sample
+ *  only, an average since the one before: asking for them each second is what the GPU tile does, and costs more. */
+function CpuExtra({ kind, history }: { kind: string; history: TelemetrySample[] }) {
+  const last = history[history.length - 1];
+  const gpu = kind === "gpu" || kind === "vram" ? [...history].reverse().find((s) => s.gpuPercent !== null) : undefined;
+  const line = (value: string, widest: string, high = false) => (
+    <StableValue widest={widest} className="font-semibold" style={high ? { color: "var(--lb-amber)" } : undefined}>{value}</StableValue>
+  );
+  const [top, under] =
+    kind === "ram" ? [line(last ? formatPercent(last.ramPercent) : "–", "100%", (last?.ramPercent ?? 0) >= 90), "Memory"]
+    : kind === "gpu" ? [line(gpu ? formatPercent(gpu.gpuPercent!) : "–", "100%"), "GPU"]
+    : kind === "vram" ? [line(gpu?.vramUsedGb != null ? formatGb(gpu.vramUsedGb) : "–", "99.9 GB"), "Video"]
+    : kind === "disk" ? [line(last ? formatGb(last.diskFreeGb) : "–", "9,999 GB", !!last && last.diskTotalGb > 0 && last.diskFreeGb / last.diskTotalGb < 0.1), "free"]
+    : [line(`↓ ${last ? formatBytesPerSecond(last.netDownBps) : "–"}`, "↓ 999.9 MB/s"), <StableValue key="up" widest="↑ 999.9 MB/s">{`↑ ${last ? formatBytesPerSecond(last.netUpBps) : "–"}`}</StableValue>];
+  return (
+    <span className="flex shrink-0 flex-col items-end border-l ps-2 text-[12px] leading-[1.2] tabular-nums" style={{ borderColor: "rgba(128,128,128,0.35)" }} data-testid={`cpu-extra-${kind}`}>
+      {top}
+      <span className="text-[11px] lb-muted">{under}</span>
+    </span>
+  );
+}
+
 function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRICS }) {
-  const { span, metric } = props;
+  const { instance, span, metric } = props;
   const spec = METRICS[metric];
   const { t } = useI18n();
   const preview = usePreview();
@@ -828,6 +866,10 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
     )
   );
 
+  // The CPU tile's other readings: none on the smallest, two in place of the graph on the middle one, all on the widest.
+  const picked = metric === "cpu" ? cpuExtras(instance) : [];
+  const extras = span === "1x1" ? [] : span === "2x1" ? picked.slice(0, 2) : picked;
+
   // Full-width bar, middle zone (iStat Menus style). The size decides how much (build 125; Richard, 2026-12-13: « 1x1
   // should be the one without the graph »): 1x1 = glyph + value, 2x1 = + the metric's name and a small live graph,
   // 3x1 = a wider graph with its peak and average. The bar picks the size by the room it has (lib/barFit.ts).
@@ -843,12 +885,13 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
               label={cpuLine ?? (span === "1x1" ? undefined : label)}
               testId={`metric-bar-${metric}`}
             />
-            {span !== "1x1" && barCurve.length > 1 && (
+            {span !== "1x1" && !(span === "2x1" && extras.length > 0) && barCurve.length > 1 && (
               <span className="lb-keep-size shrink-0 opacity-90">
                 <Sparkline values={barCurve.slice(span === "3x1" ? -180 : -90)} width={span === "3x1" ? 72 : 30} height={16} color={color} max={barMax} />
               </span>
             )}
-            {span === "3x1" && metric === "cpu" && barCurve.length > 1 && (
+            {extras.map((kind) => <CpuExtra key={kind} kind={kind} history={history} />)}
+            {span === "3x1" && metric === "cpu" && extras.length === 0 && barCurve.length > 1 && (
               <span className="shrink-0 leading-tight tabular-nums lb-muted" style={{ fontSize: "var(--lb-small)" }} data-testid="cpu-tile-peak">
                 {/* Longer ranges come as averages of minutes or hours: their highest is no peak. */}
                 {barRange === "minute" && (
