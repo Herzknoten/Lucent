@@ -410,6 +410,11 @@ fn stand(mut known: HashSet<u32>) -> Result<(), String> {
             return Err("the window could not open".into());
         };
         STANDING.store(true, Ordering::SeqCst);
+        // Once per run: a « not listening » before it was only for a while.
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::SeqCst) {
+            crate::win32::exit_log("tray icons: listening");
+        }
         (hwnd, real, explorer)
     };
     ask_changers();
