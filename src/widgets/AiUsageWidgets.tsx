@@ -5,11 +5,11 @@
 
 import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { BrandGlyph, PanelGraph, Popover, ProgressBar, ProviderState, RangePicker, WidgetCard, usageColor, useBarZone } from "../components/ui";
+import { BrandGlyph, Popover, ProgressBar, ProviderState, RangePicker, rangeStart, WidgetCard, usageColor, useBarZone } from "../components/ui";
 import { useI18n, type I18n } from "../i18n";
 import { formatMoney, formatPercent, formatResetIn, formatTime, formatWeekdayShort, relativeDayWord } from "../lib/format";
 import { ipc } from "../lib/ipc";
-import { GRAPH_RANGES, useGraphRange, useMetricSeries, useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
+import { GRAPH_RANGES, type GraphRange, useGraphRange, useLocalState, useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
 import { clockOrDay } from "../lib/stale";
 import { aiAlertLevel } from "../engine/AutomationEngine";
 import type { AiUsageData, ProviderId, UsageTier, WidgetProps } from "../types/lucent";
@@ -64,19 +64,28 @@ function resetLabel(tier: UsageTier, now: number, long: boolean, i18n: I18n): st
   return when(d.getTime());
 }
 
-/** The tier the burn chart follows: the longest window (weekly when there is one). */
-function chartTier(tiers: UsageTier[]): UsageTier | undefined {
-  return tiers.filter((t) => t.windowSeconds && t.resetsAt).sort((a, b) => (b.windowSeconds ?? 0) - (a.windowSeconds ?? 0))[0];
+/** Pure. The limits the graph can show: those with the longest window, the overall weekly one first. Fable's lasts a week
+ *  too and stands before it in the list, so the graph followed Fable (Richard, 2026-12-25: « the graph should show the
+ *  weekly usage, not the Fable usage. It should be able to show both »). */
+export function graphTiers(tiers: UsageTier[]): UsageTier[] {
+  // One per key: the switch and the history go by it, and GLM can name two limits alike.
+  const dated = tiers.filter((t, i) => t.windowSeconds && t.resetsAt && tiers.findIndex((o) => o.key === t.key) === i);
+  const longest = Math.max(0, ...dated.map((t) => t.windowSeconds ?? 0));
+  const first = (t: UsageTier) => (t.key === "seven_day" ? 0 : 1);
+  return dated.filter((t) => t.windowSeconds === longest).sort((a, b) => first(a) - first(b)).slice(0, LINES.length);
 }
 
 // ------------------------------------------------------------ usage history (for the chart)
 
 type Sample = [number, number];
-const historyKey = (id: ProviderId) => `wg-ai-burn-${id}`;
+/** One colour per limit, the same whether it is shown alone or with the others. */
+const LINES = [GREEN, "#3B82F6", "#A855F7"];
+const RANGE_MS: Record<GraphRange, number> = { minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 7 * 86_400_000, month: 30 * 86_400_000 };
 
-function readHistory(id: ProviderId): Sample[] {
+/** `first`: the provider's first limit reads the older key, which held one limit without naming it. */
+function readHistory(id: ProviderId, tier: string, first: boolean): Sample[] {
   try {
-    const raw = window.localStorage.getItem(historyKey(id));
+    const raw = window.localStorage.getItem(`wg-ai-burn-${id}-${tier}`) ?? (first ? window.localStorage.getItem(`wg-ai-burn-${id}`) : null);
     return raw ? (JSON.parse(raw) as Sample[]) : [];
   } catch {
     return [];
@@ -84,62 +93,121 @@ function readHistory(id: ProviderId): Sample[] {
 }
 
 /** One sample per ≥10 min (or on any change), kept for the current window only. */
-function recordHistory(id: ProviderId, tier: UsageTier, now: number): void {
+function recordHistory(id: ProviderId, tier: UsageTier, first: boolean, now: number): void {
   const p = projection(tier, now);
   if (!p) return;
-  const list = readHistory(id).filter(([t]) => t > p.start && t <= now);
+  const list = readHistory(id, tier.key, first).filter(([t]) => t > p.start && t <= now);
   const last = list[list.length - 1];
   if (last && now - last[0] < 600_000 && last[1] === tier.percent) return;
   list.push([now, tier.percent]);
   try {
-    window.localStorage.setItem(historyKey(id), JSON.stringify(list.slice(-400)));
+    window.localStorage.setItem(`wg-ai-burn-${id}-${tier.key}`, JSON.stringify(list.slice(-400)));
   } catch {
     // Storage unavailable: the chart falls back to the straight line.
   }
 }
 
-function BurnChart({ id, tier, now }: { id: ProviderId; tier: UsageTier; now: number }) {
-  const { t } = useI18n();
-  const p = projection(tier, now);
-  if (!p) return null;
+/** What Herzbar's store holds for these limits (history.rs has every Claude limit for a month; other providers: nothing). */
+function useStoredUsage(id: ProviderId, keys: string, range: GraphRange): Record<string, Sample[]> {
+  const preview = usePreview();
+  const [stored, setStored] = useState<{ of: string; rows: Record<string, Sample[]> } | null>(null);
+  const of = `${id} ${range} ${keys}`;
+  useEffect(() => {
+    if (preview || !keys) return;
+    let alive = true;
+    const load = () =>
+      Promise.all(keys.split(",").map(async (key) => [key, await ipc.metricHistory(`usage.${id}.${key}`, range)] as const))
+        .then((rows) => alive && setStored({ of, rows: Object.fromEntries(rows) }))
+        .catch(() => undefined);
+    void load();
+    const timer = window.setInterval(load, 300_000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [id, keys, range, preview, of]);
+  return stored?.of === of ? stored.rows : {};
+}
+
+interface Line {
+  tier: UsageTier;
+  color: string;
+  samples: Sample[];
+}
+
+/** One or more limits on one time axis. « Now »: from the window's start to its reset, dashed where each is heading;
+ *  the other ranges: what was used until now. */
+function UsageChart({ id, lines, range, now }: { id: ProviderId; lines: Line[]; range: GraphRange; now: number }) {
+  const { t, td } = useI18n();
+  const live = range === "minute";
+  const shown = lines.flatMap((l) => {
+    const p = projection(l.tier, now);
+    return live && !p ? [] : [{ ...l, p }];
+  });
+  if (shown.length === 0) return null;
+  const from = live ? Math.min(...shown.map((l) => l.p!.start)) : now - RANGE_MS[range];
+  const to = live ? Math.max(...shown.map((l) => l.p!.end)) : now;
   const W = 300;
   const H = 104;
-  const x = (ms: number) => ((ms - p.start) / (p.end - p.start)) * W;
+  const x = (ms: number) => ((ms - from) / (to - from)) * W;
   const y = (pct: number) => H - (Math.min(100, Math.max(0, pct)) / 100) * (H - 8);
-  const samples = readHistory(id).filter(([ts]) => ts > p.start && ts < now);
-  const actual: Sample[] = [[p.start, 0], ...samples, [now, tier.percent]];
-  const line = actual.map(([ts, pct], i) => `${i ? "L" : "M"}${x(ts).toFixed(1)},${y(pct).toFixed(1)}`).join(" ");
-  const area = `${line} L${x(now).toFixed(1)},${H} L0,${H} Z`;
-  const endPct = p.outAt ? 100 : tier.percent + p.pace * (p.end - now);
-  const endX = x(p.outAt ?? p.end);
-  const summary = p.outAt ? t("ai.outByPace", { when: when(p.outAt) }) : t("ai.safePace", { when: when(p.end) });
+  const name = (tier: UsageTier) => td(`tier.${tier.key}`, tier.label);
+  const drawn = shown.map((l) => {
+    const start = live ? l.p!.start : from;
+    const past = l.samples.filter(([ts]) => ts > start && ts < now);
+    const points: Sample[] = [...(live ? [[start, 0] as Sample] : []), ...past, [now, l.tier.percent]];
+    const path = points.map(([ts, pct], i) => `${i ? "L" : "M"}${x(ts).toFixed(1)},${y(pct).toFixed(1)}`).join(" ");
+    const summary = !live || !l.p ? "" : l.p.outAt ? t("ai.outByPace", { when: when(l.p.outAt) }) : t("ai.safePace", { when: when(l.p.end) });
+    return { ...l, path, startX: x(points[0][0]), summary };
+  });
+  const single = drawn.length === 1 ? drawn[0] : null;
   return (
-    <div className="flex flex-col gap-1">
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} role="img" aria-label={`${formatPercent(tier.percent)} · ${summary}`} style={{ overflow: "visible" }}>
+    <div className="flex flex-col gap-1" data-testid="usage-chart">
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} role="img" aria-label={drawn.map((l) => `${name(l.tier)} ${formatPercent(l.tier.percent)}${l.summary ? ` · ${l.summary}` : ""}`).join(", ")} style={{ overflow: "visible" }}>
         <defs>
           <linearGradient id={`burn-${id}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={GREEN} stopOpacity={0.32} />
-            <stop offset="100%" stopColor={GREEN} stopOpacity={0} />
+            <stop offset="0%" stopColor={drawn[0].color} stopOpacity={0.32} />
+            <stop offset="100%" stopColor={drawn[0].color} stopOpacity={0} />
           </linearGradient>
         </defs>
         <line x1={0} x2={W} y1={y(100)} y2={y(100)} stroke="var(--lb-faint)" strokeWidth={1} strokeDasharray="2 4" />
         <text x={W} y={y(100) - 3} textAnchor="end" fontSize={9} fill="var(--lb-faint)">100% = the whole limit</text>
-        <text x={0} y={y(100) - 3} fontSize={9} fill="var(--lb-faint)">{tier.label} limit, % used</text>
+        <text x={0} y={y(100) - 3} fontSize={9} fill="var(--lb-faint)">{single ? `${name(single.tier)} limit, % used` : "% used of each limit"}</text>
         {/* The scale (build 181): half and nothing, so the curve's height reads as a number. */}
         <line x1={0} x2={W} y1={y(50)} y2={y(50)} stroke="var(--lb-track)" strokeWidth={1} />
         <text x={W} y={y(50) - 3} textAnchor="end" fontSize={9} fill="var(--lb-faint)">50%</text>
         <line x1={0} x2={W} y1={y(0) - 0.5} y2={y(0) - 0.5} stroke="var(--lb-track)" strokeWidth={1} />
         <text x={W} y={y(0) - 3} textAnchor="end" fontSize={9} fill="var(--lb-faint)">0%</text>
-        <path d={area} fill={`url(#burn-${id})`} />
-        <path d={line} fill="none" stroke={GREEN} strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
-        <path d={`M${x(now).toFixed(1)},${y(tier.percent).toFixed(1)} L${endX.toFixed(1)},${y(endPct).toFixed(1)}`} fill="none" stroke={p.outAt ? CORAL : "var(--lb-muted)"} strokeWidth={2} strokeDasharray="4 4" strokeLinecap="round" />
-        <circle cx={x(now)} cy={y(tier.percent)} r={8} fill={GREEN} opacity={0.22} />
-        <circle cx={x(now)} cy={y(tier.percent)} r={3.6} fill={GREEN} />
+        {single && <path d={`${single.path} L${x(now).toFixed(1)},${H} L${single.startX.toFixed(1)},${H} Z`} fill={`url(#burn-${id})`} />}
+        {/* The first limit last, on top. */}
+        {[...drawn].reverse().map((l) => {
+          const endPct = !l.p ? 0 : l.p.outAt ? 100 : l.tier.percent + l.p.pace * (l.p.end - now);
+          return (
+            <g key={l.tier.key} data-line={l.tier.key}>
+              <path d={l.path} fill="none" stroke={l.color} strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
+              {live && l.p && (
+                <path d={`M${x(now).toFixed(1)},${y(l.tier.percent).toFixed(1)} L${x(l.p.outAt ?? l.p.end).toFixed(1)},${y(endPct).toFixed(1)}`} fill="none" stroke={l.p.outAt ? CORAL : single ? "var(--lb-muted)" : l.color} strokeOpacity={single || l.p.outAt ? 1 : 0.7} strokeWidth={2} strokeDasharray="4 4" strokeLinecap="round" />
+              )}
+              <circle cx={x(now)} cy={y(l.tier.percent)} r={8} fill={l.color} opacity={0.22} />
+              <circle cx={x(now)} cy={y(l.tier.percent)} r={3.6} fill={l.color} />
+            </g>
+          );
+        })}
       </svg>
-      <div className="flex items-baseline gap-2 text-[11px]">
-        <span className="shrink-0 tabular-nums lb-faint">{when(p.start)}</span>
-        <span className="min-w-0 flex-1 truncate text-end" style={{ color: p.outAt ? CORAL : "var(--lb-muted)" }}>{summary}</span>
-      </div>
+      {(single || !live) && (
+        <div className="flex items-baseline gap-2 text-[11px]">
+          <span className="shrink-0 tabular-nums lb-faint">{live ? when(from) : rangeStart(range)}</span>
+          <span className="min-w-0 flex-1 truncate text-end" style={{ color: single?.p?.outAt && live ? CORAL : "var(--lb-muted)" }}>{live ? single?.summary : "now"}</span>
+        </div>
+      )}
+      {!single &&
+        drawn.map((l) => (
+          <div key={l.tier.key} className="flex items-center gap-1.5 text-[11px]">
+            <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: l.color }} />
+            <span className="shrink-0 font-semibold">{name(l.tier)}</span>
+            <span className="min-w-0 flex-1 truncate text-end" style={{ color: l.p?.outAt && live ? CORAL : "var(--lb-muted)" }}>{live ? l.summary : formatPercent(l.tier.percent)}</span>
+          </div>
+        ))}
     </div>
   );
 }
@@ -202,9 +270,20 @@ function UsageDetail({ id, name, data, now, onClose }: { id: ProviderId; name: s
   const i18n = useI18n();
   const { t, td } = i18n;
   const [busy, setBusy] = useState(false);
-  const chart = chartTier(data.tiers);
+  const limits = graphTiers(data.tiers);
+  // Which limits the graph shows: one by its key, or "all". Nothing picked yet, or a limit that is gone: the first.
+  const [pick, setPick] = useLocalState(`lucent.usage-graph.${id}`, "");
+  const picked = pick === "all" ? limits : limits.filter((l) => l.key === pick);
+  const graph = picked.length > 0 ? picked : limits.slice(0, 1);
   const [range, setRange] = useGraphRange(`usage.${id}`);
-  const usageSeries = useMetricSeries(`usage.${id}.${chart?.key ?? ""}`, range === "minute" ? "minute" : range, []);
+  // « Now » is the window so far: the stored week.
+  const stored = useStoredUsage(id, limits.map((l) => l.key).join(","), range === "minute" ? "week" : range);
+  const lines = graph.map((tier): Line => {
+    const at = limits.indexOf(tier);
+    const rows = stored[tier.key] ?? [];
+    // Claude is in the store alone: its old local list held Fable, and would flash as Weekly until the store answers.
+    return { tier, color: LINES[at], samples: rows.length > 0 || range !== "minute" || id === "claude" ? rows : readHistory(id, tier.key, at === 0) };
+  });
   const refresh = () => {
     setBusy(true);
     void ipc.refreshProvider(id).catch(() => undefined).finally(() => setBusy(false));
@@ -246,19 +325,37 @@ function UsageDetail({ id, name, data, now, onClose }: { id: ProviderId; name: s
         })}
       </section>
 
-      {chart && (
+      {graph.length > 0 && (
         <section className="flex flex-col gap-2 rounded-lg p-2.5" style={{ background: "var(--lb-card)" }}>
           <div className="flex items-center justify-between gap-2">
             <h4 className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.08em] lb-faint">
-              {range === "minute" ? (chart.windowSeconds && chart.windowSeconds >= 6 * 86_400 ? t("ai.section.week") : t("ai.section.window")) : `${chart.label}, ${GRAPH_RANGES.find((r) => r.value === range)?.caption ?? ""}`}
+              {range === "minute" ? ((graph[0].windowSeconds ?? 0) >= 6 * 86_400 ? t("ai.section.week") : t("ai.section.window")) : (GRAPH_RANGES.find((r) => r.value === range)?.caption ?? "")}
             </h4>
             {/* « Now »: this limit's window and where it is heading; 1d / 1w / 1mo: its percent over that time (history.rs). */}
             <RangePicker value={range} onChange={setRange} ranges={["minute", "day", "week", "month"]} labels={{ minute: "Now" }} testId="usage-range" />
           </div>
-          {range === "minute" ? (
-            <BurnChart id={id} tier={chart} now={now} />
-          ) : usageSeries.length > 1 ? (
-            <PanelGraph values={usageSeries} max={100} color={usageColor(chart.percent, GREEN)} caption={`${chart.label} usage, ${GRAPH_RANGES.find((r) => r.value === range)?.caption ?? ""}`} range={range} what={`${chart.label} limit, % used`} />
+          {limits.length > 1 && (
+            <div className="flex gap-[2px] rounded-[6px] p-[2px]" style={{ background: "var(--lb-track)" }} role="radiogroup" aria-label="Limits on the graph" data-testid="usage-limits">
+              {[...limits.map((l) => ({ key: l.key, label: td(`tier.${l.key}`, l.label) })), { key: "all", label: limits.length === 2 ? "Both" : "All" }].map((o, i) => {
+                const on = o.key === (graph.length > 1 ? "all" : graph[0].key);
+                return (
+                  <button
+                    key={o.key}
+                    role="radio"
+                    aria-checked={on}
+                    className="lb-focus flex h-[20px] min-w-0 flex-1 items-center justify-center gap-1 rounded-[4px] border-none px-1 text-[11px] font-semibold"
+                    style={{ background: on ? "var(--lb-card)" : "transparent", color: "var(--lb-text)", opacity: on ? 1 : 0.7, boxShadow: on ? "0 1px 2px rgb(0 0 0 / 0.15)" : undefined }}
+                    onClick={() => setPick(o.key)}
+                  >
+                    {o.key !== "all" && <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: LINES[i] }} />}
+                    <span className="min-w-0 truncate">{o.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {range === "minute" || lines.some((l) => l.samples.length > 1) ? (
+            <UsageChart id={id} lines={lines} range={range} now={now} />
           ) : (
             <div className="py-3 text-center text-[11.5px] lb-muted">Collecting: this fills in as Herzbar records usage.</div>
           )}
@@ -309,8 +406,9 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   const codex = providerId === "claude" && !codexView.isSample && codexView.data?.provider === "Codex" ? codexView.data : null;
 
   useEffect(() => {
-    const tier = data && !view.isSample ? chartTier(data.tiers) : undefined;
-    if (tier) recordHistory(providerId, tier, Date.now());
+    // Claude's limits are all in Herzbar's own store (history.rs).
+    if (!data || view.isSample || providerId === "claude") return;
+    graphTiers(data.tiers).forEach((tier, i) => recordHistory(providerId, tier, i === 0, Date.now()));
   }, [data, providerId, view.isSample]);
 
   if (!data) {
