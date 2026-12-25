@@ -208,6 +208,8 @@ export interface Settings {
   barOutline: boolean;
   barTimeline: boolean;
   edgeGlow: boolean;
+  /** Full bar: widgets on automatic size use spare room to show more (on by default). */
+  growWidgets: boolean;
   /** Contexts: "auto" (two or more screens = at the desk), or pinned to "desk" / "away". */
   barContext: "auto" | "desk" | "away";
   /** Meeting mode: presenting mode on by itself during calls. */
@@ -314,6 +316,8 @@ export interface LayoutItem {
   only?: "desk" | "away";
   /** Build 134, layout memory: the size chosen while away from the desk (absent: same as `span`). */
   awaySpan?: Span;
+  /** Build 238: always this size, on every screen (absent: automatic, `span` is only where it starts from). */
+  always?: Span;
 }
 
 export interface WidgetProps {
@@ -329,6 +333,8 @@ export interface WidgetDefinition {
   category: WidgetCategory;
   sizes: Span[];
   defaultSize: Span;
+  /** Largest size it takes by itself on a bar with room to spare (absent: its largest): beyond it, nothing more shows. */
+  growTo?: Span;
   icon: LucideIcon;
   keywords: string[];
   providerId?: ProviderId;

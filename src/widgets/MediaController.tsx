@@ -10,7 +10,7 @@ import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
 import { availableMonitors, getCurrentWindow, monitorFromPoint } from "@tauri-apps/api/window";
 import { Music, Pause, PictureInPicture2, Pin, PinOff, Play, SkipBack, SkipForward, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Popover, useBarZone, WidgetCard } from "../components/ui";
+import { Popover, useBarZone, WidgetCard, StableValue } from "../components/ui";
 import { unseen, useHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { clamp, formatClock } from "../lib/format";
@@ -308,6 +308,17 @@ function SeekBar({ media, onError }: { media: MediaState; onError: (message: str
   );
 }
 
+/** Time left, « -3:45 », on the widest tile: a slot of fixed width, so a second never moves the text. */
+function PlayTime({ media }: { media: MediaState }) {
+  const now = useNow(media.status === "Playing" ? 1000 : 0);
+  const total = formatClock(media.durationMs / 1000);
+  return (
+    <StableValue widest={`-${total}`} className="ms-auto shrink-0 whitespace-nowrap ps-2 tabular-nums lb-muted">
+      {`-${formatClock((media.durationMs - livePosition(media, now)) / 1000)}`}
+    </StableValue>
+  );
+}
+
 /** Wheel over the tile -> the playing app's volume, with a short-lived "Spotify 45 %" badge. */
 function useSourceVolume(media: MediaState, onError: (message: string) => void) {
   const preview = usePreview();
@@ -550,8 +561,9 @@ export function MediaController({ span }: WidgetProps) {
     <div className="min-w-0 flex-1 leading-tight">
       <div className="truncate font-semibold">{media.title}</div>
       <div className="flex min-w-0 items-center gap-1" style={{ fontSize: "var(--lb-small)" }}>
-        <span className="truncate lb-muted">{secondLine}</span>
+        <span className="min-w-0 truncate lb-muted">{span === "3x1" && media.album && media.album !== media.title ? `${secondLine} · ${media.album}` : secondLine}</span>
         {media.isLiner && span !== "1x1" && <LinerPill />}
+        {span === "3x1" && media.durationMs > 0 && <PlayTime media={media} />}
       </div>
     </div>
   );
@@ -624,10 +636,11 @@ export function MediaController({ span }: WidgetProps) {
 
   return (
     <>
-    <WidgetCard span={span} title={title} onWheel={onWheel} onClick={toggle} cardRef={cardRef} padded={false} className="cursor-pointer ps-1 pe-2">
+    <WidgetCard span={span} title={title} onWheel={onWheel} onClick={toggle} cardRef={cardRef} padded={false} className={`cursor-pointer pe-2 ${span === "1x1" ? "ps-2" : "ps-1"}`}>
       {viz && <Spectrum bars={28} className="absolute inset-x-2 bottom-0 h-[70%]" style={{ color: "var(--lb-accent)", opacity: 0.2 }} />}
       <div className={`relative flex h-full w-full items-center gap-2${aboveSeek}`}>
-        {art}
+        {/* The smallest tile has room for the name or the picture, not both: without a cover, the name. */}
+        {span !== "1x1" && art}
         {meta}
         {transport}
       </div>

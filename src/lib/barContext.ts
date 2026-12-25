@@ -46,14 +46,17 @@ export function useBarContext(setting: string | undefined): BarContext {
   return contextFrom(setting, n);
 }
 
-/** Layout memory (build 134): a size picked on the laptop alone is kept apart from the one picked at the desk. */
+/** The size a tile aims for: the one it always has, else the one it was given here (layout memory, build 134: sizes
+ *  picked on the laptop alone were kept apart from those picked at the desk). */
 export function spanIn(item: LayoutItem, context: BarContext): Span {
+  if (item.always) return item.always;
   return context === "away" && item.awaySpan ? item.awaySpan : item.span;
 }
 
-/** The layout item with a new size for this context only. */
-export function withSpan(item: LayoutItem, context: BarContext, span: Span): LayoutItem {
-  return context === "away" ? { ...item, awaySpan: span } : { ...item, span };
+/** Always this size, or automatic (undefined): then it starts from the size it had before. */
+export function withAlways(item: LayoutItem, always: Span | undefined): LayoutItem {
+  const { always: _, ...rest } = item;
+  return always ? { ...rest, always } : rest;
 }
 
 export function shownIn(item: LayoutItem, context: BarContext): boolean {

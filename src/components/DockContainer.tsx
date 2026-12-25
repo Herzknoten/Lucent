@@ -24,7 +24,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DropVerbs } from "./DropVerbs";
-import { shownIn, spanIn, useBarContext, withSpan } from "../lib/barContext";
+import { shownIn, spanIn, useBarContext, withAlways } from "../lib/barContext";
+import { BACK, fitBar, sameFit, type FitTile, type Size } from "../lib/barFit";
 import { BarEdge } from "./BarEdge";
 import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
 import { setMeeting, useMeeting } from "../lib/meeting";
@@ -37,7 +38,7 @@ import { useUpdateState } from "../lib/updates";
 import { BarCompactProvider, BarZoneProvider, openSettings, WidgetBoundary } from "./ui";
 import { createPortal } from "react-dom";
 import { getHub, useHub } from "../engine/DataHub";
-import { APP_ICON_THEMES, GLASS_TINTS, SIZE_ORDER, SIZES, THEMES, THEME_ORDER, concentric, frostPreset } from "../engine/ThemeEngine";
+import { APP_ICON_THEMES, GLASS_TINTS, SIZE_ORDER, SIZES, THEMES, THEME_ORDER, concentric, frostPreset, spanWidth } from "../engine/ThemeEngine";
 import { LANGUAGES, useI18n } from "../i18n";
 import { pushDragCapture, registerHitElement, useHitRegion } from "../lib/hitRegions";
 import { GLASS_BULGE, MAG_HEADROOM, attachMagnifier } from "../lib/magnify";
@@ -222,13 +223,18 @@ export function DockContainer() {
     const timer = window.setTimeout(() => void ipc.monitorProfileApply(barContext, true).catch(() => undefined), 5000);
     return () => window.clearTimeout(timer);
   }, [barContext]);
-  const squeezable = useMemo(
+  // Full bar: the tiles whose size `fitBar` decides, in bar order. The left zone (apps, search) keeps its sizes.
+  const fitTiles = useMemo<FitTile[]>(
     () =>
       full
-        ? (layout ?? [])
-            .filter((it) => zoneOrder(it.widgetId) === 2 && ["2x1", "3x1"].includes(spanIn(it, barContext)) && getWidget(it.widgetId)?.sizes.includes("1x1"))
-            .map((it) => it.instanceId)
-            .reverse()
+        ? (layout ?? []).flatMap((it) => {
+            const def = getWidget(it.widgetId);
+            const want = spanIn(it, barContext);
+            const zone = zoneOrder(it.widgetId);
+            if (!def || want === "auto" || zone === 0 || def.sizes.length < 2) return [];
+            const top = def.growTo ?? def.sizes[def.sizes.length - 1];
+            return [{ id: it.instanceId, zone, want, fixed: !!it.always, sizes: def.sizes, growTo: top === "auto" ? undefined : top }];
+          })
         : [],
     [layout, full, barContext],
   );
@@ -307,22 +313,22 @@ export function DockContainer() {
   // Full bar: the middle zone is centred on the screen, like the Windows 11 taskbar, not between the left and right
   // zones (it moved whenever an app or tray icon came or went). The shorter side's spacer takes the difference.
   const [centerShift, setCenterShift] = useState(0);
-  // Full bar too crowded (Richard, 2026-12-09: « too much in the center, the right side is bleeding »): the middle's
-  // wide tiles drop to 1x1 one by one, rightmost first, until the strip fits; the tray side and clock never clip.
-  // Starts over when the layout or the bar's width changes.
-  // Then (Richard, 2026-12-09: « bottom right can be compromised to no claude light and battery no curve, but that's
-  // it ... everything left of that can then scroll »): the right zone sits outside the scroller and never clips; when
-  // the rest does not fit it first drops the Claude session dots and the battery curve, then the middle squeezes, then
-  // the left part (apps, middle) scrolls. Starts over when apps close (the left zone shrinks).
-  const [squeeze, setSqueeze] = useState(0);
+  // Every tile's size on this screen (`fitBar`). With room to spare the automatic tiles grow. Too crowded (Richard,
+  // 2026-12-09: « too much in the center, the right side is bleeding ») they give that back, then (« bottom right can be
+  // compromised to no claude light and battery no curve, but that's it ») the right zone drops those two (`compact`),
+  // then the middle's automatic tiles go below their size, rightmost first, then the left part (apps, middle) scrolls.
+  // The right zone sits outside the scroller and never clips. The two extras come back once every tile has its chosen
+  // size again and their own measured width fits beside that: guessed, the bar would hide and show them in turns.
+  const [fit, setFit] = useState<ReadonlyMap<string, Size>>(() => new Map());
   const [compact, setCompact] = useState(false);
-  const squeezeAt = useRef<number | null>(null);
-  const leftAt = useRef(0);
-  useEffect(() => {
-    squeezeAt.current = null;
-    setSqueeze(0);
-    setCompact(false);
-  }, [layout]);
+  /** The strip and the window as the extras went, until the next measure says what they took. */
+  const compactAt = useRef<{ strip: number; window: number } | null>(null);
+  const extras = useRef(0);
+  const spareBefore = useRef<HTMLDivElement | null>(null);
+  const spareAfter = useRef<HTMLDivElement | null>(null);
+  /** px each tile took the last time it was shown at a size. */
+  const widths = useRef(new Map<string, number>());
+  useEffect(() => widths.current.clear(), [settings?.size, settings?.quietBar, settings?.language]);
   // One observer for the bar's lifetime, and a measurement only when something it reads changed: every render (each media
   // event, each drag move) used to build a new observer and measure all tiles twice.
   const measureRef = useRef<() => void>(() => undefined);
@@ -334,34 +340,53 @@ export function DockContainer() {
     const mid = window.innerWidth / 2;
     const atRest = (x: number) => mid + (x - mid) / scale;
     let leftEdge = 0;
-    let leftWidth = 0;
     let rightEdge = window.innerWidth;
     for (const el of itemRefs.current.values()) {
       const zone = el.dataset.zone;
       const box = el.getBoundingClientRect();
       if (box.width === 0) continue;
-      if (zone === "0") {
-        leftEdge = Math.max(leftEdge, atRest(box.right));
-        leftWidth += box.width / scale;
-      } else if (zone === "4") rightEdge = Math.min(rightEdge, atRest(box.left));
+      if (zone === "0") leftEdge = Math.max(leftEdge, atRest(box.right));
+      else if (zone === "4") rightEdge = Math.min(rightEdge, atRest(box.left));
     }
-    const shrunk = leftWidth < leftAt.current - 8;
-    leftAt.current = leftWidth;
-    if (strip) {
-      if ((squeezeAt.current !== null && squeezeAt.current !== window.innerWidth) || (shrunk && (compact || squeeze > 0))) {
-        squeezeAt.current = null;
-        setSqueeze(0);
-        setCompact(false);
-        return;
+    const lean = window.innerWidth - rightEdge - leftEdge;
+    // Not under a drag: its rects were taken when it began.
+    if (strip && !drag) {
+      // Layout px: the slide's scale does not count.
+      const free = (spareBefore.current?.offsetWidth ?? 0) + (spareAfter.current?.offsetWidth ?? 0) - Math.max(0, strip.scrollWidth - strip.clientWidth);
+      const now = new Map<string, Size>();
+      const shown = fitTiles.filter((t) => {
+        const el = itemRefs.current.get(t.id);
+        // Switched off, or a tile with nothing to show: no room to give or take.
+        if (!el || el.offsetWidth === 0) return false;
+        const at = el.dataset.size as Size;
+        now.set(t.id, at);
+        widths.current.set(`${t.id} ${at}`, el.offsetWidth);
+        return true;
+      });
+      const widthOf = (id: string, s: Size) => widths.current.get(`${id} ${s}`) ?? spanWidth(s, SIZES[settings?.size ?? "medium"]);
+      if (compact) {
+        const at = compactAt.current;
+        if (at) extras.current = at.window === window.innerWidth ? Math.max(0, strip.clientWidth - at.strip) : 0;
+        compactAt.current = null;
+        const own = shown.reduce((n, t) => n + widthOf(t.id, now.get(t.id)!) - widthOf(t.id, t.want), free);
+        if (own >= extras.current + BACK) {
+          setCompact(false);
+          return;
+        }
       }
-      if (strip.scrollWidth - strip.clientWidth > 1 && (!compact || squeeze < squeezable.length)) {
-        squeezeAt.current = window.innerWidth;
-        if (!compact) setCompact(true);
-        else setSqueeze(squeeze + 1);
-        return;
+      let next = fitBar(shown, { free, now }, widthOf, now, settings?.growWidgets !== false);
+      if (!compact && shown.some((t) => next.get(t.id)! < t.want)) {
+        // The right zone's two extras go first; what is still missing after that shows in the next measure.
+        compactAt.current = { strip: strip.clientWidth, window: window.innerWidth };
+        setCompact(true);
+        next = new Map(shown.map((t) => [t.id, t.want]));
+      } else if (!compact && free < 0 && shown.every((t) => now.get(t.id)! <= t.want)) {
+        compactAt.current = { strip: strip.clientWidth, window: window.innerWidth };
+        setCompact(true);
       }
+      setFit((prev) => (sameFit(prev, next) ? prev : next));
     }
-    const shift = Math.round(window.innerWidth - rightEdge - leftEdge);
+    const shift = Math.round(lean);
     setCenterShift((prev) => (Math.abs(prev - shift) > 1 ? shift : prev));
   };
   const watched = useRef<{ ro: ResizeObserver; tiles: Set<Element> } | null>(null);
@@ -379,7 +404,7 @@ export function DockContainer() {
       window.removeEventListener("resize", measure);
     };
   }, [full]);
-  // Tiles come and go with the layout, the context, switched-off modules and the squeeze: the observer follows them.
+  // Tiles come and go with the layout, the context and switched-off modules: the observer follows them.
   useEffect(() => {
     const w = watched.current;
     if (!w) return;
@@ -390,11 +415,11 @@ export function DockContainer() {
     w.tiles = tiles;
     measureRef.current();
   });
-  // Each squeeze step measures again until the strip fits; a drag's end puts the moved tiles back in place.
+  // Each step measures again until nothing changes; a drag's end puts the moved tiles back in place.
   const dragging = drag !== null;
   useEffect(() => {
     if (full) measureRef.current();
-  }, [full, squeezable, squeeze, compact, dragging]);
+  }, [full, fitTiles, fit, compact, dragging, settings?.growWidgets]);
   const pending = useRef<Pending | null>(null);
   const finishRef = useRef<(e?: { pointerId: number; screenX: number; screenY: number }) => void>(() => undefined);
   const scrollTarget = useRef<number | null>(null);
@@ -774,12 +799,12 @@ export function DockContainer() {
           id: "size",
           label: t("menu.widgetSize", { name }),
           icon: Maximize2,
-          submenu: def.sizes.map((s: Span) => ({
-            id: `size-${s}`,
-            label: s,
-            checked: spanIn(inst, barContext) === s,
-            // Layout memory: a size picked away from the desk does not change the desk's size, and the reverse.
-            onSelect: () => persist(layout.map((l) => (l.instanceId === inst.instanceId ? withSpan(l, barContext, s) : l))),
+          submenu: [undefined, ...def.sizes].map((s: Span | undefined, i) => ({
+            id: `size-${s ?? "auto"}`,
+            label: s ? `Always ${s}` : `Automatic (now ${itemRefs.current.get(inst.instanceId)?.dataset.size ?? spanIn(inst, barContext)})`,
+            checked: inst.always === s,
+            separatorBefore: i === 1,
+            onSelect: () => persist(layout.map((l) => (l.instanceId === inst.instanceId ? withAlways(l, s) : l))),
           })),
         });
       }
@@ -1032,9 +1057,9 @@ export function DockContainer() {
     // Crowded full bar: the session dots are the one right-zone widget that steps aside.
     if (full && compact && item.widgetId === "claude-sessions") return [];
     // Side dock: every tile at 1x1; widgets that only exist wide stay in the layout but are not shown.
-    const squeezed = full && squeezable.indexOf(item.instanceId) >= 0 && squeezable.indexOf(item.instanceId) < squeeze;
     const own = spanIn(item, barContext);
-    const span = squeezed ? "1x1" : !vertical || own === "auto" ? own : def.sizes.includes("1x1") ? "1x1" : null;
+    const fitted = full && !item.always ? fit.get(item.instanceId) : undefined;
+    const span = fitted && def.sizes.includes(fitted) ? fitted : !vertical || own === "auto" ? own : def.sizes.includes("1x1") ? "1x1" : null;
     if (!span) return [];
     const Component = def.component;
     const node = (
@@ -1042,6 +1067,7 @@ export function DockContainer() {
         key={item.instanceId}
         data-instance={item.instanceId}
         data-widget={item.widgetId}
+        data-size={span}
         data-zone={full ? zoneOrder(item.widgetId) : undefined}
         data-sensitive={SENSITIVE_WIDGETS.has(item.widgetId) ? "" : undefined}
         ref={(el) => {
@@ -1135,8 +1161,8 @@ export function DockContainer() {
           {full && (
             <>
               {/* Both grow by the same share from these bases, so the bases' difference is what centres the middle. */}
-              <div aria-hidden className="pointer-events-none h-full" style={{ order: 1, flex: `1 1 ${Math.max(0, centerShift)}px` }} />
-              <div aria-hidden className="pointer-events-none h-full" style={{ order: 3, flex: `1 1 ${Math.max(0, -centerShift)}px` }} />
+              <div ref={spareBefore} aria-hidden className="pointer-events-none h-full" style={{ order: 1, flex: `1 1 ${Math.max(0, centerShift)}px` }} />
+              <div ref={spareAfter} aria-hidden className="pointer-events-none h-full" style={{ order: 3, flex: `1 1 ${Math.max(0, -centerShift)}px` }} />
             </>
           )}
           {layout && layout.length === 0 && (

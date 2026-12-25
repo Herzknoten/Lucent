@@ -271,6 +271,11 @@ export function TodoistWidget({ span, instance }: WidgetProps) {
                 topStyle={{ fontWeight: 600 }}
               />
             ))}
+          {span === "3x1" && tasks[1] && (
+            <div className="flex h-full min-w-0 flex-1 items-center border-l ps-2" style={{ borderColor: "rgba(128,128,128,0.35)" }} data-testid="todoist-second">
+              <Lines top={tasks[1].content} bottom={dueLabel(tasks[1]) ?? "Next"} topStyle={{ fontWeight: 600 }} />
+            </div>
+          )}
         </div>
       </Tile>
       <Popover anchor={f.ref} open={f.open} onClose={() => f.setOpen(false)} width={320} testId="todoist-flyout">

@@ -18,7 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Popover, WidgetCard } from "../components/ui";
+import { Popover, useBarZone, WidgetCard } from "../components/ui";
 import { bus } from "../engine/EventBus";
 import { useI18n, type TranslationKey } from "../i18n";
 import { clamp, formatClock, formatDateTime, formatFullDate, formatMediumDate, formatNumericDate, formatTime, formatTimeSeconds } from "../lib/format";
@@ -263,6 +263,7 @@ export function TodosWidget({ span, instance, preview }: WidgetProps) {
 
 export function QuickNotesWidget({ span, instance, preview }: WidgetProps) {
   const { t } = useI18n();
+  const zone = useBarZone();
   const id = instance.instanceId;
   const [text, setText] = useState("");
   const [open, setOpen] = useState(false);
@@ -310,12 +311,15 @@ export function QuickNotesWidget({ span, instance, preview }: WidgetProps) {
       <WidgetCard span={span} cardRef={ref} onClick={() => !preview && (open ? close() : setOpen(true))}>
         <div className="flex w-full min-w-0 items-center gap-2">
           <StickyNote size={17} className="shrink-0" style={{ color: "var(--lb-amber)" }} />
-          <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate font-semibold">{t("notes.title")}</div>
-            <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>
-              {firstLine || t("notes.hint")}
+          {/* On the full bar 1x1 is the icon alone, as its style means it: with the text it came out wider than 2x1. */}
+          {(span !== "1x1" || zone === null) && (
+            <div className="min-w-0 flex-1 leading-tight">
+              <div className="truncate font-semibold">{t("notes.title")}</div>
+              <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>
+                {firstLine || t("notes.hint")}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </WidgetCard>
       <Popover anchor={ref} open={open} onClose={close} width={340}>

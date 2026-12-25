@@ -308,8 +308,12 @@ export function SyncfitWidget({ span }: WidgetProps) {
             </span>
           )}
           {span !== "1x1" && (
-            <span className="min-w-0 truncate text-[12px] font-semibold" style={!alarm && edits.length > 0 ? { color: editColor } : amber ? { color: "var(--lb-amber)" } : undefined}>
-              {failed ? "Not sent" : alarm ? g.title : edits.length ? (edits.length === 1 ? short(edits[0]) : `${moving ? "⇅" : "✎"} ${edits.length} files`) : state === "off" ? "Off" : state === "idle" ? (s?.lastReceiptAt ? "Received ✓" : "Ready") : g.title}
+            // As wide as its words up to a limit: a long file name must not push the clock around.
+            <span className="flex min-w-0 max-w-[150px] flex-col leading-tight">
+            <span className="truncate text-[12px] font-semibold" style={!alarm && edits.length > 0 ? { color: editColor } : amber ? { color: "var(--lb-amber)" } : undefined}>
+              {failed ? "Not sent" : alarm ? g.title : edits.length ? (edits.length === 1 ? short(edits[0]) : `${moving ? "⇅" : "✎"} ${edits.length} files`) : state === "off" ? "Off" : state === "idle" && s?.peerConnected !== false ? (s?.lastReceiptAt ? "Received ✓" : "Ready") : g.title}
+            </span>
+            {g.detail && (alarm || edits.length === 0) && <span className="truncate text-[11px] lb-muted">{g.detail}</span>}
             </span>
           )}
         </div>

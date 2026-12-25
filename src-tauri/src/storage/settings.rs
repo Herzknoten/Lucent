@@ -330,6 +330,8 @@ pub struct Settings {
     /// Full bar: one quiet coloured glow along the inner edge for the most urgent signal (meeting soon, a failed check,
     /// a focus session).
     pub edge_glow: bool,
+    /// Full bar: widgets on automatic size use spare room to show more (build 238, on by default).
+    pub grow_widgets: bool,
     /// Contexts (Richard, 2026-12-09): tiles marked « at the desk » or « away » show only there. "auto" reads it from
     /// the screens (two or more connected = at the desk); "desk" / "away" pin it.
     pub bar_context: String,
@@ -434,6 +436,7 @@ impl Default for Settings {
             bar_outline: true,
             bar_timeline: true,
             edge_glow: true,
+            grow_widgets: true,
             bar_context: "auto".into(),
             private_in_calls: true,
             quiet_bar: true,

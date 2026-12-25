@@ -830,7 +830,7 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
 
   // Full-width bar, middle zone (iStat Menus style). The size decides how much (build 125; Richard, 2026-12-13: « 1x1
   // should be the one without the graph »): 1x1 = glyph + value, 2x1 = + the metric's name and a small live graph,
-  // 3x1 = a wider graph. The bar squeezes a 2x1 / 3x1 tile to 1x1 when it runs out of room.
+  // 3x1 = a wider graph with its peak and average. The bar picks the size by the room it has (lib/barFit.ts).
   if (zone === 2 && metric !== "network") {
     return (
       <>
@@ -846,6 +846,18 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
             {span !== "1x1" && barCurve.length > 1 && (
               <span className="lb-keep-size shrink-0 opacity-90">
                 <Sparkline values={barCurve.slice(span === "3x1" ? -180 : -90)} width={span === "3x1" ? 72 : 30} height={16} color={color} max={barMax} />
+              </span>
+            )}
+            {span === "3x1" && metric === "cpu" && barCurve.length > 1 && (
+              <span className="shrink-0 leading-tight tabular-nums lb-muted" style={{ fontSize: "var(--lb-small)" }} data-testid="cpu-tile-peak">
+                {/* Longer ranges come as averages of minutes or hours: their highest is no peak. */}
+                {barRange === "minute" && (
+                  <>
+                    <StableValue widest="peak 100%">{`peak ${formatPercent(Math.max(...barCurve))}`}</StableValue>
+                    <br />
+                  </>
+                )}
+                <StableValue widest="peak 100%">{`avg ${formatPercent(barCurve.reduce((a, b) => a + b, 0) / barCurve.length)}`}</StableValue>
               </span>
             )}
           </div>

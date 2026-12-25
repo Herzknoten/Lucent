@@ -1884,7 +1884,7 @@ html[data-eco="true"] .lb-frame-preset {
   --lb-unit: calc(var(--lb-height) - 2 * var(--lb-padding));
 }
 /* Square side-dock tiles: icon over a short value, centred; secondary lines live in the tooltip / flyout. */
-.lb-pill[data-orient="vertical"] .lb-card[data-fit] {
+.lb-pill[data-orient="vertical"] .lb-card:is([data-fit], [data-hug]) {
   width: var(--lb-unit);
 }
 /* Fixed-width squares need no StableValue sizer, and their value is centred. */
@@ -2819,7 +2819,7 @@ html[data-window="sticky"] body {
 
 /* Build 130: icon-only tiles at 1x1 were a full unit wide with the icon alone in it (Quick Notes, Clipboard, File
    Shelf, Todos; Sticky notes was fixed in 126). On the full bar they are as wide as their content. */
-.lb-pill[data-full] :is([data-widget="notes"], [data-widget="clipboard"], [data-widget="shelf"], [data-widget="todos"]) .lb-card[data-span="1x1"] {
+.lb-pill[data-full] :is([data-widget="notes"], [data-widget="clipboard"], [data-widget="shelf"], [data-widget="todos"], [data-widget="recent"]) .lb-card[data-span="1x1"] {
   width: auto !important;
   min-width: 34px;
   justify-content: center;

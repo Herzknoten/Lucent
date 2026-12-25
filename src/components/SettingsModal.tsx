@@ -58,11 +58,11 @@ import { clamp, formatPercent } from "../lib/format";
 import { broadcast, errorMessage, ipc, subscribe, type AvEndpoint, type AvMixerState, type SetupLayout } from "../lib/ipc";
 import { useAmbientColors } from "../lib/useAmbient";
 import { usePresenting } from "../lib/presenting";
-import { useBarContext } from "../lib/barContext";
+import { useBarContext, withAlways } from "../lib/barContext";
 import { APP_VOLUME_STEPS, moveId, orderApps } from "../lib/dockApps";
 import { CitySearch } from "../widgets/WeatherWidget";
 import { PRAYER_METHODS, PrayerAlertControls, PrayerPlacePicker } from "../widgets/PrayerTimesWidget";
-import type { AccountStatus, AppEntry, AutomationSettings, Capability, Language, ProviderId, Settings, StackLink, TaskbarMode } from "../types/lucent";
+import type { AccountStatus, AppEntry, AutomationSettings, Capability, Language, LayoutItem, ProviderId, Settings, Span, StackLink, TaskbarMode } from "../types/lucent";
 
 type Tab = "general" | "bar" | "appearance" | "widgets" | "modules" | "calendar" | "accounts" | "integrations" | "automations" | "advanced" | "report";
 
@@ -165,6 +165,8 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: Tr
   { tab: "widgets", label: "settings.appsMax", hint: "settings.appsMaxHint" },
   { tab: "widgets", label: "settings.appVolumeStep", hint: "settings.appVolumeStepHint" },
   { tab: "widgets", label: "settings.appOrder", hint: "settings.appOrderHint" },
+  { tab: "widgets", label: "Widget sizes", hint: "Automatic or always one size" },
+  { tab: "widgets", label: "Use spare room", hint: "Automatic widgets grow on a wide screen" },
   { tab: "modules", label: "recipes.title", hint: "recipes.desc" },
   { tab: "modules", label: "modules.title", hint: "modules.desc" },
   { tab: "widgets", label: "settings.pomodoroMinutes" },
@@ -993,6 +995,56 @@ function AppOrderSection({ s }: { s: Settings }) {
   );
 }
 
+/** Build 238: which widgets always keep one size, and whether the others may use spare room. */
+function WidgetSizesSection({ s }: { s: Settings }) {
+  const i18n = useI18n();
+  const [layout, setLayout] = useState<LayoutItem[]>([]);
+  useEffect(() => {
+    const show = (l: LayoutItem[] | null) => setLayout(sanitizeLayout(l));
+    void ipc.getLayout().then(show).catch(() => undefined);
+    return subscribe("layout:changed", ({ layout: l }) => show(l));
+  }, []);
+  const rows = layout.flatMap((item) => {
+    const def = getWidget(item.widgetId);
+    return def && def.sizes.length > 1 ? [{ item, def }] : [];
+  });
+  // Two tiles of one widget: numbered as they stand on the bar.
+  const name = (item: LayoutItem) => {
+    const same = rows.filter((r) => r.def.id === item.widgetId);
+    const base = widgetName(getWidget(item.widgetId)!, i18n);
+    return same.length > 1 ? `${base} ${same.findIndex((r) => r.item === item) + 1}` : base;
+  };
+  const choose = async (id: string, always: Span | undefined) => {
+    // The stored layout, not this list: the bar may have changed meanwhile.
+    const current = sanitizeLayout(await ipc.getLayout());
+    const next = current.map((l) => (l.instanceId === id ? withAlways(l, always) : l));
+    await ipc.saveLayout(next);
+    setLayout(next);
+  };
+  const full = s.fullWidth && (s.position === "bottom" || s.position === "top");
+  return (
+    <Section
+      title="Widget sizes"
+      description={full ? "Automatic widgets take the size that fits each screen. The others always keep the size you pick." : "Automatic sizes need the full-width bar. On this bar, Automatic keeps the size a widget was added with."}
+    >
+      {full && (
+        <Row label="Use spare room" hint="On a wide screen, automatic widgets grow to show more, and some room stays free for your apps">
+          <Toggle label="Use spare room" checked={s.growWidgets !== false} onChange={(v) => update((x) => ({ ...x, growWidgets: v }))} />
+        </Row>
+      )}
+      {rows.map(({ item, def }) => (
+        <Row key={item.instanceId} label={name(item)}>
+          <Segmented<Span>
+            value={item.always ?? "auto"}
+            options={[{ value: "auto", label: "Automatic" }, ...def.sizes.map((v) => ({ value: v, label: v }))]}
+            onChange={(v) => void choose(item.instanceId, v === "auto" ? undefined : v).catch(() => undefined)}
+          />
+        </Row>
+      ))}
+    </Section>
+  );
+}
+
 function WidgetsTab({ s }: { s: Settings }) {
   const { t } = useI18n();
   const p = s.providers;
@@ -1037,6 +1089,7 @@ function WidgetsTab({ s }: { s: Settings }) {
           />
         </Row>
       </Section>
+      <WidgetSizesSection s={s} />
       <AppOrderSection s={s} />
       <Section
         span={1}
@@ -1204,7 +1257,7 @@ function ModulesTab({ s }: { s: Settings }) {
   const apply = async (recipe: Recipe) => {
     setPending(null);
     try {
-      if (recipe.layout.length) await ipc.saveLayout(recipe.layout.map((l) => newInstance(l.widgetId, l.span)));
+      if (recipe.layout.length) await ipc.saveLayout(recipe.layout.map((l) => withAlways(newInstance(l.widgetId, l.span), l.always)));
       await patchSettings((x) => applyRecipeSettings(x, recipe));
       setNote({ text: t("recipes.applied", { name: recipeName(recipe) }) });
     } catch (e) {

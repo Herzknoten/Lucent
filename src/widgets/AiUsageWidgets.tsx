@@ -157,8 +157,14 @@ export function coarseReset(label: string): string {
 const runOutNote = (tier: UsageTier, outAt: number, now: number, label: string) =>
   `At this pace the ${label} limit runs out ${clockOrDay(outAt, now)}${tier.resetsAt ? `; it resets ${clockOrDay(Date.parse(tier.resetsAt), now)}` : ""}`;
 
-function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?: string; bare?: boolean }) {
-  const { tier, now, long, balance, bare } = props;
+/** On the bar a run-out on another day keeps to the weekday: with the time it pushed the percentage out of the row. */
+function timeOrDay(ms: number, now: number): string {
+  const d = new Date(ms);
+  return relativeDayWord(d, new Date(now)) === "today" ? formatTime(d) : formatWeekdayShort(d);
+}
+
+function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?: string; bare?: boolean; tile?: boolean }) {
+  const { tier, now, long, balance, bare, tile } = props;
   const i18n = useI18n();
   // Tier labels arrive from the backend in English; known tiers are localized by key.
   const label = i18n.td(`tier.${tier.key}`, tier.label);
@@ -166,15 +172,14 @@ function TierRow(props: { tier: UsageTier; now: number; long: boolean; balance?:
   const full = balance ?? resetLabel(tier, now, long, i18n);
   const reset = bare && full && !balance ? coarseReset(full) : full;
   const outAt = balance ? null : runsOutAt(tier, now);
-  // Beside Codex a run-out on another day keeps to the weekday.
-  const out = outAt === null ? null : bare && relativeDayWord(new Date(outAt), new Date(now)) !== "today" ? formatWeekdayShort(new Date(outAt)) : clockOrDay(outAt, now);
+  const out = outAt === null ? null : tile ? timeOrDay(outAt, now) : clockOrDay(outAt, now);
   return (
     <div className={`flex min-w-0 items-center ${bare ? "gap-1" : "gap-1.5"}`} style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
       {/* With Codex beside it (bare) nothing has a fixed width: on the compact bar the fixed columns pushed the
           percentage into the Codex label (build 180). The label gives way first. */}
       <span className={`truncate lb-muted ${bare ? "min-w-0 flex-1 pe-1" : "w-[44px] shrink-0"}`}>{label}</span>
       {bare ? null : <ProgressBar value={tier.percent} color={usageColor(tier.percent, `var(--lb-usage-ok, ${GREEN})`)} height={4} className="min-w-[14px] flex-1" />}
-      {pace && !(bare && out) && (
+      {pace && !(tile && out) && (
         <span className="shrink-0" title={i18n.t("ai.pace")}>
           <AlertTriangle size={9} style={{ color: "var(--lb-amber)" }} />
         </span>
@@ -331,30 +336,43 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   // With Codex beside it the tile is as wide as its text, not a fixed two units: the label sat far from its
   // numbers (build 198; Richard, 2026-12-20: « a lot of white space between fable the text and then the days
   // expiration and percentage thats a waste »).
-  const hug = span === "2x1" && !!codex && codex.tiers.length > 0;
+  // The smallest tile too: « out Sun » was cut off in a fixed unit. And the widest with two columns beside the rows, never
+  // narrower than its three units: on the small bars the percentages ran into the columns.
+  // Two rows are what the bar's height holds: a third limit stands beside them, as Codex does.
+  const beside = [
+    ...(span === "3x1" ? data.tiers.slice(2, 3).map((tier) => ({ key: tier.key, name: td(`tier.${tier.key}`, tier.label), title: tier.label, percent: tier.percent })) : []),
+    ...(codexTop ? [{ key: "codex", name: "Codex", title: `Codex ${codexTop.label}`, percent: codexTop.percent }] : []),
+  ];
+  const wide = span === "3x1" && beside.length === 2;
+  const hug = span === "1x1" || wide || (span === "2x1" && !!codex && codex.tiers.length > 0);
   if (span === "1x1") {
     const top = [...data.tiers].sort((a, b) => b.percent - a.percent)[0];
     const outAt = top ? runsOutAt(top, now) : null;
     body = (
-      <div className="flex w-full items-center gap-2">
+      <div className="flex w-full items-center gap-1">
         {glyph}
         <div className="min-w-0 flex-1 leading-tight">
           <div className="font-bold tabular-nums" style={{ fontSize: "var(--lb-large)", color: top ? usageColor(top.percent, "var(--lb-text)") : undefined }}>
             {top ? formatPercent(top.percent) : "–"}
           </div>
           <div className={`truncate ${outAt ? "font-semibold" : "lb-muted"}`} style={{ fontSize: "var(--lb-small)", color: outAt ? "var(--lb-amber)" : undefined }}>
-            {view.stale ?? (outAt ? `out ${clockOrDay(outAt, now)}` : top ? td(`tier.${top.key}`, top.label) : name)}
+            {view.stale ?? (outAt ? `out ${timeOrDay(outAt, now)}` : top ? td(`tier.${top.key}`, top.label) : name)}
           </div>
         </div>
       </div>
     );
   } else {
-    const tiers = data.tiers.slice(0, span === "3x1" ? 3 : 2);
+    const tiers = data.tiers.slice(0, 2);
     // The 2-wide tile has no room for the mark, the bars and a Codex column: the mark and bars go.
     const tight = !!codexTop && span !== "3x1";
+    // Two columns beside the rows need the mark's room too.
+    const mark = !tight && beside.length < 2;
     body = (
-      <div className={`flex w-full min-w-0 items-center ${tight ? "gap-1.5" : "gap-2"}`}>
-        {!tight && glyph}
+      <div
+        className={`flex w-full items-center ${wide ? "" : "min-w-0"} ${tight ? "gap-1.5" : "gap-2"}`}
+        style={wide ? { minWidth: "calc(var(--lb-unit) * 3 + var(--lb-gap) * 2 - 16px)" } : undefined}
+      >
+        {mark && glyph}
         <div className="flex min-w-0 flex-1 flex-col justify-center gap-[3px]">
           {tiers.length < 2 && (
             <div className="flex items-baseline gap-1 truncate font-semibold" style={{ fontSize: "var(--lb-small)", lineHeight: 1.1 }}>
@@ -363,22 +381,23 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
             </div>
           )}
           {tiers.map((tier) => (
-            <TierRow key={tier.key} tier={tier} now={now} long={span === "3x1"} balance={tier.key === "credits" ? balance : undefined} bare={tight} />
+            <TierRow key={tier.key} tier={tier} now={now} long={span === "3x1"} balance={tier.key === "credits" ? balance : undefined} bare={tight} tile />
           ))}
         </div>
-        {codexTop && (
+        {beside.map((b) => (
           <div
+            key={b.key}
             className="flex shrink-0 flex-col items-end justify-center gap-[3px] border-l pl-1.5"
             style={{ borderColor: "rgba(128,128,128,0.35)", fontSize: "var(--lb-small)", lineHeight: 1.1 }}
-            title={`Codex ${codexTop.label}`}
-            data-testid="claude-codex"
+            title={b.title}
+            data-testid={b.key === "codex" ? "claude-codex" : undefined}
           >
-            <span className="lb-muted">Codex</span>
-            <span className="font-bold tabular-nums" style={{ color: usageColor(codexTop.percent, "var(--lb-text)") }}>
-              {formatPercent(codexTop.percent)}
+            <span className="max-w-[72px] truncate lb-muted">{b.name}</span>
+            <span className="font-bold tabular-nums" style={{ color: usageColor(b.percent, "var(--lb-text)") }}>
+              {formatPercent(b.percent)}
             </span>
           </div>
-        )}
+        ))}
       </div>
     );
   }

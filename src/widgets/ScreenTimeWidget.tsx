@@ -36,9 +36,10 @@ export function ScreenTimeWidget({ span }: WidgetProps) {
 
   const hourly = data?.hourly ?? new Array<number>(24).fill(0);
   const currentHour = new Date().getHours();
-  // 3x1 shows the whole day; smaller spans show the 12 hours leading up to now.
-  const offset = span === "3x1" ? 0 : Math.max(0, currentHour - 11);
-  const visible = span === "3x1" ? hourly : hourly.slice(offset, offset + 12);
+  // The 12 hours leading up to now; 3x1 adds the app used most today (the whole day was mostly empty hours).
+  const offset = Math.max(0, currentHour - 11);
+  const visible = hourly.slice(offset, offset + 12);
+  const most = span === "3x1" ? data?.topApps[0] : undefined;
   const max = Math.max(3600, ...visible);
   const hourSuffix = lang === "fr" ? " h" : ":00";
 
@@ -69,6 +70,12 @@ export function ScreenTimeWidget({ span }: WidgetProps) {
                   }}
                 />
               ))}
+            </div>
+          )}
+          {most && (
+            <div className="w-[34%] shrink-0 border-l ps-2 leading-tight" style={{ borderColor: "rgba(128,128,128,0.35)" }} data-testid="screen-time-most">
+              <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>{most.domain ?? most.app}</div>
+              <div className="font-semibold tabular-nums">{formatDuration(most.seconds)}</div>
             </div>
           )}
         </div>

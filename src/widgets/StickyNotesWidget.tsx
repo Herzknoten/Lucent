@@ -101,7 +101,7 @@ function NoteCard({ note, focus, onDelete, here }: { note: Sticky; focus: boolea
   );
 }
 
-export function StickyNotesWidget({ span, preview }: WidgetProps) {
+export function StickyNotesWidget({ instance, span, preview }: WidgetProps) {
   const { t } = useI18n();
   const ref = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
@@ -150,16 +150,19 @@ export function StickyNotesWidget({ span, preview }: WidgetProps) {
     void ipc.stickySave(note).catch(() => undefined);
   };
 
+  // Grown by itself it stays the icon while there is nothing to read (lib/barFit.ts measures it as it is).
+  const icon = span === "1x1" || (!preview && !instance.always && instance.span === "1x1" && all.length === 0);
+
   return (
     <>
       {/* Width (build 126; Richard: « the width of it is wrongly built »): 1x1 is the icon alone, as narrow as the
           other icon tiles (it was a full unit with the icon stuck at its left); 2x1 is as wide as its text, capped. */}
-      <WidgetCard span={span} cardRef={ref} fit={span === "1x1" ? "icon" : undefined} hug={span !== "1x1"} onClick={() => !preview && setOpen((o) => !o)} title={t("widget.sticky.name")}>
-        <div className={span === "1x1" ? "flex h-full w-full items-center justify-center" : "flex min-w-0 max-w-[200px] items-center gap-2"} data-testid="sticky-widget">
+      <WidgetCard cardRef={ref} span={icon ? "1x1" : span} fit={icon ? "icon" : undefined} hug={!icon} onClick={() => !preview && setOpen((o) => !o)} title={t("widget.sticky.name")}>
+        <div className={icon ? "flex h-full w-full items-center justify-center" : "flex min-w-0 max-w-[200px] items-center gap-2"} data-testid="sticky-widget">
           <StickyNote size={16} className="shrink-0" style={{ color: top ? STICKY_COLORS[top.color]?.strip : "var(--lb-amber)" }} />
-          {span !== "1x1" && (
+          {!icon && (
             <div className="min-w-0 flex-1 leading-tight">
-              <div className="truncate font-semibold">{t("widget.sticky.name")}</div>
+              <div className="truncate font-semibold">{all.length > 1 && !preview ? t("sticky.count", { n: String(all.length) }) : t("widget.sticky.name")}</div>
               <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>
                 {preview ? t("notes.sample") : top ? firstLine(top.text) || t("sticky.count", { n: String(list.length) }) : t("sticky.empty")}
               </div>

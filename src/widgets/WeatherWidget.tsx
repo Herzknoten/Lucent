@@ -22,7 +22,8 @@ import { BarReadout, Popover, ProviderState, useBarZone, WidgetCard } from "../c
 import { useI18n, type TranslationKey } from "../i18n";
 import { formatHour, formatWeekdayShort } from "../lib/format";
 import { errorMessage, ipc } from "../lib/ipc";
-import { patchSettings, usePreview, useProvider, useSettings } from "../lib/hooks";
+import { useHub } from "../engine/DataHub";
+import { patchSettings, useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
 import type { GeoPlace, WeatherData, WidgetProps } from "../types/lucent";
 
 export function weatherIcon(code: number | null, isDay = true): LucideIcon {
@@ -172,6 +173,11 @@ export function WeatherWidget({ span }: WidgetProps) {
   const [searching, setSearching] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
   const zone = useBarZone();
+  const now = useNow(span === "3x1" ? 60_000 : 0);
+  const dataAt = useHub((s) => s.providers.weather?.dataAt);
+  // The hours start at the one the data came in, in the city's own time: counted on from there, not compared with this clock.
+  const hourOf = (ms: number) => Math.floor(ms / 3_600_000);
+  const passed = dataAt ? Math.max(0, hourOf(now) - hourOf(dataAt)) : 0;
   const settings = useSettings();
   const autoLocation = settings?.providers.weatherAutoLocation ?? true;
   const setAutoLocation = (on: boolean) => void patchSettings((s) => ({ ...s, providers: { ...s.providers, weatherAutoLocation: on } }));
@@ -224,6 +230,23 @@ export function WeatherWidget({ span }: WidgetProps) {
       <>
         <WidgetCard span={span} cardRef={ref} hug title={title} stale={view.stale} onClick={() => !preview && setOpen((o) => !o)}>
           <BarReadout icon={<WeatherGlyph code={d.code} isDay={d.isDay} size={16} onBar />} value={deg(d.current)} label={span === "1x1" ? undefined : (view.stale ?? t(conditionKey(d.code)))} testId="weather-bar" />
+          {/* The widest tile: today's range and the next hours. */}
+          {span === "3x1" && !view.stale && (
+            <div className="ms-2.5 flex h-full items-center gap-2.5 border-l ps-2.5 leading-tight tabular-nums" style={{ borderColor: "rgba(128,128,128,0.35)", fontSize: "var(--lb-small)" }} data-testid="weather-bar-hours">
+              <span className="whitespace-nowrap lb-muted">
+                {`↑ ${deg(d.high)}`}
+                <br />
+                {`↓ ${deg(d.low)}`}
+              </span>
+              {d.hourly.slice(passed + 1, passed + 4).map((h) => (
+                <span key={h.time} className="whitespace-nowrap text-center">
+                  <span className="lb-muted">{formatHour(new Date(h.time))}</span>
+                  <br />
+                  <span className="font-semibold">{deg(h.temp)}</span>
+                </span>
+              ))}
+            </div>
+          )}
         </WidgetCard>
         {popover}
       </>
