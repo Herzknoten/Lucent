@@ -366,6 +366,22 @@ fn scan_apps_folder() -> Vec<(String, String)> {
     .unwrap_or_default()
 }
 
+/// The AppsFolder list, or the last one that had anything in it: on a busy PC Windows can hand back an empty list
+/// (seen 2026-12-25), and the search then knew no Store app until the next scan.
+fn packaged_apps() -> Vec<(String, String)> {
+    static LAST: Lazy<Mutex<Vec<(String, String)>>> = Lazy::new(|| Mutex::new(Vec::new()));
+    let mut found = scan_apps_folder();
+    if found.is_empty() && LAST.lock().is_empty() {
+        std::thread::sleep(Duration::from_millis(150));
+        found = scan_apps_folder();
+    }
+    let mut last = LAST.lock();
+    if !found.is_empty() {
+        *last = found;
+    }
+    last.clone()
+}
+
 fn build_index() -> Vec<Entry> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -383,7 +399,7 @@ fn build_index() -> Vec<Entry> {
         // Desktop: top level only (no folder label).
         scan_dir(&desktop, &desktop, MAX_DEPTH, &mut out, &mut seen);
     }
-    for (name, aumid) in scan_apps_folder() {
+    for (name, aumid) in packaged_apps() {
         let name_f = fold(&name);
         if is_noise(&name_f) || !seen.insert(name_f) {
             continue;
@@ -941,7 +957,15 @@ mod tests {
     /// must find them with `PackageFamilyName!AppId` AUMIDs, and they must land in the index.
     #[test]
     fn real_apps_folder_lists_packaged_apps() {
-        let packaged = scan_apps_folder();
+        // A PC at full load answers late or with nothing: this checks what the list holds, not how fast it comes.
+        let mut packaged = packaged_apps();
+        for _ in 0..40 {
+            if !packaged.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            packaged = packaged_apps();
+        }
         assert!(!packaged.is_empty(), "AppsFolder exposes packaged apps");
         assert!(packaged.iter().all(|(name, id)| !name.is_empty() && !id.is_empty()));
         assert!(packaged.iter().any(|(_, id)| id.contains('!')), "Store apps are listed");

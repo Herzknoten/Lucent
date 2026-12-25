@@ -285,10 +285,15 @@ fn widget_path() -> Option<PathBuf> {
 /// A file syncfit may be replacing just now: three tries before it counts as gone (`was_there`: one not seen before is
 /// simply not there), torn or locked. Err: it is there and could not be read, which says nothing about syncfit.
 fn read_settled(path: &Path, was_there: bool) -> Result<Option<String>, std::io::Error> {
+    settle(was_there, || std::fs::read(path))
+}
+
+/// `read_settled` over any reader.
+fn settle(was_there: bool, mut attempt_read: impl FnMut() -> std::io::Result<Vec<u8>>) -> Result<Option<String>, std::io::Error> {
     let mut attempt = 0;
     loop {
         attempt += 1;
-        let read = std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let read = attempt_read().map(|b| String::from_utf8_lossy(&b).into_owned());
         let settled = match &read {
             Ok(text) => serde_json::from_str::<Value>(text).is_ok(),
             Err(e) => e.kind() == std::io::ErrorKind::NotFound && !was_there,
@@ -684,11 +689,8 @@ mod tests {
         assert!(read_settled(&dir.join("locked.json"), true).is_err());
         assert!(matches!(read_settled(&dir.join("none.json"), true), Ok(None)));
         // Torn at first, whole a moment later.
-        let torn = dir.join("torn.json");
-        std::fs::write(&torn, "{\"v\":").unwrap();
-        let writer = { let torn = torn.clone(); std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(80)); std::fs::write(torn, "{\"v\":1}").unwrap() }) };
-        assert_eq!(read_settled(&torn, true).unwrap().as_deref(), Some("{\"v\":1}"));
-        writer.join().unwrap();
+        let mut reads = vec![&b"{\"v\":1}"[..], &b"{\"v\":"[..]];
+        assert_eq!(settle(true, || Ok(reads.pop().unwrap().to_vec())).unwrap().as_deref(), Some("{\"v\":1}"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
