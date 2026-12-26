@@ -2091,6 +2091,41 @@ html[data-eco="true"] .lb-frame-preset {
   inset-block: 0;
   inset-inline-end: 0;
 }
+/* Level with the icon row: the day timeline's strip on the bar's inner side is not part of it. */
+.lb-pill[data-full="bottom"] .lb-desktop-strip {
+  top: var(--lb-strip, 0px);
+}
+.lb-pill[data-full="top"] .lb-desktop-strip {
+  bottom: var(--lb-strip, 0px);
+}
+/* Last on the full bar, whatever order the tiles were dragged into. */
+.lb-bell {
+  height: 100%;
+}
+.lb-bell > .lb-card {
+  min-width: 32px;
+}
+.lb-pill[data-full] .lb-bell {
+  order: 9998;
+}
+/* Beside the row of tiles there, not in it: the row's gap ends before it. */
+.lb-pill:not([data-full]) .lb-bell {
+  margin-inline-start: var(--lb-gap);
+}
+.lb-pill[data-orient="vertical"] .lb-bell {
+  margin-inline-start: 0;
+  margin-block-start: var(--lb-gap);
+}
+/* Clear mode: the same surface of its own as the tiles beside it. */
+.lb-pill.lb-clear .lb-bell > .lb-card:not(:hover) {
+  background: var(--lb-menu) !important;
+  box-shadow: inset 0 0 0 1px var(--lb-track) !important;
+}
+.lb-pill[data-orient="vertical"] .lb-bell {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+}
 .lb-pill[data-full="bottom"] {
   border-width: 1px 0 0;
 }
@@ -3340,14 +3375,28 @@ html[data-window="sticky"] body {
 .lb-cpill[data-span="1x1"] .lb-now-join svg {
   display: none;
 }
-/* « Show desktop » keeps the screen's corner, unseen until the pointer is there. */
-.lb-pill[data-isles] .lb-desktop-strip {
+/* « Show desktop »: the line stands at the end of the last capsule; the screen's corner answers too, without a line
+   unless there is no such capsule. */
+.lb-pill[data-isles] > .lb-desktop-strip {
   inset-block: calc(var(--lb-isle-gap) * -1);
   opacity: 0;
   pointer-events: auto;
 }
-.lb-pill[data-isles] .lb-desktop-strip:is(:hover, :focus-visible) {
+.lb-pill[data-isles] > .lb-desktop-strip:is(:hover, :focus-visible) {
   opacity: 1;
+}
+.lb-pill[data-isles] > [data-island="status"] ~ .lb-desktop-strip::after {
+  content: none;
+}
+.lb-isle-end {
+  order: 9999;
+  margin-inline-end: -4px;
+}
+.lb-pill[data-isles] .lb-isle-end > .lb-desktop-strip {
+  position: relative;
+  inset: auto;
+  height: 100%;
+  margin: 0;
 }
 
 /* The pill's panel (HomePanel): the surface is drawn apart from the contents, so it can grow out of the pill. */

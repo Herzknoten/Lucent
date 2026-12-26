@@ -38,6 +38,7 @@ pub mod memory;
 pub mod microphone;
 pub mod monitor_controls;
 pub mod os;
+pub mod notification_center;
 pub mod power;
 pub mod power_mode;
 pub mod presence;

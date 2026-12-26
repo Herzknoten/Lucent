@@ -214,6 +214,8 @@ export interface Settings {
   barOutline: boolean;
   barTimeline: boolean;
   edgeGlow: boolean;
+  /** The bell at the end of the bar: Windows' notification panel (on by default). */
+  barNotifications?: boolean;
   /** Full bar: widgets on automatic size use spare room to show more (on by default). */
   growWidgets: boolean;
   /** Contexts: "auto" (two or more screens = at the desk), or pinned to "desk" / "away". */

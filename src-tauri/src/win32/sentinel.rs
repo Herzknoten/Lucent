@@ -733,6 +733,7 @@ unsafe extern "system" fn foreground_hook(
     if id_object == 0 && !hwnd.is_invalid() {
         let prev = LAST_EXTERNAL_FOREGROUND.swap(hwnd.0 as isize, Ordering::SeqCst);
         super::tile::on_foreground(prev, hwnd.0 as isize);
+        super::notification_center::on_foreground(hwnd);
         dispatch(SentinelEvent::ForegroundChanged(hwnd.0 as isize));
         let me = HWND_SENTINEL.load(Ordering::SeqCst);
         if me != 0 {

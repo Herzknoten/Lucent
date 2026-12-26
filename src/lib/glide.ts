@@ -24,7 +24,7 @@ function boxes(root: HTMLElement): HTMLElement[] {
   // Without a bar surface each tile has its own capsule, drawn on the box: it must not leave its content behind.
   // Nor may it leave the islands' acrylic, which Windows draws and cannot follow a glide.
   const still = root.classList.contains("lb-clear") || root.dataset.isles === "acrylic";
-  const tiles = still ? "" : '[data-instance]:not([data-widget="apps"]), [data-island="start"], ';
+  const tiles = still ? "" : '[data-instance]:not([data-widget="apps"]), [data-island="start"], .lb-bell, .lb-isle-end, ';
   return [...root.querySelectorAll<HTMLElement>(`${tiles}[data-app-id]`)];
 }
 

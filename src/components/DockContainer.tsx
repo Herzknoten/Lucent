@@ -4,6 +4,7 @@
 
 import {
   AppWindow,
+  Bell,
   Languages,
   Layers,
   LayoutGrid,
@@ -70,6 +71,23 @@ const ISLE_GAP = 8;
 /** px at the end of a scrolling strip that fade out. */
 const EDGE_FADE = 24;
 const ISLE_INSET: Record<string, number> = { xs: 1, compact: 1, medium: 3, large: 3 };
+
+/** « Show desktop »: Windows' own toggle, like Win+D. */
+function DesktopStrip() {
+  const { t } = useI18n();
+  return <button className="lb-desktop-strip lb-focus" onClick={() => void ipc.openWinxItem("desktop").catch(() => undefined)} aria-label={t("dock.showDesktop")} title={t("dock.showDesktop")} />;
+}
+
+/** Windows' notification panel, one click away: the taskbar that used to open it is hidden. */
+function NotificationsButton() {
+  return (
+    <div data-zone={4} data-no-drag className="lb-bell flex shrink-0">
+      <button type="button" data-fit="icon" className="lb-card lb-focus flex h-full flex-1 items-center justify-center" onClick={() => void ipc.toggleNotifications().catch(() => undefined)} title="Notifications (Win+N)" aria-label="Notifications">
+        <Bell size={16} strokeWidth={2} />
+      </button>
+    </div>
+  );
+}
 
 /** An island's own surface, and the strip between it and the screen edge that counts as part of it. */
 function IsleSurface() {
@@ -202,6 +220,7 @@ export function DockContainer() {
   // « Pleine largeur »: a top / bottom bar across the whole edge, flush with it, square corners (like the taskbar).
   // « Islands » (build 243): the full bar's zones and widths, drawn as capsules around a centre pill.
   const islands = !vertical && (settings?.barIslands ?? false);
+  const bell = settings?.barNotifications !== false;
   const full = !vertical && ((settings?.fullWidth ?? false) || islands);
   usePillTimerEnd(!isExtraDock);
   const presenting = usePresenting();
@@ -390,6 +409,8 @@ export function DockContainer() {
       if (zone === "0") leftEdge = Math.max(leftEdge, atRest(box.right));
       else if (zone === "4") rightEdge = Math.min(rightEdge, atRest(box.left));
     }
+    // No tile on that side: the bell, or a badge, alone.
+    if (rightEdge === window.innerWidth && rightRef.current) rightEdge = Math.min(rightEdge, atRest(rightRef.current.getBoundingClientRect().left));
     // Islands: the whole row is packed, and the pill is what stands in the middle of the screen.
     const pillBox = islands ? itemRefs.current.get(PILL_ID)?.getBoundingClientRect() : undefined;
     let lean = window.innerWidth - rightEdge - leftEdge;
@@ -1087,6 +1108,7 @@ export function DockContainer() {
               submenu: [
                 ...(islands ? [] : [{ id: "extra-timeline", label: "Day timeline", checked: settings?.barTimeline !== false, onSelect: () => void patchSettings((s) => ({ ...s, barTimeline: s.barTimeline === false })) }]),
                 { id: "extra-glow", label: "Edge glow", checked: settings?.edgeGlow !== false, onSelect: () => void patchSettings((s) => ({ ...s, edgeGlow: s.edgeGlow === false })) },
+                { id: "extra-notifications", label: "Notifications", checked: bell, onSelect: () => void patchSettings((s) => ({ ...s, barNotifications: s.barNotifications === false })) },
                 { id: "context-auto", label: `Context: automatic (now ${barContext === "desk" ? "desk" : "away"})`, separatorBefore: true, checked: (settings?.barContext ?? "auto") === "auto", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "auto" })) },
                 { id: "context-desk", label: "Context: at the desk", checked: settings?.barContext === "desk", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "desk" })) },
                 { id: "context-away", label: "Context: away", checked: settings?.barContext === "away", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "away" })) },
@@ -1496,7 +1518,7 @@ export function DockContainer() {
             </button>
           )}
         </div>
-        {full && (presenting || rightTiles.length > 0 || updateShown) && (
+        {full && (presenting || rightTiles.length > 0 || updateShown || bell) && (
           <div ref={rightRef} data-island={islands ? "status" : undefined} className="relative flex h-full shrink-0 items-center" style={islands ? { gap: 4, marginInlineStart: ISLE_GAP } : { gap: "var(--lb-gap)", marginInlineStart: "var(--lb-gap)" }}>
             {islands && <IsleSurface />}
             {updateShown && <UpdateChip />}
@@ -1511,16 +1533,18 @@ export function DockContainer() {
               </button>
             )}
             <BarCompactProvider value={compact}>{rightTiles.map((t) => t.node)}</BarCompactProvider>
+            {bell && <NotificationsButton />}
+            {islands && (
+              <div className="lb-isle-end h-full">
+                <DesktopStrip />
+              </div>
+            )}
           </div>
         )}
         {islands && <div ref={spareAfter} aria-hidden className="lb-isle-spare" style={{ flexBasis: Math.max(0, -centerShift) }} />}
+        {bell && !full && <NotificationsButton />}
         {/* Thin « show desktop » strip at the end of the bar (right / bottom), like Windows: Windows' own toggle, like Win+D. */}
-        <button
-          className="lb-desktop-strip lb-focus"
-          onClick={() => void ipc.openWinxItem("desktop").catch(() => undefined)}
-          aria-label={t("dock.showDesktop")}
-          title={t("dock.showDesktop")}
-        />
+        <DesktopStrip />
         {drag?.kind === "tear" && <TearGhost x={drag.x} y={drag.y} out={Math.abs(drag.dy) > TEAR_DISTANCE} />}
         {snapTarget && snapTarget !== position && (
           <div

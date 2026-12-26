@@ -618,8 +618,6 @@ pub fn open_target(target: String) -> Result<(), String> {
                 apps_enum::shell_open("ms-availablenetworks:", None)
             }
         }
-        // The clock flyout's « Notifications » (Win+N): Windows' notification center, as the native clock opens it.
-        "notification-center" => apps_enum::shell_open("ms-actioncenter:", None),
         _ => Err(format!("target '{target}' is not allowed")),
     }
 }
@@ -966,8 +964,14 @@ pub async fn open_winx_item(id: String) -> Result<(), String> {
     blocking(move || apps_enum::shell_exec_sta(verb, target, args, show)).await
 }
 
+/// The bell on the bar and in the clock's panel: Windows' notification panel, open or closed (Win+N).
+#[tauri::command]
+pub async fn toggle_notifications() -> Result<(), String> {
+    blocking(|| crate::win32::notification_center::toggle(|| win_combo(0x4E))).await
+}
+
 /// Win + `vk` through SendInput (the shell handles it whichever window has focus).
-fn win_combo(vk: u16) -> Result<(), String> {
+pub(crate) fn win_combo(vk: u16) -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_LWIN};
     let key = |k: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,

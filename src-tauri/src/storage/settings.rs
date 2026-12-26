@@ -339,6 +339,8 @@ pub struct Settings {
     /// Full bar: one quiet coloured glow along the inner edge for the most urgent signal (meeting soon, a failed check,
     /// a focus session).
     pub edge_glow: bool,
+    /// The bell at the end of the bar: Windows' notification panel (build 244, Richard: no way to it from the bar).
+    pub bar_notifications: bool,
     /// Full bar: widgets on automatic size use spare room to show more (build 238, on by default).
     pub grow_widgets: bool,
     /// Contexts (Richard, 2026-12-09): tiles marked « at the desk » or « away » show only there. "auto" reads it from
@@ -448,6 +450,7 @@ impl Default for Settings {
             bar_outline: true,
             bar_timeline: true,
             edge_glow: true,
+            bar_notifications: true,
             grow_widgets: true,
             bar_context: "auto".into(),
             private_in_calls: true,

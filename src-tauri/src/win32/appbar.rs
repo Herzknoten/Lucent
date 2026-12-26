@@ -14,7 +14,8 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -86,6 +87,89 @@ static DESIRED: Lazy<Mutex<Vec<Band>>> = Lazy::new(|| Mutex::new(Vec::new()));
 /// Window of each slot whose appbar the shell knows, 0 = none. Atomics so `release_all` never waits on a lock.
 static REGISTERED: [AtomicIsize; MAX_BANDS] = [const { AtomicIsize::new(0) }; MAX_BANDS];
 static CLASS_READY: AtomicBool = AtomicBool::new(false);
+/// Slots (one bit each) whose band Windows dropped: `sync` registers them anew.
+static LOST: AtomicU32 = AtomicU32::new(0);
+/// `sync` is at work: a band between its removal and its return is neither missing nor back.
+static SYNCING: AtomicBool = AtomicBool::new(false);
+
+/// Windows keep going under the dock on this screen: its work area reaches into the band.
+fn reaches_into(band: &Band, work: RECT) -> bool {
+    let (m, t) = (band.monitor, band.thickness);
+    match band.edge {
+        ABE_BOTTOM => work.bottom > m.bottom - t,
+        ABE_TOP => work.top < m.top + t,
+        ABE_LEFT => work.left < m.left + t,
+        _ => work.right > m.right - t,
+    }
+}
+
+/// When a dropped band is asked for again: once it has been missing for a moment (Windows sets work areas a little after
+/// the screens), then less and less often, and no more after the last try until something changes.
+#[derive(Default)]
+struct Missing {
+    bands: Vec<Band>,
+    since: Option<Instant>,
+    tries: usize,
+}
+
+const RETRY_AFTER: [Duration; 4] = [Duration::from_secs(3), Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(120)];
+
+impl Missing {
+    fn step(&mut self, missing: &[Band], now: Instant) -> bool {
+        if self.bands != missing {
+            *self = Missing { bands: missing.to_vec(), since: Some(now), tries: 0 };
+        }
+        let (false, Some(since), Some(wait)) = (missing.is_empty(), self.since, RETRY_AFTER.get(self.tries)) else { return false };
+        if now.duration_since(since) < *wait {
+            return false;
+        }
+        self.since = Some(now);
+        self.tries += 1;
+        true
+    }
+}
+
+static MISSING: Lazy<Mutex<Missing>> = Lazy::new(|| Mutex::new(Missing::default()));
+
+/// A screen that goes and comes back (a dock unplugged for a moment, Richard's vertical monitor, 2026-12-25) returns with
+/// its whole area free: Windows forgot the band, while the appbar still counts as registered and nothing here had changed.
+/// Compares each band with the screen's real work area. Called about twice a second (window_manager's housekeeping).
+pub fn check() {
+    let busy = || SYNCING.load(Ordering::SeqCst) || LOST.load(Ordering::SeqCst) != 0 || super::taskbar::quitting();
+    if busy() {
+        return;
+    }
+    let desired = DESIRED.lock().clone();
+    let mut bits = 0u32;
+    let mut missing = Vec::new();
+    for (i, band) in desired.iter().enumerate() {
+        // Not registered: given back on purpose, or about to be registered.
+        if REGISTERED[i].load(Ordering::SeqCst) != 0 && work_area(band.monitor).is_some_and(|work| reaches_into(band, work)) {
+            bits |= 1 << i;
+            missing.push(*band);
+        }
+    }
+    // It began meanwhile: what was read may be half of its work.
+    if busy() {
+        return;
+    }
+    let mut state = MISSING.lock();
+    if state.step(&missing, Instant::now()) {
+        for b in &missing {
+            super::exit_log(&format!("reserved space missing on the screen at {},{}: asking for it again (try {})", b.monitor.left, b.monitor.top, state.tries));
+        }
+        LOST.fetch_or(bits, Ordering::SeqCst);
+        super::sentinel::post_appbar_sync();
+    }
+}
+
+/// The work area of the screen that is exactly `monitor`; None while there is no such screen.
+fn work_area(monitor: RECT) -> Option<RECT> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect};
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let found = unsafe { GetMonitorInfoW(MonitorFromRect(&monitor, MONITOR_DEFAULTTONULL), &mut info) }.as_bool();
+    (found && info.rcMonitor == monitor).then_some(info.rcWork)
+}
 
 /// Sentinel-thread state: each slot's window and the rect last set for it.
 struct Slot {
@@ -102,7 +186,9 @@ pub fn set_bands(bands: Vec<Band>) {
     let bands = if super::taskbar::quitting() { Vec::new() } else { bands.into_iter().take(MAX_BANDS).collect() };
     {
         let mut desired = DESIRED.lock();
-        if *desired == bands {
+        // Registered too: after an exit that was called off (an update whose installer never started) the same bands are
+        // wanted, but `release_all` has given them back.
+        if *desired == bands && REGISTERED.iter().take(bands.len()).all(|r| r.load(Ordering::SeqCst) != 0) {
             return;
         }
         *desired = bands;
@@ -226,7 +312,18 @@ fn create_window() -> Option<HWND> {
 /// Sentinel thread only: register / move / remove appbars until they match the wanted bands. Each rect is set only when
 /// it changes (every ABM_SETPOS makes Windows resize all maximized windows), so a re-check is cheap and loop-free.
 pub(crate) fn sync() {
+    // Everything is being given back (`release_all`), on another thread.
+    if super::taskbar::quitting() {
+        return;
+    }
+    SYNCING.store(true, Ordering::SeqCst);
+    sync_bands();
+    SYNCING.store(false, Ordering::SeqCst);
+}
+
+fn sync_bands() {
     let desired = DESIRED.lock().clone();
+    let lost = LOST.swap(0, Ordering::SeqCst);
     let mut changed = false;
     let icons = std::cell::OnceCell::new();
     SLOTS.with(|slots| {
@@ -246,6 +343,18 @@ pub(crate) fn sync() {
                 slot.applied = None;
                 continue;
             };
+            if lost & (1 << i) != 0 {
+                // Setting the same rect again changes nothing for the shell: the appbar starts over.
+                // The icons first: that can take a while, and `release_all` must find the appbar until it is removed.
+                icons.get_or_init(super::desktop_icons::snapshot);
+                let hwnd = REGISTERED[i].swap(0, Ordering::SeqCst);
+                if hwnd != 0 {
+                    remove(hwnd);
+                }
+            }
+            if super::taskbar::quitting() {
+                break;
+            }
             let mut abd = appbar_data(slot.hwnd);
             if REGISTERED[i].load(Ordering::SeqCst) == 0 {
                 abd.uCallbackMessage = WM_APPBAR_NOTIFY;
@@ -254,6 +363,14 @@ pub(crate) fn sync() {
                 }
                 REGISTERED[i].store(slot.hwnd.0 as isize, Ordering::SeqCst);
                 slot.applied = None;
+                // Quit in between: `release_all` may have passed this slot already.
+                if super::taskbar::quitting() {
+                    let hwnd = REGISTERED[i].swap(0, Ordering::SeqCst);
+                    if hwnd != 0 {
+                        remove(hwnd);
+                    }
+                    break;
+                }
             }
             abd.uEdge = band.edge;
             abd.rc = band.proposed();
@@ -300,6 +417,45 @@ mod tests {
         assert_eq!(t.proposed(), RECT { left: -2560, top: 0, right: 0, bottom: 87 });
         let l = Band::new(QHD, DockEdge::Left, 70.0, 1.0);
         assert_eq!(l.proposed(), RECT { left: 0, top: 0, right: 70, bottom: 1440 });
+    }
+
+    #[test]
+    fn a_band_windows_dropped_is_noticed() {
+        // Read on the XPS, 2026-12-25: 72 px reserved on the vertical monitor, its work area the whole screen.
+        let vertical = Band::new(MonitorRect { x: 3440, y: -884, width: 2160, height: 3840 }, DockEdge::Bottom, 48.0, 1.5);
+        assert_eq!(vertical.proposed().top, 2884);
+        assert!(reaches_into(&vertical, vertical.monitor));
+        assert!(!reaches_into(&vertical, RECT { bottom: 2884, ..vertical.monitor }));
+        // A taller taskbar above the band leaves more free than asked.
+        assert!(!reaches_into(&vertical, RECT { bottom: 2860, ..vertical.monitor }));
+        for (edge, work) in [
+            (DockEdge::Top, RECT { left: 0, top: 58, right: 2560, bottom: 1440 }),
+            (DockEdge::Left, RECT { left: 58, top: 0, right: 2560, bottom: 1440 }),
+            (DockEdge::Right, RECT { left: 0, top: 0, right: 2502, bottom: 1440 }),
+        ] {
+            let band = Band::new(QHD, edge, 58.0, 1.0);
+            assert!(!reaches_into(&band, work));
+            assert!(reaches_into(&band, band.monitor));
+        }
+    }
+
+    #[test]
+    fn a_dropped_band_is_asked_for_again_but_not_forever() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let band = Band::new(QHD, DockEdge::Bottom, 58.0, 1.0);
+        let mut m = Missing::default();
+        assert!(!m.step(&[band], at(0)), "Windows may still be setting the work areas");
+        assert!(m.step(&[band], at(3)));
+        assert!(!m.step(&[band], at(4)));
+        assert!(m.step(&[band], at(13)));
+        assert!(m.step(&[band], at(43)));
+        assert!(m.step(&[band], at(163)));
+        assert!(!m.step(&[band], at(9999)), "given up");
+        // Back in place, then dropped again: starts over.
+        assert!(!m.step(&[], at(10_000)));
+        assert!(!m.step(&[band], at(10_001)));
+        assert!(m.step(&[band], at(10_004)));
     }
 
     #[test]

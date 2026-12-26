@@ -313,7 +313,7 @@ export function ClockSchedule({ listMax = "max(200px, calc(100vh - 370px))" }: {
           <ExternalLink size={12} />
           Calendar
         </button>
-        <button type="button" className="lb-icon-btn lb-focus flex h-7 w-7 items-center justify-center" onClick={() => void ipc.openTarget("notification-center").catch(() => undefined)} title="Notifications (Win+N)" aria-label="Notifications">
+        <button type="button" className="lb-icon-btn lb-focus flex h-7 w-7 items-center justify-center" onClick={() => void ipc.toggleNotifications().catch(() => undefined)} title="Notifications (Win+N)" aria-label="Notifications">
           <Bell size={13} />
         </button>
       </div>

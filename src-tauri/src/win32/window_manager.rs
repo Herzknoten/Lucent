@@ -2040,6 +2040,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                         super::compositor::recover(&app);
                     }
                     taskbar::enforce_hidden();
+                    appbar::check();
                     graphics::dxgi_capture::verify_affinity();
                     // Any display change: a screen plugged in or out, a resolution / DPI change, or monitors rearranged in
                     // Settings. Every monitor is compared, not only the main dock's: rearranging a second screen moves

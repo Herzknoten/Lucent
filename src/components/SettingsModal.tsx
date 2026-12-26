@@ -107,6 +107,7 @@ const TABS = NAV.flatMap((g) => g.items);
 const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey | string; hint?: TranslationKey | string }> = [
   { tab: "bar", label: "Day timeline", hint: "Today's meetings as a hairline along the bar's inner edge" },
   { tab: "bar", label: "Edge glow", hint: "Amber while a Claude session waits on you" },
+  { tab: "bar", label: "Notifications", hint: "Bell on the bar, Windows notification panel, Win+N" },
   { tab: "bar", label: "Quiet bar", hint: "One text size, one-colour icons" },
   { tab: "bar", label: "Call devices", hint: "Microphone and output a call switches to" },
   { tab: "bar", label: "Presenting mode", hint: "Ctrl+Alt+Shift+P" },
@@ -563,6 +564,9 @@ function BarFeaturesTab({ s }: { s: Settings }) {
         </Row>
         <Row label="Edge glow" hint={isIslands(s) ? "Amber ring around the middle pill, only while a Claude session waits on your answer or approval" : "Amber only while a Claude session waits on your answer or approval"}>
           <Toggle label="Edge glow" checked={s.edgeGlow !== false} onChange={(v) => update((x) => ({ ...x, edgeGlow: v }))} />
+        </Row>
+        <Row label="Notifications" hint="A bell at the end of the bar opens Windows' notification panel, and closes it again (Win+N)">
+          <Toggle label="Notifications" checked={s.barNotifications !== false} onChange={(v) => update((x) => ({ ...x, barNotifications: v }))} />
         </Row>
         <Row label="Quiet bar" hint="One text size, icons in one colour at rest. Colour is kept for what needs you: warnings, overdue, muted">
           <Toggle label="Quiet bar" checked={s.quietBar !== false} onChange={(v) => update((x) => ({ ...x, quietBar: v }))} />
@@ -2300,6 +2304,7 @@ const APPEARANCE_DEFAULTS: Partial<Settings> = {
   barOutline: true,
   barTimeline: true,
   edgeGlow: true,
+  barNotifications: true,
   barContext: "auto",
   privateInCalls: true,
   quietBar: true,

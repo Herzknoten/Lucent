@@ -263,6 +263,7 @@ export const ipc = {
   /** Only a keyboard from `keyboardLayouts`; the backend refuses any other. */
   setKeyboardLayout: (hkl: number) => invoke<void>("set_keyboard_layout", { hkl }),
   /** Restart / shutdown must be confirmed in the UI first. */
+  toggleNotifications: () => invoke<void>("toggle_notifications"),
   openWinxItem: (id: string) => invoke<void>("open_winx_item", { id }),
   powerAction: (action: "lock" | "sleep" | "restart" | "shutdown") => invoke<void>("power_action", { action }),
 

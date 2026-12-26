@@ -318,6 +318,7 @@ pub fn run() {
             commands::set_hotspot,
             commands::power_action,
             commands::open_winx_item,
+            commands::toggle_notifications,
             commands::get_app_window_previews,
             commands::focus_app_window,
             commands::close_app_window,
@@ -533,6 +534,7 @@ pub fn run() {
                 }
             }
             // Settings refracts the desktop behind it: the capture follows the window.
+            WindowEvent::Focused(true) => win32::notification_center::on_own_window(),
             WindowEvent::Destroyed if window.label() == "toast" => window_manager::on_toast_destroyed(window.app_handle()),
             WindowEvent::Destroyed => {
                 if window_manager::modal_spec(window.label(), Lang::Fr).is_some() {
