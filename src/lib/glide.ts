@@ -11,7 +11,7 @@ import { isRtl } from "./rtl";
 const STALE_MS = 200;
 const RISE = 20;
 
-let before: { at: number; places: Map<Element, DOMRect> } | null = null;
+let before: { at: number; places: Map<Element, DOMRect>; isles: Map<Element, DOMRect> } | null = null;
 /** On their way to a new place. */
 let running: Animation[] = [];
 /** New icons popping up: a second layout step right after must not cut them short. */
@@ -22,11 +22,16 @@ const pill = () => document.querySelector<HTMLElement>(".lb-pill");
 /** The boxes that keep their place in the layout; what moves is their children. */
 function boxes(root: HTMLElement): HTMLElement[] {
   // Without a bar surface each tile has its own capsule, drawn on the box: it must not leave its content behind.
-  const tiles = root.classList.contains("lb-clear") ? "" : '[data-instance]:not([data-widget="apps"]), ';
+  // Nor may it leave the islands' acrylic, which Windows draws and cannot follow a glide.
+  const still = root.classList.contains("lb-clear") || root.dataset.isles === "acrylic";
+  const tiles = still ? "" : '[data-instance]:not([data-widget="apps"]), [data-island="start"], ';
   return [...root.querySelectorAll<HTMLElement>(`${tiles}[data-app-id]`)];
 }
 
-const inner = (box: HTMLElement) => [...box.children].filter((c): c is HTMLElement => c instanceof HTMLElement);
+const inner = (box: HTMLElement) => [...box.children].filter((c): c is HTMLElement => c instanceof HTMLElement && !c.classList.contains("lb-isle-bg"));
+
+/** The islands' own surfaces: they change width as well as place. */
+const surfaces = (root: HTMLElement) => (root.dataset.isles && root.dataset.isles !== "acrylic" ? [...root.querySelectorAll<HTMLElement>(".lb-isle-bg")] : []);
 
 /** Everything still on its way arrives now (a press must find things where they belong). */
 export function settleGlides(): void {
@@ -84,7 +89,7 @@ export function rememberPlaces(): void {
   if (before && performance.now() - before.at < STALE_MS) return;
   before = null;
   if (!root || document.hidden || document.documentElement.dataset.hidden === "true" || prefersReducedMotion()) return;
-  before = { at: performance.now(), places: new Map(boxes(root).map((b) => [b, drawn(b)])) };
+  before = { at: performance.now(), places: new Map(boxes(root).map((b) => [b, drawn(b)])), isles: new Map(surfaces(root).map((b) => [b, b.getBoundingClientRect()])) };
 }
 
 /** Call once that change is in the page (layout effect): whatever moved glides there, a new icon pops up. */
@@ -100,6 +105,22 @@ export function glideFromPlaces(): void {
   const s = strip?.getBoundingClientRect();
   const vertical = root.dataset.orient === "vertical";
   const now = boxes(root).map((box) => ({ box, to: box.getBoundingClientRect() }));
+  const isles = surfaces(root).map((el) => ({ el, to: el.getBoundingClientRect() }));
+  for (const { el, to } of isles) {
+    const from = was.isles.get(el);
+    if (!from || from.width === 0 || to.width === 0) continue;
+    // Same limit as below, for its far end too.
+    const rtl = isRtl();
+    const room = !s || !strip?.contains(el) ? Infinity : rtl ? from.right - Math.min(s.left, to.left) : Math.max(s.right, to.right) - from.left;
+    // From the start side: with a width and both insets set, the other one is ignored.
+    const side = rtl ? "right" : "left";
+    const off = rtl ? to.right - from.right : from.left - to.left;
+    const width = Math.min(from.width, room);
+    if (Math.abs(off) < 1 && Math.abs(width - to.width) < 1) continue;
+    const a = el.animate([{ [side]: `${off}px`, width: `${width}px` }, { [side]: "0px", width: `${to.width}px` }], { duration: follow.ms, easing: follow.easing });
+    running.push(a);
+    a.onfinish = () => (running = running.filter((x) => x !== a));
+  }
   for (const { box, to } of now) {
     if (to.width === 0) continue;
     const from = was.places.get(box);
@@ -145,14 +166,16 @@ export async function emerge(position: DockPosition): Promise<void> {
   settleGlides();
   const m = motion();
   const away = position === "bottom" || position === "right" ? RISE : -RISE;
-  const items = boxes(root).map((box) => {
+  // An island rises whole, surface and contents.
+  const whole = surfaces(root).length > 0;
+  const items = (whole ? [...root.querySelectorAll<HTMLElement>("[data-island]")] : boxes(root)).map((box) => {
     const r = box.getBoundingClientRect();
     const middle = vertical ? r.top + r.height / 2 : r.left + r.width / 2;
     return { box, far: Math.abs(middle - (at ?? (vertical ? window.innerHeight : window.innerWidth) / 2)) };
   });
   for (const { box, far } of items) {
     const { easing, ms } = m.emerge(at === null ? 0 : Math.max(0, 1 - far / 400));
-    for (const el of inner(box)) {
+    for (const el of whole ? [...box.children] : inner(box)) {
       glide(el, [{ translate: vertical ? `${away}px 0px` : `0px ${away}px` }, { translate: "0px 0px" }], { duration: ms, delay: m.wave(far), easing, fill: "backwards" });
     }
   }

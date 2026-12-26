@@ -364,7 +364,7 @@ export function ProviderState(props: {
 const CLOSE_MS = 130;
 
 /** What a card looked like when its last flow ended or was cut short. */
-type Look = { transform: string; opacity: string };
+type Look = { transform: string; opacity: string; shape?: Shape };
 
 /**
  * The card grows out of its tile on the shared spring and shrinks back into it, faster and without a swing (transform
@@ -421,6 +421,68 @@ function CardFlow(props: { anchor: RefObject<HTMLElement | null>; card: RefObjec
   return null;
 }
 
+/** The surface of the island `el` sits in. */
+function isleRect(el: HTMLElement): DOMRect {
+  const isle = el.closest<HTMLElement>("[data-island]")?.querySelector<HTMLElement>(":scope > .lb-isle-bg");
+  return (isle ?? el).getBoundingClientRect();
+}
+
+const MORPH = ["left", "top", "width", "height", "borderRadius"] as const;
+type Shape = Record<(typeof MORPH)[number], string>;
+
+/**
+ * The pill turns into the panel: its surface grows on the shared spring to the card's size while the contents come in,
+ * and shrinks back without a swing. The surface is an empty box, so laying it out again each frame costs next to nothing.
+ */
+function MorphFlow(props: { anchor: RefObject<HTMLElement | null>; card: RefObject<HTMLDivElement | null>; look: RefObject<Look | null>; closing: boolean; onDone: () => void }) {
+  const { anchor, card, look, closing } = props;
+  const onDone = useRef(props.onDone);
+  onDone.current = props.onDone;
+
+  useLayoutEffect(() => {
+    const cardEl = card.current;
+    const bg = cardEl?.querySelector<HTMLElement>(":scope > .lb-morph-bg");
+    const body = cardEl?.querySelector<HTMLElement>(":scope > .lb-morph-body");
+    const a = anchor.current ? isleRect(anchor.current) : undefined;
+    const p = cardEl?.getBoundingClientRect();
+    if (!cardEl || !bg || !body || !a || !p || p.width === 0) {
+      onDone.current();
+      return;
+    }
+    const pill: Shape = { left: `${a.left - p.left}px`, top: `${a.top - p.top}px`, width: `${a.width}px`, height: `${a.height}px`, borderRadius: `${a.height / 2}px` };
+    const full: Shape = { left: "0px", top: "0px", width: `${p.width}px`, height: `${p.height}px`, borderRadius: getComputedStyle(bg).borderRadius };
+    // Cut short, it turns back from where it is.
+    const stopped = look.current?.shape;
+    const shown = look.current?.opacity ?? (closing ? "1" : "0");
+    look.current = null;
+    const { panel, follow } = motion();
+    const { easing, ms } = closing ? follow : panel;
+    const anims = [bg.animate([stopped ?? (closing ? full : pill), closing ? pill : full], { duration: ms, easing, fill: "both" })];
+    if (closing) {
+      anims.push(bg.animate([{ opacity: 1 }, { opacity: 1, offset: 0.6 }, { opacity: 0 }], { duration: ms, fill: "forwards" }));
+      anims.push(body.animate([{ opacity: shown }, { opacity: 0 }], { duration: 80, fill: "forwards" }));
+    } else {
+      anims.push(body.animate([{ opacity: shown }, { opacity: 1 }], { duration: 160, delay: 60, fill: "backwards" }));
+      anims.push(body.animate([{ translate: `0px ${a.top > p.top + p.height / 2 ? 14 : -14}px` }, { translate: "0px 0px" }], { duration: follow.ms, delay: 40, easing: follow.easing, fill: "backwards" }));
+    }
+    let done = false;
+    const timer = window.setTimeout(() => {
+      done = true;
+      onDone.current();
+      scheduleHitFlush();
+    }, ms + 20);
+    return () => {
+      window.clearTimeout(timer);
+      if (!done && cardEl.isConnected) {
+        const at = getComputedStyle(bg);
+        look.current = { transform: "", opacity: getComputedStyle(body).opacity, shape: Object.fromEntries(MORPH.map((k) => [k, at[k]])) as Shape };
+      }
+      anims.forEach((x) => x.cancel());
+    };
+  }, [anchor, card, look, closing]);
+  return null;
+}
+
 /**
  * Popover rendered above (bottom dock) or below (top dock) its anchor, inside the dock window.
  * Grows out of its tile and shrinks back into it (`CardFlow`); reduced motion skips it.
@@ -434,8 +496,10 @@ export function Popover(props: {
   /** Custom surface: no default menu background / padding (the caller styles it). */
   surface?: CSSProperties;
   testId?: string;
+  /** The island the anchor sits in becomes the card and shrinks back into itself (top / bottom bar only). */
+  morph?: boolean;
 }) {
-  const { anchor, open, onClose, width, children, surface, testId } = props;
+  const { anchor, open, onClose, width, children, surface, testId, morph } = props;
   const position = useHub((s) => s.position);
   const ref = useRef<HTMLDivElement | null>(null);
   const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" });
@@ -470,11 +534,15 @@ export function Popover(props: {
     if (!open || !el) return;
     let placed = "";
     const place = () => {
-      const r = restingRect(el);
+      const r = morph ? isleRect(el) : restingRect(el);
       const left = clamp(r.left + r.width / 2 - width / 2, 8, window.innerWidth - width - 8);
       const side = position === "left" || position === "right" ? position : null;
       const next: CSSProperties = side
         ? { ...placeBeside(r, width, ref.current?.offsetHeight ?? 0, side), width }
+        : morph
+          ? position === "bottom"
+            ? { left, bottom: window.innerHeight - r.bottom, width, maxHeight: r.bottom - 10 }
+            : { left, top: r.top, width, maxHeight: window.innerHeight - r.top - 10 }
         : position === "bottom"
           // Cap to the room left on screen; the card scrolls instead of running off the top / bottom edge.
           ? { left, bottom: window.innerHeight - r.top + 10, width, maxHeight: r.top - 18, overflowY: "auto", overflowX: "hidden" }
@@ -500,7 +568,7 @@ export function Popover(props: {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [open, anchor, width, position, mounted]);
+  }, [open, anchor, width, position, mounted, morph]);
 
   useEffect(() => {
     if (!open) return;
@@ -525,6 +593,7 @@ export function Popover(props: {
   const positioned = style.visibility !== "hidden";
   if (!mounted || (!open && !positioned)) return null;
   const closing = !open;
+  const Flow = morph ? MorphFlow : CardFlow;
   return createPortal(
     <>
       <div
@@ -533,7 +602,7 @@ export function Popover(props: {
         data-testid={closing ? undefined : testId}
         // Always set: dropping it after the flow would restart the CSS pop-in and flash the card.
         data-liquid=""
-        className={surface ? "lb-pop fixed z-50" : "lb-menu lb-pop fixed z-50 p-3"}
+        className={morph ? "lb-pop lb-morph fixed z-50 flex flex-col" : surface ? "lb-pop fixed z-50" : "lb-menu lb-pop fixed z-50 p-3"}
         style={{
           ...surface,
           ...style,
@@ -546,10 +615,17 @@ export function Popover(props: {
         onWheel={(e) => e.stopPropagation()}
         onContextMenu={(e) => e.stopPropagation()}
       >
-        {children}
+        {morph ? (
+          <>
+            <div aria-hidden className="lb-menu lb-morph-bg absolute inset-0" />
+            <div className="lb-morph-body lb-thin-scroll relative min-h-0 overflow-y-auto overflow-x-hidden p-4">{children}</div>
+          </>
+        ) : (
+          children
+        )}
       </div>
       {positioned && flow && (
-        <CardFlow
+        <Flow
           key={flow}
           anchor={anchor}
           card={ref}

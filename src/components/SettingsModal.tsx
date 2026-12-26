@@ -44,6 +44,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Keyb
 import { BrandGlyph } from "./ui";
 import { AppIcon } from "./AppIcon";
 import { LiquidGlassToggle } from "./LiquidGlassToggle";
+import { BAR_STYLES, barStyle, barStyleName, isIslands, withBarStyle } from "../lib/barStyle";
 import type { BackdropState } from "./PanelBackdrop";
 import { MotionPresets, TintDrop } from "./SetupWizard";
 import { LANGUAGES, useI18n, type TranslationKey } from "../i18n";
@@ -557,10 +558,10 @@ function BarFeaturesTab({ s }: { s: Settings }) {
   return (
     <Bento>
       <Section title="Along the bar" description="The timeline on the bar's inner edge, the glow on its screen-side edge. Both blank their text while presenting.">
-        <Row label="Day timeline" hint="Today's meetings as a hairline along the bar's inner edge, free stretches of 90 min or more lit faintly">
+        <Row label="Day timeline" hint={isIslands(s) ? "Not shown in the Islands bar style" : "Today's meetings as a hairline along the bar's inner edge, free stretches of 90 min or more lit faintly"}>
           <Toggle label="Day timeline" checked={s.barTimeline !== false} onChange={(v) => update((x) => ({ ...x, barTimeline: v }))} />
         </Row>
-        <Row label="Edge glow" hint="Amber only while a Claude session waits on your answer or approval">
+        <Row label="Edge glow" hint={isIslands(s) ? "Amber ring around the middle pill, only while a Claude session waits on your answer or approval" : "Amber only while a Claude session waits on your answer or approval"}>
           <Toggle label="Edge glow" checked={s.edgeGlow !== false} onChange={(v) => update((x) => ({ ...x, edgeGlow: v }))} />
         </Row>
         <Row label="Quiet bar" hint="One text size, icons in one colour at rest. Colour is kept for what needs you: warnings, overdue, muted">
@@ -621,14 +622,11 @@ function GeneralTab({ s }: { s: Settings }) {
           />
         </Row>
         {(s.position === "bottom" || s.position === "top") && (
-          <Row label={t("settings.barStyle")} hint={t("settings.barStyleHint")}>
+          <Row label={t("settings.barStyle")} hint={s.barIslands ? "Separate capsules around a pill in the middle that shows what is on now and opens into your day. The day timeline is off in this style." : t("settings.barStyleHint")}>
             <Segmented
-              value={s.fullWidth ? "full" : "floating"}
-              options={[
-                { value: "floating", label: t("settings.barFloating") },
-                { value: "full", label: t("settings.barFull") },
-              ]}
-              onChange={(v) => update((x) => ({ ...x, fullWidth: v === "full" }))}
+              value={barStyle(s)}
+              options={BAR_STYLES.map((id) => ({ value: id, label: barStyleName(id, t) }))}
+              onChange={(v) => update((x) => withBarStyle(x, v))}
             />
           </Row>
         )}
@@ -653,7 +651,7 @@ function GeneralTab({ s }: { s: Settings }) {
             onChange={(v) => update((x) => ({ ...x, windowOverlap: v, autoHideDock: v === "reserve" ? false : x.autoHideDock }))}
           />
         </Row>
-        {!(s.fullWidth && (s.position === "bottom" || s.position === "top")) && <DockOffset value={s.dockOffset ?? 10} />}
+        {!(barStyle(s) === "full" && (s.position === "bottom" || s.position === "top")) && <DockOffset value={s.dockOffset ?? 10} />}
         <Row label={t("settings.allMonitors")} hint={t("settings.allMonitorsHint")}>
           <Toggle label={t("settings.allMonitors")} checked={s.dockAllMonitors ?? true} onChange={(v) => update((x) => ({ ...x, dockAllMonitors: v }))} />
         </Row>
@@ -1020,6 +1018,8 @@ function WidgetSizesSection({ s }: { s: Settings }) {
   }, []);
   const rows = layout.flatMap((item) => {
     const def = getWidget(item.widgetId);
+    // Islands: the pill in the middle stands for the Now tile and sizes itself.
+    if (item.widgetId === "now" && isIslands(s)) return [];
     return def && def.sizes.length > 1 ? [{ item, def }] : [];
   });
   // Two tiles of one widget: numbered as they stand on the bar.
@@ -1035,7 +1035,7 @@ function WidgetSizesSection({ s }: { s: Settings }) {
     await ipc.saveLayout(next);
     setLayout(next);
   };
-  const full = s.fullWidth && (s.position === "bottom" || s.position === "top");
+  const full = barStyle(s) !== "floating" && (s.position === "bottom" || s.position === "top");
   return (
     <Section
       title="Widget sizes"

@@ -15,8 +15,14 @@ let lastSent = "";
 let frame = 0;
 let started = false;
 
+/** The backend adds this many physical px around every rect (HIT_PAD in window_manager.rs). */
+const HIT_PAD = 8;
+/** What stays of it at an island's ends: what lies between two islands belongs to the windows below. */
+const ISLE_PAD = 2;
+
 function flush(): void {
   frame = 0;
+  const narrower = (HIT_PAD - ISLE_PAD) / (window.devicePixelRatio || 1);
   // CSS px: the backend maps them with the window's real client width, so a stale or zoomed
   // devicePixelRatio (dock moved to a screen with another scale) can no longer shift the right side.
   const rects: HitRect[] = [];
@@ -26,7 +32,8 @@ function flush(): void {
     // layout box is in page px).
     const r = el.matches(".lb-pop[data-liquid]") ? new DOMRect(el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight) : el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) continue;
-    rects.push([r.left, r.top, r.width, r.height]);
+    if (el.matches("[data-island], .lb-isle-foot")) rects.push([r.left + narrower, r.top, Math.max(1, r.width - 2 * narrower), r.height]);
+    else rects.push([r.left, r.top, r.width, r.height]);
   }
   const capture = captureCount > 0;
   const active = document.activeElement;

@@ -3207,3 +3207,204 @@ html[data-window="sticky"] body {
   overflow-x: clip;
   overflow-y: visible;
 }
+
+/* ── Bar style « Islands » (build 243; Richard, 2026-12-25: « add it as a theme or style ») ─────────────────────────
+   The full bar's tiles as separate capsules off the screen edge, around a pill that stands a little taller in the
+   middle. `.lb-pill` is only the row that holds them. Each capsule's surface is an element of its own (IsleSurface), so
+   it can glide with its contents; what it is made of depends on the theme: the theme's fill, the live glass or
+   Windows' acrylic cut to the same shape. */
+.lb-pill[data-isles] {
+  border: 0;
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  pointer-events: none;
+}
+.lb-pill[data-isles] .lb-ambient {
+  display: none;
+}
+.lb-pill[data-isles] > .lb-strip {
+  /* Room for capsules on their way in or out; not while the row scrolls, where it would show under its neighbours. */
+  margin-inline: -56px !important;
+  padding-inline: 56px !important;
+  pointer-events: none;
+}
+.lb-pill[data-isles] > .lb-strip[data-fade] {
+  margin-inline: 0 !important;
+  padding-inline: 0 !important;
+}
+.lb-pill[data-isles] [data-island] {
+  --lb-gap: 4px;
+  isolation: isolate;
+  padding-inline: 3px;
+  pointer-events: auto;
+}
+.lb-pill[data-isles] [data-island="start"] {
+  margin-inline-end: 8px;
+  padding-inline: 2px;
+}
+.lb-pill[data-isles] [data-island="status"] {
+  padding-inline: 8px;
+}
+/* A tile with nothing to show takes no capsule either. */
+.lb-pill[data-isles] [data-instance][data-island]:not(:has(> :not(.lb-isle-bg, .lb-isle-foot))) {
+  display: none;
+}
+.lb-pill[data-isles] [data-instance]::before {
+  display: none;
+}
+.lb-isle-spare {
+  flex: 1 1000 0;
+  height: 100%;
+}
+.lb-isle-bg {
+  position: absolute;
+  inset: var(--lb-isle-inset) 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: var(--lb-radius);
+  background: var(--lb-surface);
+  box-shadow: inset 0 0 0 1px var(--lb-isle-rim, var(--lb-track)), inset 0 1px 0 rgb(255 255 255 / 0.08), 0 5px 14px -5px rgb(0 0 0 / 0.38);
+  transition: box-shadow 200ms ease, background-color 200ms ease;
+}
+[data-island="pill"] > .lb-isle-bg {
+  inset-block: calc(var(--lb-padding) * -1);
+  border-radius: calc(var(--lb-radius) + var(--lb-isle-more));
+}
+.lb-isle-foot {
+  position: absolute;
+  inset-inline: 0;
+  height: calc(var(--lb-isle-gap) + var(--lb-padding));
+  z-index: -2;
+}
+.lb-pill[data-full="bottom"] .lb-isle-foot {
+  top: 100%;
+}
+.lb-pill[data-full="top"] .lb-isle-foot {
+  bottom: 100%;
+}
+.lb-pill[data-isles] [data-island]:hover > .lb-isle-bg {
+  --lb-isle-rim: color-mix(in srgb, var(--lb-text) 26%, transparent);
+}
+/* Clear glass without a picture of the desktop (yet, or on this screen): the menus' readable veil. */
+:root:is([data-theme="liquid-glass"], [data-theme="matte-glass"]) .lb-pill[data-isles="solid"] .lb-isle-bg {
+  background: var(--lb-menu);
+}
+.lb-pill[data-isles="glass"] .lb-isle-bg {
+  --lb-isle-rim: rgb(255 255 255 / 0.2);
+  background: rgb(255 255 255 / 0.02);
+}
+/* Windows' acrylic is cut without smooth edges: the rim lies over its steps. */
+[data-theme="windows-dark"] .lb-isle-bg {
+  --lb-isle-rim: rgb(255 255 255 / 0.13);
+  background: rgb(30 30 32 / 0.95);
+}
+[data-theme="windows-dark"] .lb-pill[data-isles="acrylic"]:not(.lb-acrylic-held) .lb-isle-bg {
+  background: rgb(28 28 28 / 0.2);
+  box-shadow: inset 0 0 0 1.5px var(--lb-isle-rim);
+}
+[data-theme="windows-dark"] .lb-pill[data-isles].lb-acrylic-held {
+  background: transparent !important;
+}
+[data-theme="transparent"] .lb-isle-bg {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
+}
+.lb-pill[data-isles][data-outline="off"] .lb-isle-bg {
+  --lb-isle-rim: transparent;
+}
+/* A session waits on him: what the edge glow says on the full bar. */
+.lb-pill[data-isles] [data-island="pill"]:has([data-waiting]) > .lb-isle-bg {
+  --lb-isle-rim: var(--lb-amber);
+  box-shadow: inset 0 0 0 1.5px var(--lb-isle-rim), 0 0 16px -2px color-mix(in srgb, var(--lb-amber) 60%, transparent);
+}
+
+.lb-pill[data-isles] .lb-winbtn {
+  width: calc(var(--lb-height) - 2 * var(--lb-padding));
+  margin-inline-end: 0;
+  border-radius: var(--lb-card-radius) !important;
+}
+.lb-pill[data-isles] .lb-icon-btn[data-app-id] {
+  border-radius: calc(var(--lb-card-radius) * 0.72);
+}
+.lb-pill[data-isles] .lb-cpill {
+  width: 206px !important;
+  border-radius: calc(var(--lb-radius) + 1px);
+  box-shadow: none !important;
+}
+.lb-pill[data-isles] .lb-cpill[data-span="1x1"] {
+  width: 134px !important;
+}
+/* Narrow: the time and Join say it, the meeting app's mark is in the panel. */
+.lb-cpill[data-span="1x1"] .lb-now-body:has(.lb-now-join) > .lb-keep-size,
+.lb-cpill[data-span="1x1"] .lb-now-join svg {
+  display: none;
+}
+/* « Show desktop » keeps the screen's corner, unseen until the pointer is there. */
+.lb-pill[data-isles] .lb-desktop-strip {
+  inset-block: calc(var(--lb-isle-gap) * -1);
+  opacity: 0;
+  pointer-events: auto;
+}
+.lb-pill[data-isles] .lb-desktop-strip:is(:hover, :focus-visible) {
+  opacity: 1;
+}
+
+/* The pill's panel (HomePanel): the surface is drawn apart from the contents, so it can grow out of the pill. */
+/* It covers a stretch of the bar: nothing of that may show through, however clear the theme's menus are. */
+.lb-menu.lb-morph-bg {
+  border-radius: 26px;
+  background: #1b1c20;
+}
+:root[data-scheme="light"] .lb-menu.lb-morph-bg {
+  background: #fff;
+}
+.lb-menu.lb-morph-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--lb-menu);
+}
+.lb-morph-body {
+  border-radius: 26px;
+}
+.lb-home-tabs {
+  background: var(--lb-track);
+}
+.lb-home-tabs > button {
+  background: transparent;
+  color: var(--lb-muted);
+  transition: background-color 140ms ease;
+}
+.lb-home-tabs > button[aria-selected="true"] {
+  background: color-mix(in srgb, var(--lb-text) 14%, transparent);
+  color: var(--lb-text);
+}
+.lb-home-music {
+  --lb-home-ink: #16161a;
+  background: var(--lb-track);
+}
+:root[data-scheme="light"] .lb-home-music {
+  --lb-home-ink: #fff;
+}
+.lb-home-wash {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.34;
+  filter: blur(26px) saturate(1.5);
+  transform: scale(1.3);
+  pointer-events: none;
+}
+
+/* The apps have their own island: nothing to separate them from. */
+.lb-pill[data-isles] .lb-apps-sep {
+  display: none;
+}
+/* Two lines of clock inside a capsule that is a little lower than the bar. */
+.lb-pill[data-isles] [data-widget="clock"] .lb-card > button {
+  line-height: 1.25;
+}

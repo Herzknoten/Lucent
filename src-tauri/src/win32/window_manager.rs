@@ -206,7 +206,7 @@ pub fn layout_windows(app: &AppHandle) -> Option<DockLayout> {
         place(&dock, full_span(dock_geometry(monitor_rect, work.size.width, scale, dock_h, margin, edge), monitor_rect, settings.full_bar()));
     }
 
-    let mut bands = vec![appbar::Band::new(monitor_rect, edge, reserved_thickness(dock_h, margin, edge), scale)];
+    let mut bands = vec![appbar::Band::new(monitor_rect, edge, reserved_thickness(dock_h, margin + settings.band_air(), edge), scale)];
     bands.extend(sync_extra_docks(app, &settings, &monitor, edge, dock_h));
     appbar::set_bands(if settings.reserves_space() { bands } else { Vec::new() });
 
@@ -278,7 +278,7 @@ fn sync_extra_docks(app: &AppHandle, settings: &crate::storage::settings::Settin
         let rect = MonitorRect { x: monitor.position().x, y: monitor.position().y, width: monitor.size().width, height: monitor.size().height };
         let margin = settings.edge_offset();
         let g = full_span(dock_geometry(rect, monitor.work_area().size.width, monitor.scale_factor(), dock_h, margin, edge), rect, settings.full_bar());
-        bands.push(appbar::Band::new(rect, edge, reserved_thickness(dock_h, margin, edge), monitor.scale_factor()));
+        bands.push(appbar::Band::new(rect, edge, reserved_thickness(dock_h, margin + settings.band_air(), edge), monitor.scale_factor()));
         if let Some(window) = app.get_webview_window(&label) {
             place(&window, g);
             continue;

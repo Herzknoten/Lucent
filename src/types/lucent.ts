@@ -208,6 +208,8 @@ export interface Settings {
   dockOffset: number;
   /** Top / bottom dock spans the whole screen edge with square corners, flush with it, like the Windows taskbar. */
   fullWidth: boolean;
+  /** Bar style « Islands »: separate capsules around a centre pill (top / bottom bar). Wins over `fullWidth`. */
+  barIslands?: boolean;
   /** « Contour », every theme: border, inner lip, tile rings and glass rim on the bar (on by default). */
   barOutline: boolean;
   barTimeline: boolean;

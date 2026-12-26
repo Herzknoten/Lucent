@@ -2,17 +2,17 @@
 // (ranking in lib/nowSlot.ts). Click: everything waiting, with Todoist tick-off and quick add. Middle-click: straight
 // to quick add.
 
-import { BellOff, CalendarClock, Check, Mic, MicOff, Music, Phone, Sparkles, Timer, Video, VideoOff, ScreenShare, PhoneOff } from "lucide-react";
+import { BellOff, CalendarClock, Check, Mic, MicOff, Phone, Sparkles, Timer, Video, VideoOff, ScreenShare, PhoneOff } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { toggleCallMute, toggleZoom, useCallState } from "../lib/calls";
 import { setMeeting, useMeeting } from "../lib/meeting";
 import { usePresenting } from "../lib/presenting";
 import { errorMessage, ipc, subscribe, type AvMixerState } from "../lib/ipc";
-import { useMedia, useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
+import { useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
+import { usePillTimer } from "../lib/pillTimer";
 import { clockText, joinLink, meetingApp, minutesText, rankNow, readTimers, type NowItem } from "../lib/nowSlot";
-import { useSyncProgress } from "../lib/syncProgress";
-import type { CalendarData, TodoistData, TodoistTask, WidgetProps } from "../types/lucent";
+import type { CalendarData, TodoistTask, WidgetProps } from "../types/lucent";
 
 const TODOIST_RED = "#E44332";
 const PRIORITY = ["", "var(--lb-muted-fg, #8a8a8a)", "#246FE0", "#EB8909", "#D1453B"];
@@ -25,20 +25,16 @@ function readStoredTimers(nowMs: number) {
   }
 }
 
-export function NowWidget({ span }: WidgetProps) {
-  const preview = usePreview();
+/** What matters right now, most urgent first: for the Now tile and for the centre pill (Islands). */
+export function useNowItems(preview: boolean) {
   // Perf: a 1 s tick only while the capsule shows a countdown; otherwise every 15 s (minute texts; a timer started
   // in another tile shows within 15 s).
   const [fast, setFast] = useState(false);
   const nowMs = useNow(fast ? 1000 : 15_000);
   const calendar = useProvider<CalendarData>("calendar");
-  const todoist = useProvider<TodoistData>("todoist");
-  const media = useMedia();
   const rawCall = useCallState();
   const meeting = useMeeting();
-  const sync = useSyncProgress(!preview);
-  // Richard, 2026-12-13: « tasks should not be part of the now widget, focus on what's now ». Tasks live in the Tasks
-  // tile only; Now keeps the quick-add box (Win+Alt+T, middle-click, dropped text), nothing else of Todoist.
+  const pillTimer = usePillTimer();
   // Meeting mode also covers Granola alone (in person), a manual « on », and the 30 s after hanging up: the capsule
   // shows it as the call it stands for.
   const call = useMemo(
@@ -48,59 +44,25 @@ export function NowWidget({ span }: WidgetProps) {
         : rawCall,
     [rawCall, meeting],
   );
-  const cardRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const [open, setOpen] = useState(false);
-  const [adding, setAdding] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState<Set<string>>(new Set());
-  const [error, setError] = useState<string | null>(null);
-  const [ticking, setTicking] = useState<string | null>(null);
-
-  const timers = useMemo(() => readStoredTimers(nowMs), [nowMs]);
+  // `pillTimer` is only the cue to read again.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const timers = useMemo(() => readStoredTimers(nowMs), [nowMs, pillTimer]);
   const items = useMemo(
     () => rankNow({ events: calendar.data?.events ?? null, tasks: [], taskTotal: 0, media: null, timers, call, sync: null }, nowMs),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [calendar.data, todoist.data, done, media.title, media.status, media.available, timers, nowMs, call, sync],
+    [calendar.data, timers, nowMs, call],
   );
-  const top = items[0];
   // The 1 s tick only while the capsule itself counts down (a timer outranked by a meeting needs none).
-  useEffect(() => setFast(top.kind === "timer"), [top.kind]);
+  const counting = items[0].kind === "timer";
+  useEffect(() => setFast(counting), [counting]);
+  return { items, nowMs, preview };
+}
 
-  useEffect(() => {
-    if (open && adding) requestAnimationFrame(() => inputRef.current?.focus());
-  }, [open, adding]);
-
-  const complete = (task: TodoistTask) => {
-    setTicking(task.id);
-    setError(null);
-    // A short tick first, then the next task slides in.
-    window.setTimeout(() => {
-      setDone((d) => new Set(d).add(task.id));
-      setTicking(null);
-    }, 380);
-    ipc
-      .todoistClose(task.id)
-      .then((r) => {
-        if (r?.status !== "simulated")
-          setDone((d) => {
-            const n = new Set(d);
-            n.delete(task.id);
-            return n;
-          });
-      })
-      .catch((e) => {
-        setDone((d) => {
-          const n = new Set(d);
-          n.delete(task.id);
-          return n;
-        });
-        setError(errorMessage(e));
-      });
-  };
-
-  const add = () => {
+/** The quick-add line's text and state. Held by what stays on the bar: a half-typed task outlives a closed panel. */
+export function useQuickAdd() {
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const add = (onDone?: () => void) => {
     const text = draft.trim();
     if (!text || busy) return;
     setBusy(true);
@@ -109,11 +71,58 @@ export function NowWidget({ span }: WidgetProps) {
       .todoistQuickAdd(text)
       .then(() => {
         setDraft("");
-        setAdding(false);
+        onDone?.();
       })
       .catch((e) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
   };
+  return { draft, setDraft, busy, error, add };
+}
+
+/** The quick-add line (Win+Alt+T, middle-click). `onCancel`: what Escape does; without it Escape closes the panel. */
+export function QuickAdd(props: { quick: ReturnType<typeof useQuickAdd>; onDone?: () => void; onCancel?: () => void; autoFocus?: boolean }) {
+  const { quick, onDone, onCancel, autoFocus } = props;
+  const { draft, setDraft, busy } = quick;
+  const input = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (autoFocus) requestAnimationFrame(() => input.current?.focus());
+  }, [autoFocus]);
+  return (
+      <form
+        className="flex items-center gap-1.5 px-1.5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          quick.add(onDone);
+        }}
+      >
+        <input
+          ref={input}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && onCancel && (e.stopPropagation(), onCancel())}
+          placeholder="Pset 4 fri 5pm #School p2"
+          disabled={busy}
+          className="lb-focus h-7 min-w-0 flex-1 rounded-[6px] border-none px-2 text-[12.5px]"
+          style={{ background: "var(--lb-track)", color: "var(--lb-text)" }}
+          aria-label="New Todoist task"
+        />
+        <button type="submit" disabled={busy || !draft.trim()} className="lb-focus rounded-full border-none px-2.5 py-1 text-[12px] font-semibold" style={{ background: TODOIST_RED, color: "#fff", opacity: busy || !draft.trim() ? 0.5 : 1 }}>
+          Add
+        </button>
+      </form>
+  );
+}
+
+export function NowWidget({ span }: WidgetProps) {
+  const preview = usePreview();
+  // Richard, 2026-12-13: « tasks should not be part of the now widget, focus on what's now ». Tasks live in the Tasks
+  // tile only; Now keeps the quick-add box (Win+Alt+T, middle-click, dropped text), nothing else of Todoist.
+  const { items, nowMs } = useNowItems(preview);
+  const top = items[0];
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const quick = useQuickAdd();
 
   const openQuickAdd = () => {
     setAdding(true);
@@ -177,7 +186,7 @@ export function NowWidget({ span }: WidgetProps) {
           }}
           onMouseDown={(e) => e.button === 1 && e.preventDefault()}
         >
-          <BarFace item={top} nowMs={nowMs} media={media} ticking={ticking} onComplete={preview ? undefined : complete} narrow={span === "1x1"} />
+          <BarFace item={top} nowMs={nowMs} narrow={span === "1x1"} />
         </div>
       </WidgetCard>
       <Popover anchor={cardRef} open={open || peek} onClose={() => (setOpen(false), setPeek(false), setAdding(false))} width={340} testId="now-flyout">
@@ -200,38 +209,15 @@ export function NowWidget({ span }: WidgetProps) {
               their own tiles, never here. */}
           {/* Meeting mode one click away even with no call (Richard, 2026-12-13: it was hidden in Bar extras). */}
           {!preview && !items.some((it) => it.kind === "call") && <MeetingSwitch />}
-          {adding && (
-            <form
-              className="flex items-center gap-1.5 px-1.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                add();
-              }}
-            >
-              <input
-                ref={inputRef}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setAdding(false))}
-                placeholder="Pset 4 fri 5pm #School p2"
-                disabled={busy}
-                className="lb-focus h-7 min-w-0 flex-1 rounded-[6px] border-none px-2 text-[12.5px]"
-                style={{ background: "var(--lb-track)", color: "var(--lb-text)" }}
-                aria-label="New Todoist task"
-              />
-              <button type="submit" disabled={busy || !draft.trim()} className="lb-focus rounded-full border-none px-2.5 py-1 text-[12px] font-semibold" style={{ background: TODOIST_RED, color: "#fff", opacity: busy || !draft.trim() ? 0.5 : 1 }}>
-                Add
-              </button>
-            </form>
-          )}
-          {error && <div className="px-2 text-[11.5px]" style={{ color: "var(--lb-red)" }}>{error}</div>}
+          {adding && <QuickAdd quick={quick} autoFocus onDone={() => setAdding(false)} onCancel={() => setAdding(false)} />}
+          {quick.error && <div className="px-2 text-[11.5px]" style={{ color: "var(--lb-red)" }}>{quick.error}</div>}
         </div>
       </Popover>
     </>
   );
 }
 
-function TaskCheck(props: { task: TodoistTask; ticking: boolean; onComplete?: () => void }) {
+export function TaskCheck(props: { task: TodoistTask; ticking: boolean; onComplete?: () => void }) {
   return (
     <button
       aria-label={`Complete ${props.task.content}`}
@@ -248,7 +234,7 @@ function TaskCheck(props: { task: TodoistTask; ticking: boolean; onComplete?: ()
   );
 }
 
-function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof useMedia>; ticking: string | null; onComplete?: (t: TodoistTask) => void; narrow?: boolean }) {
+export function BarFace(props: { item: NowItem; nowMs: number; narrow?: boolean; tight?: boolean }) {
   const { item, nowMs } = props;
   const line = (icon: React.ReactNode, value: React.ReactNode, extra?: React.ReactNode) => (
     <>
@@ -268,7 +254,7 @@ function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof
       // Join appears from 5 minutes before the start.
       return line(
         <MeetingIcon event={e} />,
-        <span className="tabular-nums">{live ? `${minutesText(item.endsInMin ?? 0)} left` : `in ${minutesText(item.startsInMin ?? 0)}`}</span>,
+        <span className="tabular-nums">{live ? `${minutesText(item.endsInMin ?? 0)}${props.tight && joinLink(e) ? "" : " left"}` : `in ${minutesText(item.startsInMin ?? 0)}`}</span>,
         joinLink(e) && (item.startsInMin ?? 0) <= 5 ? (
           <button
             className="lb-now-join lb-focus shrink-0 rounded-full border-none px-2 py-0.5 text-[11px] font-semibold"
@@ -307,26 +293,6 @@ function BarFace(props: { item: NowItem; nowMs: number; media: ReturnType<typeof
         </>,
       );
     }
-    case "task": {
-      const task = item.task!;
-      const more = (item.taskCount ?? 1) - 1;
-      return line(
-        <TaskCheck task={task} ticking={props.ticking === task.id} onComplete={props.onComplete ? () => props.onComplete!(task) : undefined} />,
-        <>
-          {task.content}
-          {more > 0 && <span className="lb-muted font-normal"> · +{more}</span>}
-        </>,
-        task.overdue ? <span className="lb-now-dot shrink-0" aria-label="overdue" /> : undefined,
-      );
-    }
-    case "media":
-      return line(
-        <Music size={17} />,
-        <>
-          {props.media.title}
-          {props.media.artist && <span className="lb-muted font-normal"> · {props.media.artist}</span>}
-        </>,
-      );
     case "later":
       return line(<MeetingIcon event={item.event!} muted />, <span className="font-normal tabular-nums">{timeOf(item.event!.start)}</span>);
     default:
@@ -474,7 +440,7 @@ function QuietMark() {
 }
 
 /** The override, under the call row: off for this meeting, back on, or back to automatic. */
-function MeetingSwitch() {
+export function MeetingSwitch() {
   const meeting = useMeeting();
   if (!meeting) return null;
   const label = meeting.on ? "Meeting mode on: notifications held" : meeting.detected ? "Meeting mode off for this meeting" : "Meeting mode off";
@@ -494,7 +460,8 @@ function MeetingSwitch() {
   );
 }
 
-function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
+/** `discreet`: no title or place (while presenting). */
+export function PanelRow({ item, nowMs, discreet }: { item: NowItem; nowMs: number; discreet?: boolean }) {
   if (item.kind === "call") {
     return (
       <>
@@ -542,7 +509,7 @@ function PanelRow({ item, nowMs }: { item: NowItem; nowMs: number }) {
     );
   }
   const live = (item.startsInMin ?? 0) <= 0;
-  return <MeetingRow item={item} live={live} />;
+  return <MeetingRow discreet={discreet} item={item} live={live} />;
 }
 
 /** Build 153 (Richard picked the pre-meeting check, 2026-12-14): from 15 minutes before a meeting its row offers
@@ -613,7 +580,7 @@ function PreCheck() {
   );
 }
 
-function MeetingRow({ item, live }: { item: NowItem; live: boolean }) {
+function MeetingRow({ item, live, discreet }: { item: NowItem; live: boolean; discreet?: boolean }) {
   const e = item.event!;
   const [check, setCheck] = useState(false);
   const canCheck = !live && (item.startsInMin ?? 99) <= CHECK_FROM_MIN;
@@ -622,10 +589,10 @@ function MeetingRow({ item, live }: { item: NowItem; live: boolean }) {
     <div className="lb-row flex items-center gap-2.5 rounded-lg px-2 py-1.5">
       <CalendarClock size={16} className="shrink-0 lb-muted" />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[12.5px] font-semibold">{e.title}</div>
+        <div className="truncate text-[12.5px] font-semibold">{discreet ? "Busy" : e.title}</div>
         <div className="truncate text-[11px] lb-muted">
           {timeOf(e.start)} to {timeOf(e.end)} · {live ? `${minutesText(item.endsInMin ?? 0)} left` : `in ${minutesText(item.startsInMin ?? 0)}`}
-          {e.location ? ` · ${e.location}` : ""}
+          {e.location && !discreet ? ` · ${e.location}` : ""}
         </div>
       </div>
       {canCheck && (
@@ -666,7 +633,7 @@ function timeOf(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-function tooltip(item: NowItem, nowMs: number): string {
+export function tooltip(item: NowItem, nowMs: number): string {
   switch (item.kind) {
     case "call":
       return `On a call${item.call?.app ? ` (${item.call.app})` : ""} for ${minutesText(item.callMin ?? 0)}${item.call?.muted ? ", muted" : ""}${item.call?.recording ? ", Granola recording" : ""}`;

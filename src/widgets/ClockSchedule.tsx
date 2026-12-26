@@ -170,7 +170,7 @@ export function GoogleCalendarToggles({ dense }: { dense?: boolean }) {
   );
 }
 
-export function ClockSchedule() {
+export function ClockSchedule({ listMax = "max(200px, calc(100vh - 370px))" }: { listMax?: string }) {
   const view = useProvider<CalendarData>("calendar");
   const presenting = usePresenting();
   const now = useNow(30_000);
@@ -276,7 +276,7 @@ export function ClockSchedule() {
 
       {/* Grows with the room the dock window gives (75 % of the screen since 2.1.5-80; Richard: « make the height
           longer »); the clock, week strip and tools stay put and only the agenda scrolls. */}
-      <div className="lb-thin-scroll flex flex-col overflow-y-auto" style={{ maxHeight: "max(200px, calc(100vh - 370px))" }} data-testid="schedule-list">
+      <div className="lb-thin-scroll flex flex-col overflow-y-auto" style={{ maxHeight: listMax }} data-testid="schedule-list">
         {timed.map((e, i) => (
           <div key={e.uid}>
             {i === nowAt && <NowLine free={free} />}

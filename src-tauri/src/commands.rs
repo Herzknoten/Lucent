@@ -58,6 +58,7 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
         || previous.dock_all_monitors != settings.dock_all_monitors
         || previous.dock_offset != settings.dock_offset
         || previous.full_width != settings.full_width
+        || previous.bar_islands != settings.bar_islands
         || previous.bar_timeline != settings.bar_timeline
         || previous.reserves_space() != settings.reserves_space()
     {
@@ -130,13 +131,17 @@ pub fn bar_backdrop_held() -> bool {
 
 /// « Windows 11 dark »: the taskbar's acrylic under the bar (`rect` in CSS px of a page `css_width` wide), or none.
 #[tauri::command]
-pub fn set_bar_backdrop(app: AppHandle, window: WebviewWindow, rect: Option<[f64; 4]>, css_width: f64, radius: f64) -> bool {
+pub fn set_bar_backdrop(app: AppHandle, window: WebviewWindow, rects: Vec<[f64; 4]>, css_width: f64, radius: f64) -> bool {
     // False: put off until Windows has settled (the page draws a plain dark bar and asks again).
     let now = !crate::win32::dwm_guard::quiet();
     let on = app.state::<AppState>().settings.read().acrylic_backdrop;
     // Right after a resume / unlock DWM is fragile (udwm.dll crashes): acrylic waits for it to settle.
     let key = format!("backdrop:{}", window.label());
-    crate::win32::dwm_guard::when_settled(&key, move || crate::win32::backdrop::set(&app, &window, rect.filter(|_| on), css_width, radius));
+    if !now {
+        // Not drawn yet, but what no longer fits is hidden at once: islands move whenever an app opens.
+        crate::win32::backdrop::note(&app, &window, if on { rects.clone() } else { Vec::new() }, css_width, radius);
+    }
+    crate::win32::dwm_guard::when_settled(&key, move || crate::win32::backdrop::set(&app, &window, if on { rects.clone() } else { Vec::new() }, css_width, radius));
     now
 }
 

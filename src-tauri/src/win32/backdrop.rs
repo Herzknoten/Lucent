@@ -120,21 +120,36 @@ fn create_window() -> Option<HWND> {
     }
 }
 
-/// What the page last asked for: the bar's rect in CSS px inside the dock's page (`css_width` wide) and its corner
-/// radius (CSS px; 0 on the full-width bar). The keeper maps it to the screen, so it follows the dock when it moves.
-#[derive(Clone, Copy, PartialEq)]
+/// What the page last asked for: the bar's rect in CSS px inside the dock's page (`css_width` wide), or one per island,
+/// and its corner radius (CSS px; 0 on the full-width bar). The keeper maps it to the screen, so it follows the dock
+/// when it moves.
+#[derive(Clone, PartialEq)]
 struct Want {
-    rect: [f64; 4],
+    rects: Vec<[f64; 4]>,
     css_width: f64,
     radius: f64,
 }
+
+/// Where the acrylic is on the screen, physical px.
+#[derive(Clone, PartialEq, Debug)]
+struct Placement {
+    /// x, y, width, height of the window.
+    bounds: [i32; 4],
+    /// Corner diameter.
+    diameter: i32,
+    /// Islands: the capsules the window is cut to, relative to it (left, top, right, bottom). Empty: one bar.
+    cuts: Vec<[i32; 4]>,
+}
+
+/// More islands than any bar has: the page's list is capped before it becomes a window region.
+const MAX_ISLANDS: usize = 64;
 
 /// One acrylic window per dock window (keyed by the dock's hwnd).
 struct Slot {
     window: isize,
     want: Option<Want>,
     /// Last screen rect and region applied: SetWindowPos / SetWindowRgn only when they change.
-    placed: Option<([i32; 4], i32)>,
+    placed: Option<Placement>,
 }
 static SLOTS: parking_lot::Mutex<Vec<(isize, Slot)>> = parking_lot::Mutex::new(Vec::new());
 
@@ -142,32 +157,79 @@ fn hwnd_of(v: isize) -> HWND {
     HWND(v as *mut core::ffi::c_void)
 }
 
-/// Screen rect (x, y, w, h) and corner diameter in physical px for `want`, from the dock's client area.
-fn screen_of(want: Want, dock: isize) -> Option<([i32; 4], i32)> {
+/// Where `want` is on the screen, from the dock's client area.
+fn screen_of(want: &Want, dock: isize) -> Option<Placement> {
     let (origin, scale) = super::window_manager::client_mapping(dock, want.css_width)?;
-    let [x, y, w, h] = want.rect;
-    // Outward to whole pixels, one more on the long edges: at a fractional scale a rounded edge could start a pixel
-    // inside the bar and leave a sharp, unblurred strip along it (Richard, 2026-12-10: the timeline side « bleeds »
-    // with a window behind).
-    let left = (origin.x as f64 + x * scale).floor() as i32;
-    let top = (origin.y as f64 + y * scale).floor() as i32 - 1;
-    let right = (origin.x as f64 + (x + w) * scale).ceil() as i32;
-    let bottom = (origin.y as f64 + (y + h) * scale).ceil() as i32 + 1;
-    (right > left && bottom > top).then(|| ([left, top, right - left, bottom - top], (want.radius * 2.0 * scale).round() as i32))
+    placement(&want.rects, want.radius, (origin.x as f64, origin.y as f64), scale)
+}
+
+/// Pure: CSS rects to the acrylic window and the shape it is cut to.
+fn placement(rects: &[[f64; 4]], radius: f64, origin: (f64, f64), scale: f64) -> Option<Placement> {
+    let diameter = (radius * 2.0 * scale).round() as i32;
+    if let [[x, y, w, h]] = *rects {
+        // Outward to whole pixels, one more on the long edges: at a fractional scale a rounded edge could start a pixel
+        // inside the bar and leave a sharp, unblurred strip along it (Richard, 2026-12-10: the timeline side « bleeds »
+        // with a window behind).
+        let left = (origin.0 + x * scale).floor() as i32;
+        let top = (origin.1 + y * scale).floor() as i32 - 1;
+        let right = (origin.0 + (x + w) * scale).ceil() as i32;
+        let bottom = (origin.1 + (y + h) * scale).ceil() as i32 + 1;
+        return (right > left && bottom > top).then(|| Placement { bounds: [left, top, right - left, bottom - top], diameter, cuts: Vec::new() });
+    }
+    // Islands: inward instead. A window region has no smooth edge, so the page's own rim has to cover its steps.
+    let cuts: Vec<[i32; 4]> = rects
+        .iter()
+        .map(|[x, y, w, h]| {
+            [
+                (origin.0 + x * scale).ceil() as i32,
+                (origin.1 + y * scale).ceil() as i32,
+                (origin.0 + (x + w) * scale).floor() as i32,
+                (origin.1 + (y + h) * scale).floor() as i32,
+            ]
+        })
+        .filter(|[l, t, r, b]| r > l && b > t)
+        .collect();
+    let left = cuts.iter().map(|c| c[0]).min()?;
+    let top = cuts.iter().map(|c| c[1]).min()?;
+    let right = cuts.iter().map(|c| c[2]).max()?;
+    let bottom = cuts.iter().map(|c| c[3]).max()?;
+    let cuts = cuts.into_iter().map(|[l, t, r, b]| [l - left, t - top, r - left, b - top]).collect();
+    Some(Placement { bounds: [left, top, right - left, bottom - top], diameter, cuts })
+}
+
+/// The window region for `at`: the rounded bar, the islands together, or none (a square bar). The caller gives it to
+/// the system.
+fn region_of(at: &Placement) -> Option<windows::Win32::Graphics::Gdi::HRGN> {
+    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR};
+    let [_, _, w, h] = at.bounds;
+    unsafe {
+        if at.cuts.is_empty() {
+            return (at.diameter > 0).then(|| CreateRoundRectRgn(0, 0, w + 1, h + 1, at.diameter, at.diameter));
+        }
+        let all = CreateRectRgn(0, 0, 0, 0);
+        for &[l, t, r, b] in &at.cuts {
+            // Never rounder than the capsule itself.
+            let d = at.diameter.min(b - t).min(r - l);
+            let one = CreateRoundRectRgn(l, t, r + 1, b + 1, d, d);
+            CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
+            let _ = DeleteObject(one.into());
+        }
+        Some(all)
+    }
 }
 
 /// Place the acrylic under the bar, just below its dock (both topmost): the dock's tiles draw over it, every other
-/// window stays under it. Rounded like the bar when it floats.
-fn place(slot: &mut Slot, dock: isize, at: ([i32; 4], i32)) {
-    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+/// window stays under it. Rounded like the bar when it floats, cut into capsules for islands.
+fn place(slot: &mut Slot, dock: isize, at: Placement) {
+    use windows::Win32::Graphics::Gdi::SetWindowRgn;
     let hwnd = hwnd_of(slot.window);
-    let ([x, y, w, h], diameter) = at;
+    let [x, y, w, h] = at.bounds;
     unsafe {
-        if slot.placed.map(|p| (p.0[2], p.0[3], p.1)) != Some((w, h, diameter)) {
-            let region = if diameter > 0 { Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter)) } else { None };
+        let same_shape = slot.placed.as_ref().is_some_and(|p| p.bounds[2..] == at.bounds[2..] && p.diameter == at.diameter && p.cuts == at.cuts);
+        if !same_shape {
             // The system owns the region once set.
             crate::win32::dwm_guard::trace("acrylic SetWindowRgn", hwnd.0 as isize);
-            let _ = SetWindowRgn(hwnd, region, true);
+            let _ = SetWindowRgn(hwnd, region_of(&at), true);
         }
         crate::win32::dwm_guard::trace("acrylic SetWindowPos", hwnd.0 as isize);
         let _ = SetWindowPos(hwnd, Some(hwnd_of(dock)), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -268,13 +330,13 @@ pub fn held() -> bool {
 /// Showing, but no longer where the bar is.
 fn stranded(dock: isize, slot: &Slot) -> bool {
     let visible = unsafe { IsWindowVisible(hwnd_of(slot.window)).as_bool() };
-    visible && matches!(target(dock, slot), Some(at) if slot.placed != Some(at))
+    visible && target(dock, slot).is_some_and(|at| slot.placed.as_ref() != Some(&at))
 }
 
 /// What `slot` should be now: hidden (`None`) or at this screen rect.
-fn target(dock: isize, slot: &Slot) -> Option<([i32; 4], i32)> {
+fn target(dock: isize, slot: &Slot) -> Option<Placement> {
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
-    let want = slot.want?;
+    let want = slot.want.as_ref()?;
     let shown = unsafe { IsWindowVisible(hwnd_of(dock)).as_bool() && !IsIconic(hwnd_of(dock)).as_bool() };
     if shown { screen_of(want, dock) } else { None }
 }
@@ -286,7 +348,7 @@ fn needs_update(dock: isize, slot: &Slot) -> bool {
         None => visible,
         Some(at) => {
             let stacked = unsafe { GetWindow(hwnd_of(slot.window), GW_HWNDPREV) }.ok().map(|w| w.0) == Some(hwnd_of(dock).0);
-            !visible || !stacked || slot.placed != Some(at)
+            !visible || !stacked || slot.placed.as_ref() != Some(&at)
         }
     }
 }
@@ -299,15 +361,35 @@ fn update(dock: isize, slot: &mut Slot) {
     }
 }
 
-/// Show the acrylic under `dock`'s bar (`rect` in CSS px inside a page `css_width` wide, corner `radius` in CSS px),
-/// or hide it (`None`: another theme, the bar slid away or a fullscreen app). Main thread (windows are created there).
-pub fn set(app: &AppHandle, dock: &WebviewWindow, rect: Option<[f64; 4]>, css_width: f64, radius: f64) {
+/// While DWM is fragile: remember what the page wants now, and hide acrylic that no longer fits it (hiding is the one
+/// step allowed then). The keeper shows it again at the new place once Windows has settled.
+pub fn note(app: &AppHandle, dock: &WebviewWindow, rects: Vec<[f64; 4]>, css_width: f64, radius: f64) {
+    let Ok(dock) = dock.hwnd().map(|h| h.0 as isize) else { return };
+    let _ = app.run_on_main_thread(move || {
+        if let Some((_, slot)) = SLOTS.lock().iter_mut().find(|(d, _)| *d == dock) {
+            slot.want = want_of(rects, css_width, radius);
+            if slot.placed.is_some() && (target(dock, slot).is_none() || stranded(dock, slot)) {
+                hide(slot);
+            }
+        }
+        wake();
+    });
+}
+
+fn want_of(rects: Vec<[f64; 4]>, css_width: f64, radius: f64) -> Option<Want> {
+    let rects: Vec<[f64; 4]> = rects.into_iter().filter(|r| r[2] > 0.0 && r[3] > 0.0).take(MAX_ISLANDS).collect();
+    (!rects.is_empty()).then(|| Want { rects, css_width, radius: radius.max(0.0) })
+}
+
+/// Show the acrylic under `dock`'s bar (`rects` in CSS px inside a page `css_width` wide: the bar, or its islands; corner
+/// `radius` in CSS px), or hide it (none: another theme, the bar slid away or a fullscreen app). Main thread (windows are created there).
+pub fn set(app: &AppHandle, dock: &WebviewWindow, rects: Vec<[f64; 4]>, css_width: f64, radius: f64) {
     let Ok(dock) = dock.hwnd().map(|h| h.0 as isize) else { return };
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let app = handle;
         let mut slots = SLOTS.lock();
-        let want = rect.filter(|r| r[2] > 0.0 && r[3] > 0.0).map(|r| Want { rect: r, css_width, radius: radius.max(0.0) });
+        let want = want_of(rects, css_width, radius);
         let index = match slots.iter().position(|(d, _)| *d == dock) {
             Some(i) => i,
             None if want.is_some() => {
@@ -323,4 +405,25 @@ pub fn set(app: &AppHandle, dock: &WebviewWindow, rect: Option<[f64; 4]>, css_wi
         update(dock, slot);
         wake();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Placement, placement};
+
+    #[test]
+    fn one_bar_is_a_single_shape_grown_outward() {
+        let at = placement(&[[0.0, 100.0, 1000.0, 48.0]], 0.0, (10.0, 20.0), 1.0).unwrap();
+        assert_eq!(at, Placement { bounds: [10, 119, 1000, 50], diameter: 0, cuts: vec![] });
+    }
+
+    #[test]
+    fn islands_are_cuts_inside_one_window() {
+        let at = placement(&[[100.0, 100.0, 50.0, 40.0], [160.0, 97.0, 200.0, 46.0]], 20.0, (0.0, 0.0), 1.5).unwrap();
+        assert_eq!(at.bounds, [150, 146, 390, 68]);
+        assert_eq!(at.diameter, 60);
+        // 97 * 1.5 = 145.5 and 143 * 1.5 = 214.5: inward to whole pixels.
+        assert_eq!(at.cuts, vec![[0, 4, 75, 64], [90, 0, 390, 68]]);
+        assert!(placement(&[], 20.0, (0.0, 0.0), 1.0).is_none());
+    }
 }

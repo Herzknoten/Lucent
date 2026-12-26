@@ -193,12 +193,23 @@ export function dotState(s: ClaudeSession, unreadIds: ReadonlyMap<string, string
 let waitingTitles: readonly string[] = [];
 /** Pure: the titles the edge glows for. rec-dev's rows do not count while they are old (their dots are dimmed). */
 export function glowTitles(sessions: ClaudeSession[], inFront: (title: string) => boolean, remoteIsOld = false): string[] {
-  return needsYou(sessions)
-    .filter((s) => !inFront(s.title) && !(remoteIsOld && !s.local))
-    .map((s) => s.title);
+  return glowSessions(sessions, inFront, remoteIsOld).map((s) => s.title);
+}
+function glowSessions(sessions: ClaudeSession[], inFront: (title: string) => boolean, remoteIsOld: boolean): ClaudeSession[] {
+  return needsYou(sessions).filter((s) => !inFront(s.title) && !(remoteIsOld && !s.local));
+}
+/** The first of `waitingTitles`. */
+let firstWaiting: ClaudeSession | null = null;
+/** Brings up the session the bar names as waiting, not whichever `jump` would pick. */
+export async function openWaiting() {
+  if (!firstWaiting) return jump();
+  lastJump = { id: firstWaiting.id, at: Date.now() };
+  await openSession(firstWaiting);
 }
 function refreshWaiting() {
-  const next = glowTitles(latest ?? [], showing, latestRemoteOld);
+  const sessions = glowSessions(latest ?? [], showing, latestRemoteOld);
+  firstWaiting = sessions[0] ?? null;
+  const next = sessions.map((s) => s.title);
   if (next.length !== waitingTitles.length || next.some((t, i) => t !== waitingTitles[i])) {
     waitingTitles = next;
     emit();

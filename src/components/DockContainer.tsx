@@ -3,6 +3,7 @@
 // screen edges, fullscreen slide-away, liquid-glass backdrop, and the right-click menu.
 
 import {
+  AppWindow,
   Languages,
   Layers,
   LayoutGrid,
@@ -43,7 +44,10 @@ import { createPortal } from "react-dom";
 import { getHub, useHub } from "../engine/DataHub";
 import { APP_ICON_THEMES, GLASS_TINTS, SIZE_ORDER, SIZES, THEMES, THEME_ORDER, concentric, frostPreset, spanWidth } from "../engine/ThemeEngine";
 import { LANGUAGES, useI18n } from "../i18n";
-import { pushDragCapture, registerHitElement, useHitRegion } from "../lib/hitRegions";
+import { pushDragCapture, registerHitElement, scheduleHitFlush, useHitRegion } from "../lib/hitRegions";
+import { isleBoxes, isleClip, PILL_ID, splitMiddle } from "../lib/isles";
+import { usePillTimerEnd } from "../lib/pillTimer";
+import { CentrePill } from "./CentrePill";
 import { GLASS_BULGE, MAG_HEADROOM, attachMagnifier } from "../lib/magnify";
 import { patchSettings, useSettings } from "../lib/hooks";
 import { broadcast, ipc, isExtraDock, subscribe, type HitRect } from "../lib/ipc";
@@ -56,9 +60,26 @@ import { getWidget, sanitizeLayout, widgetName } from "../widgets/WidgetRegistry
 import { SearchWidget } from "../widgets/SearchWidget";
 import type { AiUsageData, LayoutItem, Span, UsageTier } from "../types/lucent";
 import { isRtl } from "../lib/rtl";
+import { BAR_STYLES, barStyle, barStyleName, withBarStyle } from "../lib/barStyle";
 
 /** The full bar's timeline strip, logical px: `Settings::TIMELINE_STRIP` in settings.rs (the window and reserved band). */
 const TIMELINE_STRIP = 8;
+
+/** Islands: px between them, and how much lower than the pill they are at each long edge. */
+const ISLE_GAP = 8;
+/** px at the end of a scrolling strip that fade out. */
+const EDGE_FADE = 24;
+const ISLE_INSET: Record<string, number> = { xs: 1, compact: 1, medium: 3, large: 3 };
+
+/** An island's own surface, and the strip between it and the screen edge that counts as part of it. */
+function IsleSurface() {
+  return (
+    <>
+      <span aria-hidden className="lb-isle-bg" />
+      <span aria-hidden className="lb-isle-foot" />
+    </>
+  );
+}
 
 const SPRING = "transform 280ms cubic-bezier(0.2, 0.9, 0.3, 1.15)";
 
@@ -66,6 +87,9 @@ type Drag =
   | {
       kind: "reorder";
       id: string;
+      /** The tiles on the bar, in layout order: `from`, `to` and `rects` count in these, not in the layout (which also
+       *  holds tiles that are not shown now). */
+      ids: string[];
       from: number;
       to: number;
       dx: number;
@@ -176,10 +200,13 @@ export function DockContainer() {
   const fullscreen = useHub((s) => s.fullscreen);
   // « Distance du bord »: the backend sized the window with this margin (`dock:layout`), the setting until it says.
   // « Pleine largeur »: a top / bottom bar across the whole edge, flush with it, square corners (like the taskbar).
-  const full = !vertical && (settings?.fullWidth ?? false);
+  // « Islands » (build 243): the full bar's zones and widths, drawn as capsules around a centre pill.
+  const islands = !vertical && (settings?.barIslands ?? false);
+  const full = !vertical && ((settings?.fullWidth ?? false) || islands);
+  usePillTimerEnd(!isExtraDock);
   const presenting = usePresenting();
   const meeting = useMeeting();
-  const edgeGap = useHub((s) => s.dockLayout?.edgeMargin) ?? (full ? 0 : settings?.dockOffset ?? 10);
+  const edgeGap = useHub((s) => s.dockLayout?.edgeMargin) ?? (full && !islands ? 0 : settings?.dockOffset ?? 10);
   const [rawLayout, setLayout] = useState<LayoutItem[] | null>(null);
   // Full-width bar: the strip shows zone order (left, middle, right), so drag-reorder, the context menu and persist
   // all work on that same order; a reorder then saves the layout zone-sorted.
@@ -229,9 +256,11 @@ export function DockContainer() {
   }, [barContext]);
   // Full bar: the tiles whose size `fitBar` decides, in bar order. The left zone (apps, search) keeps its sizes.
   const fitTiles = useMemo<FitTile[]>(
-    () =>
-      full
-        ? (layout ?? []).flatMap((it) => {
+    () => [
+      // First of the middle: the last to give room.
+      ...(islands ? [{ id: PILL_ID, zone: 2, want: "2x1", fixed: false, sizes: ["1x1", "2x1"] } satisfies FitTile] : []),
+      ...(full
+        ? (layout ?? []).flatMap((it): FitTile[] => {
             const def = getWidget(it.widgetId);
             const want = spanIn(it, barContext);
             const zone = zoneOrder(it.widgetId);
@@ -239,8 +268,9 @@ export function DockContainer() {
             const top = def.growTo ?? def.sizes[def.sizes.length - 1];
             return [{ id: it.instanceId, zone, want, fixed: !!it.always, sizes: def.sizes, growTo: top === "auto" ? undefined : top }];
           })
-        : [],
-    [layout, full, barContext],
+        : []),
+    ],
+    [layout, full, islands, barContext],
   );
   const [drag, setDrag] = useState<Drag | null>(null);
   const [instant, setInstant] = useState(false);
@@ -297,15 +327,18 @@ export function DockContainer() {
   const magnifying = useRef(false);
   const headroomOff = useRef<(() => void) | null>(null);
   // Refs, not state: the hover animation starting and settling must not render the whole bar.
+  // Islands: as wide as the screen, it would take the clicks between them, and their icons never grow past the capsule.
+  const isleStyle = useRef(islands);
+  isleStyle.current = islands;
   const syncHeadroom = () => {
     const el = headroomRef.current;
-    if (el && magnifying.current && !getHub().fullscreen) headroomOff.current ??= registerHitElement(el);
+    if (el && magnifying.current && !isleStyle.current && !getHub().fullscreen) headroomOff.current ??= registerHitElement(el);
     else {
       headroomOff.current?.();
       headroomOff.current = null;
     }
   };
-  useEffect(syncHeadroom, [fullscreen]);
+  useEffect(syncHeadroom, [fullscreen, islands]);
   useEffect(
     () => () => {
       headroomOff.current?.();
@@ -317,6 +350,11 @@ export function DockContainer() {
   // Full bar: the middle zone is centred on the screen, like the Windows 11 taskbar, not between the left and right
   // zones (it moved whenever an app or tray icon came or went). The shorter side's spacer takes the difference.
   const [centerShift, setCenterShift] = useState(0);
+  /** Islands: how many middle widgets stand before the pill. */
+  const [split, setSplit] = useState<number | null>(null);
+  const rightRef = useRef<HTMLDivElement | null>(null);
+  /** Islands: the blur behind them follows the capsules. */
+  const moveSurfaces = useRef<() => void>(() => undefined);
   // Every tile's size on this screen (`fitBar`). With room to spare the automatic tiles grow. Too crowded (Richard,
   // 2026-12-09: « too much in the center, the right side is bleeding ») they give that back, then (« bottom right can be
   // compromised to no claude light and battery no curve, but that's it ») the right zone drops those two (`compact`),
@@ -352,7 +390,20 @@ export function DockContainer() {
       if (zone === "0") leftEdge = Math.max(leftEdge, atRest(box.right));
       else if (zone === "4") rightEdge = Math.min(rightEdge, atRest(box.left));
     }
-    const lean = window.innerWidth - rightEdge - leftEdge;
+    // Islands: the whole row is packed, and the pill is what stands in the middle of the screen.
+    const pillBox = islands ? itemRefs.current.get(PILL_ID)?.getBoundingClientRect() : undefined;
+    let lean = window.innerWidth - rightEdge - leftEdge;
+    if (pillBox && spareBefore.current && spareAfter.current) {
+      const at = atRest(pillBox.left + pillBox.width / 2);
+      const room = spareBefore.current.offsetWidth + spareAfter.current.offsetWidth;
+      // From the pill to where the spare room begins on each side, whichever way the bar reads.
+      const [first, last] = [spareBefore.current.getBoundingClientRect(), spareAfter.current.getBoundingClientRect()];
+      const before = Math.abs(at - atRest(isRtl() ? first.left : first.right));
+      const after = Math.abs(atRest(isRtl() ? last.right : last.left) - at);
+      lean = clamp(after - before, -room, room);
+    }
+    /** Fixed frame around what the two extras give and take. */
+    const roomFor = (s: HTMLElement) => (islands ? (pill?.clientWidth ?? 0) - (rightRef.current?.offsetWidth ?? 0) : s.clientWidth);
     const shift = Math.round(lean);
     // Re-centring puts the middle back where it was before the layout moved it aside: nothing to glide, unless a
     // glide that began in this same frame still shows the old places.
@@ -374,7 +425,7 @@ export function DockContainer() {
       const widthOf = (id: string, s: Size) => widths.current.get(`${id} ${s}`) ?? spanWidth(s, SIZES[settings?.size ?? "medium"]);
       if (compact) {
         const at = compactAt.current;
-        if (at) extras.current = at.window === window.innerWidth ? Math.max(0, strip.clientWidth - at.strip) : 0;
+        if (at) extras.current = at.window === window.innerWidth ? Math.max(0, roomFor(strip) - at.strip) : 0;
         compactAt.current = null;
         const own = shown.reduce((n, t) => n + widthOf(t.id, now.get(t.id)!) - widthOf(t.id, t.want), free);
         if (own >= extras.current + BACK) {
@@ -386,21 +437,46 @@ export function DockContainer() {
       let next = fitBar(shown, { free, now }, widthOf, now, settings?.growWidgets !== false);
       if (!compact && shown.some((t) => next.get(t.id)! < t.want)) {
         // The right zone's two extras go first; what is still missing after that shows in the next measure.
-        compactAt.current = { strip: strip.clientWidth, window: window.innerWidth };
+        compactAt.current = { strip: roomFor(strip), window: window.innerWidth };
         setCompact(true);
         next = new Map(shown.map((t) => [t.id, t.want]));
       } else if (!compact && free < 0 && shown.every((t) => now.get(t.id)! <= t.want)) {
-        compactAt.current = { strip: strip.clientWidth, window: window.innerWidth };
+        compactAt.current = { strip: roomFor(strip), window: window.innerWidth };
         setCompact(true);
+      }
+      if (islands && sameFit(fit, next)) {
+        const wide = (zone: string) => [...itemRefs.current.values()].reduce((n, el) => (el.dataset.zone === zone && el.dataset.instance !== PILL_ID && el.offsetWidth > 0 ? n + el.offsetWidth + ISLE_GAP : n), 0);
+        const middle = (layout ?? []).flatMap((it) => {
+          const el = itemRefs.current.get(it.instanceId);
+          return el?.dataset.zone === "2" ? [el.offsetWidth > 0 ? el.offsetWidth + ISLE_GAP : 0] : [];
+        });
+        const start = pill?.querySelector<HTMLElement>('[data-island="start"]')?.offsetWidth ?? 0;
+        // What of the strip can be seen: its padding is room for gliding, not for tiles.
+        const visible = strip.scrollWidth - strip.clientWidth > 1 ? strip.clientWidth : Infinity;
+        const at = splitMiddle(start + ISLE_GAP + wide("0"), (rightRef.current?.offsetWidth ?? 0) + ISLE_GAP, middle, split, visible - wide("0") - (itemRefs.current.get(PILL_ID)?.offsetWidth ?? 0) - EDGE_FADE);
+        if (at !== split) {
+          rememberPlaces();
+          setSplit(at);
+        }
       }
       if (!sameFit(fit, next) && (!recentred || gliding())) rememberPlaces();
       setFit((prev) => (sameFit(prev, next) ? prev : next));
     }
     if (recentred && gliding()) rememberPlaces();
+    // An island moves without changing size, which nothing else reports.
+    if (islands) {
+      if (recentred) rememberPlaces();
+      scheduleHitFlush();
+      moveSurfaces.current();
+    }
     setCenterShift((prev) => (Math.abs(prev - shift) > 1 ? shift : prev));
   };
   // Tiles that change size or place glide there.
-  useLayoutEffect(() => glideFromPlaces(), [fit, compact, centerShift]);
+  useLayoutEffect(() => {
+    glideFromPlaces();
+    moveSurfaces.current();
+    if (islands) scheduleHitFlush();
+  }, [fit, compact, centerShift, split]);
   // The bar comes back over the edge: its tiles follow in a wave from the pointer.
   const wasAway = useRef(fullscreen);
   useEffect(() => {
@@ -428,6 +504,8 @@ export function DockContainer() {
     const w = watched.current;
     if (!w) return;
     const tiles = new Set<Element>(itemRefs.current.values());
+    // Islands: the strip is only as wide as its tiles, so what stands beside it says itself when it changes.
+    if (islands) for (const el of [rightRef.current, pillRef.current?.querySelector('[data-island="start"]')]) if (el) tiles.add(el);
     if (tiles.size === w.tiles.size && [...tiles].every((el) => w.tiles.has(el))) return;
     for (const el of w.tiles) if (!tiles.has(el)) w.ro.unobserve(el);
     for (const el of tiles) if (!w.tiles.has(el)) w.ro.observe(el);
@@ -438,26 +516,69 @@ export function DockContainer() {
   const dragging = drag !== null;
   useEffect(() => {
     if (full) measureRef.current();
-  }, [full, fitTiles, fit, compact, dragging, settings?.growWidgets]);
+  }, [full, islands, fitTiles, fit, compact, split, dragging, settings?.growWidgets]);
   const pending = useRef<Pending | null>(null);
   const finishRef = useRef<(e?: { pointerId: number; screenX: number; screenY: number }) => void>(() => undefined);
   const scrollTarget = useRef<number | null>(null);
   const scrollAnim = useRef(0);
 
-  useHitRegion(pillRef, !fullscreen);
+  useHitRegion(pillRef, !fullscreen && !islands);
+  // Islands: each capsule by itself, and the strip of screen under it. What lies between them belongs to the windows below.
+  const isleHits = useRef(new Map<HTMLElement, () => void>());
+  useEffect(() => {
+    const now = new Set(islands && !fullscreen ? pillRef.current?.querySelectorAll<HTMLElement>("[data-island], .lb-isle-foot, .lb-desktop-strip") : []);
+    for (const [el, off] of isleHits.current) {
+      if (now.has(el)) continue;
+      off();
+      isleHits.current.delete(el);
+    }
+    for (const el of now) if (!isleHits.current.has(el)) isleHits.current.set(el, registerHitElement(el));
+  });
+  useEffect(
+    () => () => {
+      for (const off of isleHits.current.values()) off();
+      isleHits.current.clear();
+    },
+    [],
+  );
+  // The strip under an island is the island: a press there goes to what is straight above (below, on a top bar).
+  useEffect(() => {
+    if (!islands) return;
+    const pass = (e: MouseEvent) => {
+      const foot = (e.target as Element | null)?.closest?.(".lb-isle-foot");
+      const isle = foot?.parentElement?.getBoundingClientRect();
+      if (!isle) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const y = isle.top + isle.height / 2;
+      const hit = document.elementsFromPoint(e.clientX, y).find((el) => foot!.parentElement!.contains(el) && !el.matches(".lb-isle-bg, .lb-isle-foot"));
+      // Pointer events keep their true place: a drag is told from a click by how far the next, real move is from here.
+      const pointer = e instanceof PointerEvent && e.type.startsWith("pointer");
+      const copy = { bubbles: true, cancelable: true, composed: true, clientX: e.clientX, clientY: pointer ? e.clientY : y, screenX: e.screenX, screenY: e.screenY, button: e.button, buttons: e.buttons, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey };
+      hit?.dispatchEvent(pointer ? new PointerEvent(e.type, { ...copy, pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: e.isPrimary }) : new MouseEvent(e.type, copy));
+    };
+    const kinds = ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "auxclick", "contextmenu"] as const;
+    for (const k of kinds) window.addEventListener(k, pass, true);
+    return () => {
+      for (const k of kinds) window.removeEventListener(k, pass, true);
+    };
+  }, [islands]);
 
   const theme = THEMES[settings?.theme ?? "liquid-glass"] ?? THEMES["liquid-glass"];
   const size = SIZES[settings?.size ?? "medium"];
   // Mode Clear: no bar surface (and no glass capture), every widget floats in its own capsule.
-  const clear = settings?.clearMode ?? false;
+  const clear = !islands && (settings?.clearMode ?? false);
   // « Effet de bulle »: solid themes also run the shader (over a flat colour) so their capsule can swell.
   const bulgeOn = settings?.glassBulge ?? true;
   // Fully transparent: no shader at all (it would paint a capsule), so no capture and no bulge either.
-  const glass = !clear && theme.id !== "transparent" && theme.id !== "windows-dark" && (theme.usesGlassShader || bulgeOn);
+  // Islands have no single capsule to swell: the shader only blurs, cut to their shapes, and solid themes need none.
+  // Mode Clear stops the desktop capture (`uses_glass_capture`), in every style.
+  const glassWanted = !(settings?.clearMode ?? false) && theme.id !== "transparent" && theme.id !== "windows-dark" && (theme.usesGlassShader || (bulgeOn && !islands));
   // Extra docks paint the theme's surface unless « Verre liquide sur tous les écrans » gives them their own capture.
   // Snapshot mode (« Visible dans les captures ») has none for them (extra_loop): waiting for a frame left them on the
   // CSS fallback, without the shader and its bulge.
   const liveHere = !isExtraDock || ((settings?.glassAllMonitors ?? false) && !(settings?.captureVisible ?? false));
+  const glass = glassWanted && (liveHere || !islands);
   const solid = theme.usesGlassShader && liveHere ? undefined : theme.surface;
   const music = useAmbientColors(settings?.musicAmbiance ?? false);
   // Pure OLED Black and the app-icon themes: the shader keeps the bulge but paints the bar flat in theme.surface
@@ -473,16 +594,19 @@ export function DockContainer() {
     const preset = frostPreset(settings?.theme, settings?.glassFrostLevel);
     const pure = flat ? { rim: 0, pure: 1 } : {};
     // « Contour » off: no specular rim line round the glass either.
-    const rim = settings?.barOutline === false ? { rim: 0 } : {};
+    const rim = settings?.barOutline === false || islands ? { rim: 0 } : {};
     return { ...preset, refraction: preset.refraction * refraction, ...pure, ...rim };
-  }, [settings?.theme, settings?.glassFrostLevel, refraction, flat, settings?.barOutline]);
+  }, [settings?.theme, settings?.glassFrostLevel, refraction, flat, settings?.barOutline, islands]);
   // Settings › Apparence dial; cards stay concentric (radius − padding − 1, never below 8).
   // Never rounder than a full capsule: the SDF and the concentric cards both assume r <= height / 2.
-  const dockRadius = full ? 0 : Math.min(settings?.dockRadius ?? size.radius, size.height / 2);
+  // The islands are a little lower than the pill in the middle.
+  const isleInset = ISLE_INSET[size.id] ?? 3;
+  const isleHeight = size.height - 2 * isleInset;
+  const dockRadius = islands ? Math.min(settings?.dockRadius ?? isleHeight / 2, isleHeight / 2) : full ? 0 : Math.min(settings?.dockRadius ?? size.radius, size.height / 2);
   // Popovers and menus are portalled to <body>: the corner style follows the bar through the root.
   useEffect(() => {
-    document.documentElement.dataset.bar = full ? "full" : "float";
-  }, [full]);
+    document.documentElement.dataset.bar = full && !islands ? "full" : "float";
+  }, [full, islands]);
   // Build 121: the quiet bar (on unless switched off in Settings, Bar).
   useEffect(() => {
     if (settings?.quietBar === false) delete document.documentElement.dataset.quiet;
@@ -524,8 +648,9 @@ export function DockContainer() {
   // Full bar, once per machine: separate volume / battery / network tiles become the one combined
   // status button (Windows 11's quick-settings button), placed where the first of them was. A layout
   // that already has it, or a user who re-adds a separate tile later, is left alone.
+  // Not in Islands: trying a style must not change the saved layout.
   useEffect(() => {
-    if (!full || vertical || !rawLayout) return;
+    if (!full || islands || vertical || !rawLayout) return;
     const FLAG = "lucent.migrated.statusGroup";
     try {
       if (localStorage.getItem(FLAG)) return;
@@ -543,12 +668,12 @@ export function DockContainer() {
       return [{ instanceId: `status-${Date.now().toString(36)}`, widgetId: "status", span: "1x1" } as LayoutItem];
     });
     persist(next);
-  }, [full, vertical, rawLayout, persist]);
+  }, [full, islands, vertical, rawLayout, persist]);
 
   // Sticky notes (build 111), asked for by Richard: added once to an existing full bar, just before the right-hand
   // cluster (requested features ship on, existing layout included). Removing it later is respected.
   useEffect(() => {
-    if (!full || vertical || !rawLayout) return;
+    if (!full || islands || vertical || !rawLayout) return;
     const FLAG = "lucent.migrated.stickyWidget";
     try {
       if (localStorage.getItem(FLAG)) return;
@@ -560,7 +685,7 @@ export function DockContainer() {
     const item = { instanceId: `sticky-${Date.now().toString(36)}`, widgetId: "sticky", span: "1x1" } as LayoutItem;
     const at = rawLayout.findIndex((i) => RIGHT_ZONE.has(i.widgetId));
     persist(at < 0 ? [...rawLayout, item] : [...rawLayout.slice(0, at), item, ...rawLayout.slice(at)]);
-  }, [full, vertical, rawLayout, persist]);
+  }, [full, islands, vertical, rawLayout, persist]);
 
   // ------------------------------------------------------------ liquid glass capture rect
 
@@ -700,9 +825,17 @@ export function DockContainer() {
       if (tearable && p.itemId) {
         setDrag({ kind: "tear", id: p.itemId, dx, dy, x: e.clientX, y: e.clientY });
       } else if (horizontal && p.itemId) {
-        const rects = layout.map((it) => itemRefs.current.get(it.instanceId)?.getBoundingClientRect() ?? new DOMRect());
-        const from = layout.findIndex((it) => it.instanceId === p.itemId);
-        setDrag({ kind: "reorder", id: p.itemId, from, to: from, dx, rects, settling: false });
+        const shown = layout.flatMap((it) => {
+          const rect = itemRefs.current.get(it.instanceId)?.getBoundingClientRect();
+          return rect && rect.width > 0 ? [{ id: it.instanceId, rect }] : [];
+        });
+        const from = shown.findIndex((it) => it.id === p.itemId);
+        if (from < 0) {
+          p.release();
+          pending.current = null;
+          return;
+        }
+        setDrag({ kind: "reorder", id: p.itemId, ids: shown.map((it) => it.id), from, to: from, dx, rects: shown.map((it) => it.rect), settling: false });
       } else if (vertical) {
         setDrag({ kind: "snap", dy, screenY: e.screenY });
       } else {
@@ -762,19 +895,23 @@ export function DockContainer() {
       return;
     }
     if (current?.kind === "reorder" && layout) {
-      const { from, to, rects } = current;
+      const { ids, from, to, rects } = current;
       const width = rects[from].width;
       // Moving toward the screen's right: the item ends flush with the target's right edge.
       const rightward = isRtl() ? to < from : to > from;
       const finalLeft = to === from ? rects[from].left : rightward ? rects[to].right - width : rects[to].left;
       setDrag({ ...current, dx: finalLeft - rects[from].left, settling: true });
       window.setTimeout(() => {
+        // Only the shown tiles change places; the others keep their slot.
+        const slots = ids.map((id) => layout.findIndex((it) => it.instanceId === id));
+        const items = slots.map((i) => layout[i]);
+        const [moved] = items.splice(from, 1);
+        items.splice(to, 0, moved);
         const next = [...layout];
-        const [moved] = next.splice(from, 1);
-        next.splice(to, 0, moved);
+        slots.forEach((slot, i) => (next[slot] = items[i]));
         setInstant(true);
         setDrag(null);
-        if (from !== to) persist(next);
+        if (from !== to && !slots.includes(-1)) persist(next);
         requestAnimationFrame(() => requestAnimationFrame(() => setInstant(false)));
         p.release?.();
       }, 190);
@@ -785,7 +922,7 @@ export function DockContainer() {
   };
   finishRef.current = finishPointer;
 
-  const itemStyle = (index: number, id: string): CSSProperties => {
+  const itemStyle = (id: string): CSSProperties => {
     // The tile stays in place, faded: the bar's scroller would clip it once out; the ghost below follows the cursor.
     if (drag?.kind === "tear" && id === drag.id) return { opacity: 0.35, transition: "opacity 120ms ease" };
     if (!drag || drag.kind !== "reorder") return { transition: instant ? "none" : SPRING };
@@ -798,6 +935,7 @@ export function DockContainer() {
       };
     }
     // Neighbours make room toward the dragged item's old slot: leftward in LTR, rightward in RTL.
+    const index = drag.ids.indexOf(id);
     const shift = (drag.rects[drag.from].width + size.gap) * (isRtl() ? -1 : 1);
     let offset = 0;
     if (drag.from < drag.to && index > drag.from && index <= drag.to) offset = -shift;
@@ -892,6 +1030,21 @@ export function DockContainer() {
           onSelect: () => void patchSettings((s) => ({ ...s, theme: id })),
         })),
       },
+      ...(vertical
+        ? []
+        : [
+            {
+              id: "bar-style",
+              label: t("settings.barStyle"),
+              icon: AppWindow,
+              submenu: BAR_STYLES.map((id) => ({
+                id: `bar-${id}`,
+                label: barStyleName(id, t),
+                checked: barStyle(settings) === id,
+                onSelect: () => void patchSettings((x) => withBarStyle(x, id)),
+              })),
+            } satisfies MenuItem,
+          ]),
       {
         id: "dock-size",
         label: t("menu.size"),
@@ -932,7 +1085,7 @@ export function DockContainer() {
               label: "Bar extras",
               icon: Sparkles,
               submenu: [
-                { id: "extra-timeline", label: "Day timeline", checked: settings?.barTimeline !== false, onSelect: () => void patchSettings((s) => ({ ...s, barTimeline: s.barTimeline === false })) },
+                ...(islands ? [] : [{ id: "extra-timeline", label: "Day timeline", checked: settings?.barTimeline !== false, onSelect: () => void patchSettings((s) => ({ ...s, barTimeline: s.barTimeline === false })) }]),
                 { id: "extra-glow", label: "Edge glow", checked: settings?.edgeGlow !== false, onSelect: () => void patchSettings((s) => ({ ...s, edgeGlow: s.edgeGlow === false })) },
                 { id: "context-auto", label: `Context: automatic (now ${barContext === "desk" ? "desk" : "away"})`, separatorBefore: true, checked: (settings?.barContext ?? "auto") === "auto", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "auto" })) },
                 { id: "context-desk", label: "Context: at the desk", checked: settings?.barContext === "desk", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "desk" })) },
@@ -996,22 +1149,61 @@ export function DockContainer() {
   // « Windows 11 dark »: the real taskbar acrylic (DWM, behind the bar) follows the capsule; none otherwise.
   const [acrylicDeferred, setAcrylicDeferred] = useState(false);
   const acrylic = theme.id === "windows-dark" && !clear && !hidden && settings?.acrylicBackdrop !== false;
+  // Islands: a tile dragged along the bar takes its surface with it. The shader's cut follows each frame; the acrylic
+  // window does not (a new region per frame), so it is put away and the tiles are plain dark meanwhile.
+  const reordering = useRef(false);
+  reordering.current = islands && drag?.kind === "reorder";
+  const acrylicShown = acrylic && !reordering.current;
+  useLayoutEffect(() => {
+    if (islands) moveSurfaces.current();
+  }, [islands, drag]);
+  // Islands: the shader's picture is cut to the capsules, also while they glide.
   useEffect(() => {
     const pill = pillRef.current;
-    if (!acrylic || !pill) {
-      void ipc.setBarBackdrop(null, window.innerWidth, 0).catch(() => undefined);
+    if (!islands || !glass || !pill) return;
+    let frame = 0;
+    let last = "";
+    const cut = () => {
+      frame = 0;
+      const canvas = pill.querySelector<HTMLElement>(":scope > canvas");
+      const scale = new DOMMatrixReadOnly(getComputedStyle(pill).transform).a || 1;
+      if (!canvas) return;
+      const c = canvas.getBoundingClientRect();
+      const boxes = isleBoxes(pill).map((b) => ({ x: (b.x - c.x) / scale, y: (b.y - c.y) / scale, w: b.w / scale, h: b.h / scale }));
+      const next = isleClip(boxes, (b) => Math.min(dockRadius + (b.h > isleHeight + 1 ? isleInset : 0), b.h / 2), 0, 0);
+      if (next !== last) canvas.style.clipPath = last = next;
+      if (gliding() || reordering.current) frame = requestAnimationFrame(cut);
+    };
+    const ask = () => void (frame ||= requestAnimationFrame(cut));
+    moveSurfaces.current = ask;
+    cut();
+    const strip = scrollRef.current;
+    strip?.addEventListener("scroll", ask, { passive: true });
+    pill.addEventListener("transitionend", ask);
+    return () => {
+      cancelAnimationFrame(frame);
+      moveSurfaces.current = () => undefined;
+      strip?.removeEventListener("scroll", ask);
+      pill.removeEventListener("transitionend", ask);
+      pill.querySelector<HTMLElement>(":scope > canvas")?.style.removeProperty("clip-path");
+    };
+  }, [islands, glass, dockRadius, isleHeight, isleInset]);
+  useEffect(() => {
+    const pill = pillRef.current;
+    if (!acrylicShown || !pill) {
+      void ipc.setBarBackdrop([], window.innerWidth, 0).catch(() => undefined);
       return;
     }
     let last = "";
     const send = () => {
       if (document.hidden) return;
       const r = pill.getBoundingClientRect();
-      const rect: [number, number, number, number] = [r.left, r.top, r.width, r.height];
-      const key = JSON.stringify([rect, window.innerWidth, dockRadius]);
+      const rects: HitRect[] = islands ? isleBoxes(pill).map((b) => [b.x + 1, b.y + 1, b.w - 2, b.h - 2]) : [[r.left, r.top, r.width, r.height]];
+      const key = JSON.stringify([rects, window.innerWidth, dockRadius]);
       if (key === last) return;
       last = key;
       void ipc
-        .setBarBackdrop(rect, window.innerWidth, dockRadius)
+        .setBarBackdrop(rects, window.innerWidth, islands ? Math.max(0, dockRadius - 1) : dockRadius)
         .then((applied) => {
           // Put off (Windows settling): ask again on the next tick, plain dark bar meanwhile.
           if (!applied) last = "";
@@ -1022,6 +1214,17 @@ export function DockContainer() {
     const ro = new ResizeObserver(send);
     ro.observe(pill);
     window.addEventListener("resize", send);
+    // Islands move one by one; a window region is not worth cutting again for every step of a scroll.
+    let soon = 0;
+    const later = () => {
+      window.clearTimeout(soon);
+      soon = window.setTimeout(send, 60);
+    };
+    const strip = scrollRef.current;
+    if (islands) {
+      moveSurfaces.current = later;
+      strip?.addEventListener("scroll", later, { passive: true });
+    }
     // Transitions (size, position) that no observer reports.
     const tick = window.setInterval(() => !getHub().away && send(), 1000);
     send();
@@ -1029,9 +1232,14 @@ export function DockContainer() {
       ro.disconnect();
       window.removeEventListener("resize", send);
       window.clearInterval(tick);
-      void ipc.setBarBackdrop(null, window.innerWidth, 0).catch(() => undefined);
+      window.clearTimeout(soon);
+      if (islands) {
+        moveSurfaces.current = () => undefined;
+        strip?.removeEventListener("scroll", later);
+      }
+      void ipc.setBarBackdrop([], window.innerWidth, 0).catch(() => undefined);
     };
-  }, [acrylic, dockRadius]);
+  }, [acrylicShown, dockRadius, islands]);
   // The acrylic is held back while Windows settles after an unlock or a monitor change: a plain dark bar meanwhile.
   const [acrylicHeld, setAcrylicHeld] = useState(false);
   useEffect(() => {
@@ -1041,12 +1249,12 @@ export function DockContainer() {
   }, []);
   const snapDy = drag?.kind === "snap" ? drag.dy : 0;
   const ambientVars = Object.fromEntries([0, 1, 2].map((i) => [`--lb-amb-${i + 1}`, ambient[i] ?? ambient[0] ?? "transparent"]));
-  const timelineStrip = full && !vertical && settings?.barTimeline !== false;
+  const timelineStrip = full && !islands && !vertical && settings?.barTimeline !== false;
   const pillStyle: CSSProperties = {
     ...ambientVars,
     ["--lb-radius" as string]: `${dockRadius}px`,
     // Full-width bar: Windows 11 metrics (flush bar, 6 px tiles); floating dock: concentric with its radius.
-    ["--lb-card-radius" as string]: full ? "6px" : `${concentric(dockRadius, size.padding)}px`,
+    ["--lb-card-radius" as string]: islands ? `${Math.max(6, dockRadius - size.padding + isleInset)}px` : full ? "6px" : `${concentric(dockRadius, size.padding)}px`,
     // Side dock: 25 % thicker than the preset (square tiles and icons grow with it; Large = 72.5 px, inside
     // the backend's 80 px VERTICAL_THICKNESS column).
     // Full-width bar: Windows' own icon sizes (FULL_BAR_ICON) in buttons 20 px wider, the same 4 px gap between
@@ -1054,9 +1262,10 @@ export function DockContainer() {
     ...(full && !vertical && {
       ["--lb-icon" as string]: `${FULL_BAR_ICON[size.id] ?? Math.round(size.height / 2)}px`,
       ["--lb-app-slot" as string]: "calc(var(--lb-icon) + 20px)",
-      ["--lb-gap" as string]: "4px",
+      ["--lb-gap" as string]: islands ? `${ISLE_GAP}px` : "4px",
       ["--lb-padding-x" as string]: "8px",
     }),
+    ...(islands && { ["--lb-isle-inset" as string]: `${isleInset - size.padding}px`, ["--lb-isle-more" as string]: `${isleInset}px`, ["--lb-isle-gap" as string]: `${edgeGap}px` }),
     // The day timeline's own strip on the screen-centre side (TIMELINE_STRIP in settings.rs): the bar is that much
     // taller and the icon row keeps equal margins below it.
     ...(timelineStrip && {
@@ -1100,15 +1309,33 @@ export function DockContainer() {
     backdropFilter: theme.usesGlassShader ? "none" : undefined,
   };
 
+  // Islands: the strip under each one, down to the screen edge, is inside the scroller too.
+  const footRoom = islands ? Math.max(MAG_HEADROOM, edgeGap + size.padding) : MAG_HEADROOM;
   const snapTarget = drag?.kind === "snap" && Math.abs(drag.dy) > 40 ? edgeForScreenY(drag.screenY) : null;
 
-  // The bar's tiles; on the full bar the right zone renders outside the scroller (below), so it never scrolls or clips.
-  const tiles = (layout ?? []).flatMap((item, index) => {
+  // Islands: the middle widgets stand on both sides of the pill (order 2).
+  const onBar = (item: LayoutItem) => {
     const def = getWidget(item.widgetId);
-    if (!def || settings?.disabledModules?.includes(def.id)) return [];
-    if (!shownIn(item, barContext)) return [];
+    if (!def || settings?.disabledModules?.includes(def.id)) return false;
+    if (!shownIn(item, barContext)) return false;
     // Crowded full bar: the session dots are the one right-zone widget that steps aside.
-    if (full && compact && item.widgetId === "claude-sessions") return [];
+    if (full && compact && item.widgetId === "claude-sessions") return false;
+    // Islands: the pill in the middle is the Now tile.
+    return !(islands && item.widgetId === "now");
+  };
+  /** Whether the session dots belong on this bar now (a crowded one leaves them out, `compact`). */
+  const sessionsTile = (layout ?? []).some((l) => l.widgetId === "claude-sessions" && shownIn(l, barContext)) && !settings?.disabledModules?.includes("claude-sessions");
+  const middleIds = (layout ?? []).filter((l) => zoneOrder(l.widgetId) === 2 && onBar(l)).map((l) => l.instanceId);
+  const orderOf = (item: LayoutItem) => {
+    const zone = zoneOrder(item.widgetId);
+    if (!islands || zone !== 2) return zone;
+    const at = middleIds.indexOf(item.instanceId);
+    return at >= 0 && at < (split ?? 0) ? 1 : 3;
+  };
+  // The bar's tiles; on the full bar the right zone renders outside the scroller (below), so it never scrolls or clips.
+  const tiles = (layout ?? []).flatMap((item) => {
+    const def = getWidget(item.widgetId);
+    if (!def || !onBar(item)) return [];
     // Side dock: every tile at 1x1; widgets that only exist wide stay in the layout but are not shown.
     const own = spanIn(item, barContext);
     const fitted = full && !item.always ? fit.get(item.instanceId) : undefined;
@@ -1122,14 +1349,16 @@ export function DockContainer() {
         data-widget={item.widgetId}
         data-size={span}
         data-zone={full ? zoneOrder(item.widgetId) : undefined}
+        data-island={islands && zoneOrder(item.widgetId) !== 4 ? item.widgetId : undefined}
         data-sensitive={SENSITIVE_WIDGETS.has(item.widgetId) ? "" : undefined}
         ref={(el) => {
           if (el) itemRefs.current.set(item.instanceId, el);
           else itemRefs.current.delete(item.instanceId);
         }}
         className={`relative flex shrink-0 items-center ${vertical ? "w-full justify-center" : "h-full"}`}
-        style={full ? { ...itemStyle(index, item.instanceId), order: zoneOrder(item.widgetId) } : itemStyle(index, item.instanceId)}
+        style={full ? { ...itemStyle(item.instanceId), order: orderOf(item) } : itemStyle(item.instanceId)}
       >
+        {islands && zoneOrder(item.widgetId) !== 4 && <IsleSurface />}
         <BarZoneProvider value={full ? zoneOrder(item.widgetId) : null}>
           <WidgetBoundary span={span}>
             <Component instance={item} span={span} />
@@ -1159,9 +1388,10 @@ export function DockContainer() {
     >
       <div
         ref={pillRef}
-        className={`lb-pill pointer-events-auto relative flex items-center${vertical ? " flex-col" : ""}${clear ? " lb-clear" : ""}${acrylic && (acrylicHeld || acrylicDeferred) ? " lb-acrylic-held" : ""}`}
+        className={`lb-pill pointer-events-auto relative flex items-center${vertical ? " flex-col" : ""}${clear ? " lb-clear" : ""}${acrylic && (acrylicHeld || acrylicDeferred || !acrylicShown) ? " lb-acrylic-held" : ""}`}
         data-orient={vertical ? "vertical" : undefined}
         data-full={full ? position : undefined}
+        data-isles={islands ? (glass && glassActive ? "glass" : acrylic ? "acrylic" : "solid") : undefined}
         data-outline={settings?.barOutline === false ? "off" : undefined}
         data-ambient={ambient.length > 0 ? "on" : "off"}
         data-glass={glass && glassActive ? (solid ? "solid" : "live") : undefined}
@@ -1180,14 +1410,14 @@ export function DockContainer() {
             frost={frost}
             ambient={flat ? GLASS_TINTS.clear : solid ? music : ambient}
             tintFill={music.length > 0 ? 0 : 1}
-            bulge={bulgeOn}
+            bulge={bulgeOn && !islands}
             solid={solid}
             onActiveChange={setGlassActive}
           />
         )}
         {/* Ambiance Musique: diffuse cover-tinted light inside the bar (fades out with no music). */}
         <div aria-hidden className="lb-ambient" />
-        {full && !vertical && <BarEdge position={position} />}
+        {full && !islands && <BarEdge position={position} />}
         {full && !vertical && <DropVerbs />}
         <div
           ref={headroomRef}
@@ -1197,21 +1427,63 @@ export function DockContainer() {
           // nothing of ours is drawn and a maximized browser keeps its video controls.
           style={{ [position]: 0, [INNER_SIDE[position]]: -MAG_HEADROOM }}
         />
-        <WindowsButton />
+        {islands ? (
+          <>
+            <div ref={spareBefore} aria-hidden className="lb-isle-spare" style={{ flexBasis: Math.max(0, centerShift) }} />
+            <div data-island="start" className="relative flex h-full shrink-0 items-center">
+              <IsleSurface />
+              <WindowsButton />
+            </div>
+          </>
+        ) : (
+          <WindowsButton />
+        )}
         <LiveIsland position={position} />
         <div ref={magLabelRef} className="lb-mag-label" style={position === "bottom" ? { bottom: `calc(100% + ${MAG_HEADROOM}px)` } : { top: `calc(100% + ${MAG_HEADROOM}px)` }} />
         {/* Vertical headroom inside the horizontal scroller so magnified icons are not clipped. */}
         <div
           ref={scrollRef}
-          className={`lb-strip lb-noscroll relative flex items-center ${vertical ? "min-h-0 flex-col overflow-y-auto" : "min-w-0 overflow-x-auto"}${full ? " flex-1" : ""}`}
+          className={`lb-strip lb-noscroll relative flex items-center ${vertical ? "min-h-0 flex-col overflow-y-auto" : "min-w-0 overflow-x-auto"}${full && !islands ? " flex-1" : ""}`}
           style={
             vertical
               ? { gap: "var(--lb-gap)", width: `calc(100% + ${2 * MAG_HEADROOM}px)`, paddingInline: MAG_HEADROOM, marginInline: -MAG_HEADROOM }
-              : { gap: "var(--lb-gap)", height: `calc(100% + ${2 * MAG_HEADROOM}px)`, paddingBlock: MAG_HEADROOM, marginBlock: -MAG_HEADROOM }
+              : {
+                  gap: "var(--lb-gap)",
+                  height: `calc(100% + ${MAG_HEADROOM + footRoom}px)`,
+                  [position === "bottom" ? "paddingTop" : "paddingBottom"]: MAG_HEADROOM,
+                  [position === "bottom" ? "marginTop" : "marginBottom"]: -MAG_HEADROOM,
+                  [position === "bottom" ? "paddingBottom" : "paddingTop"]: footRoom,
+                  [position === "bottom" ? "marginBottom" : "marginTop"]: -footRoom,
+                  ...(islands && { overflowY: "hidden" }),
+                }
           }
         >
           {tiles.filter((t) => !full || t.zone !== 4).map((t) => t.node)}
-          {full && (
+          {islands && (
+            <div
+              key={PILL_ID}
+              data-instance={PILL_ID}
+              data-widget="now"
+              data-size={fit.get(PILL_ID) ?? "2x1"}
+              data-zone={2}
+              data-island="pill"
+              data-no-drag
+              ref={(el) => {
+                if (el) itemRefs.current.set(PILL_ID, el);
+                else itemRefs.current.delete(PILL_ID);
+              }}
+              className="relative flex h-full shrink-0 items-center"
+              style={{ order: 2 }}
+            >
+              <IsleSurface />
+              <BarZoneProvider value={2}>
+                <WidgetBoundary span={fit.get(PILL_ID) ?? "2x1"}>
+                  <CentrePill span={fit.get(PILL_ID) ?? "2x1"} hasMusicTile={(layout ?? []).some((l) => l.widgetId === "media" && shownIn(l, barContext)) && !settings?.disabledModules?.includes("media")} sessions={sessionsTile ? (compact ? "aside" : "tile") : "off"} />
+                </WidgetBoundary>
+              </BarZoneProvider>
+            </div>
+          )}
+          {full && !islands && (
             <>
               {/* Both grow by the same share from these bases, so the bases' difference is what centres the middle. */}
               <div ref={spareBefore} aria-hidden className="pointer-events-none h-full" style={{ order: 1, flex: `1 1 ${Math.max(0, centerShift)}px` }} />
@@ -1225,7 +1497,8 @@ export function DockContainer() {
           )}
         </div>
         {full && (presenting || rightTiles.length > 0 || updateShown) && (
-          <div className="relative flex h-full shrink-0 items-center" style={{ gap: "var(--lb-gap)", marginInlineStart: "var(--lb-gap)" }}>
+          <div ref={rightRef} data-island={islands ? "status" : undefined} className="relative flex h-full shrink-0 items-center" style={islands ? { gap: 4, marginInlineStart: ISLE_GAP } : { gap: "var(--lb-gap)", marginInlineStart: "var(--lb-gap)" }}>
+            {islands && <IsleSurface />}
             {updateShown && <UpdateChip />}
             {presenting && (
               <button
@@ -1240,6 +1513,7 @@ export function DockContainer() {
             <BarCompactProvider value={compact}>{rightTiles.map((t) => t.node)}</BarCompactProvider>
           </div>
         )}
+        {islands && <div ref={spareAfter} aria-hidden className="lb-isle-spare" style={{ flexBasis: Math.max(0, -centerShift) }} />}
         {/* Thin « show desktop » strip at the end of the bar (right / bottom), like Windows: Windows' own toggle, like Win+D. */}
         <button
           className="lb-desktop-strip lb-focus"

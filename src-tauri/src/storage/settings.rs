@@ -327,6 +327,10 @@ pub struct Settings {
     /// « Style de la barre : Pleine largeur »: a top / bottom dock spans its whole screen edge, flush with it (no offset),
     /// square corners, like the Windows taskbar. Side docks ignore it.
     pub full_width: bool,
+    /// Bar style « Islands » (build 243, Richard: « add it as a theme or style »): separate capsules around a centre
+    /// pill, laid out and reserving space like the full-width bar but off the edge by `dock_offset`. Wins over
+    /// `full_width`, which keeps its value for the way back. Side docks ignore it.
+    pub bar_islands: bool,
     /// « Contour » (every theme): the bar border, its inner lip, the tile rings and the glass rim. Off = no line at all.
     pub bar_outline: bool,
     /// Full bar: the day as a hairline along its inner edge, calendar events as segments, a tick for now
@@ -440,6 +444,7 @@ impl Default for Settings {
             window_overlap: "float".into(),
             dock_offset: DEFAULT_DOCK_OFFSET,
             full_width: false,
+            bar_islands: false,
             bar_outline: true,
             bar_timeline: true,
             edge_glow: true,
@@ -614,16 +619,26 @@ impl Settings {
 
     /// The bar's height: the size preset, plus the timeline strip on a full horizontal bar that shows it.
     pub fn bar_height(&self) -> f64 {
-        self.dock_height() + if self.full_bar() && self.bar_timeline { Self::TIMELINE_STRIP } else { 0.0 }
+        self.dock_height() + if self.full_bar() && !self.islands() && self.bar_timeline { Self::TIMELINE_STRIP } else { 0.0 }
     }
 
+    /// The bar uses its whole screen edge: full width, or islands spread along it.
     pub fn full_bar(&self) -> bool {
-        self.full_width && !matches!(self.position.as_str(), "left" | "right")
+        (self.full_width || self.bar_islands) && !matches!(self.position.as_str(), "left" | "right")
+    }
+
+    pub fn islands(&self) -> bool {
+        self.bar_islands && self.full_bar()
+    }
+
+    /// Room the reserved band leaves on the islands' inner side, so a maximized window does not touch them.
+    pub fn band_air(&self) -> f64 {
+        if self.islands() { self.dock_offset.min(6.0) } else { 0.0 }
     }
 
     /// The dock's distance from its screen edge, logical px: a full-width bar sits flush with it.
     pub fn edge_offset(&self) -> f64 {
-        if self.full_bar() { 0.0 } else { self.dock_offset }
+        if self.full_bar() && !self.islands() { 0.0 } else { self.dock_offset }
     }
 
     /// Dock bar height in logical pixels for the size preset.
@@ -734,6 +749,18 @@ mod tests {
         s.full_width = true;
         s.position = "left".into();
         assert_eq!(s.bar_height(), 48.0, "nor does a side bar");
+    }
+
+    #[test]
+    fn islands_take_the_whole_edge_but_float_off_it() {
+        let (s, _) = Settings::parse(r#"{"schema":8,"fullWidth":true,"position":"bottom","autoHideDock":false,"dockOffset":10}"#);
+        assert!(!s.islands(), "a settings document from before the style keeps its bar");
+        let (s, _) = Settings::parse(r#"{"schema":8,"fullWidth":true,"barIslands":true,"position":"bottom","size":"medium","autoHideDock":false,"dockOffset":10}"#);
+        assert!(s.islands() && s.full_bar() && s.reserves_space() && s.full_width);
+        assert_eq!((s.bar_height(), s.edge_offset(), s.band_air()), (48.0, 10.0, 6.0), "no timeline strip");
+        let (s, _) = Settings::parse(r#"{"schema":8,"barIslands":true,"position":"left","dockOffset":10}"#);
+        assert!(!s.islands() && !s.full_bar());
+        assert_eq!(s.band_air(), 0.0);
     }
 
     #[test]
