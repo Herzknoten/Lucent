@@ -11,7 +11,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AppWindow as AppWindowIcon, Clock, FolderOpen, Layers, LayoutGrid, OctagonX, Pin, PinOff, Plus, ShieldCheck, UserRound, VolumeX, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { Popover } from "../components/ui";
 import { WindowPreviewCard } from "../components/WindowPreviewCard";
@@ -20,7 +20,9 @@ import { useI18n } from "../i18n";
 import { canElevate, errorMessage, ipc, isExtraDock, subscribe } from "../lib/ipc";
 import { patchSettings, usePreview, useSettings } from "../lib/hooks";
 import { exeKey, moveId, orderApps, stepVolume } from "../lib/dockApps";
+import { glideFromPlaces, rememberPlaces } from "../lib/glide";
 import { pushDragCapture } from "../lib/hitRegions";
+import { motion, prefersReducedMotion } from "../lib/motion";
 import { isRtl } from "../lib/rtl";
 import type { AppAudio, AppEntry, BrowserProfile, RecentItem, WidgetProps } from "../types/lucent";
 
@@ -175,6 +177,7 @@ function AppButton(props: {
 }) {
   const { app, onError, onHoverStart, onHoverEnd, onDismissPreview, onChanged, dropTarget, dropCount, drag, dragStyle, digit = null } = props;
   const { t } = useI18n();
+  const position = useHub((s) => s.position);
   const icon = useIcon(app.iconKey);
   const [menu, setMenu] = useState(false);
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
@@ -214,6 +217,17 @@ function AppButton(props: {
       })
       .finally(() => (launching.current = false));
   };
+  // Its last window closed: the icon of a pinned app sinks a little and comes back up.
+  const wasRunning = useRef(running);
+  useEffect(() => {
+    const closed = wasRunning.current && !running;
+    wasRunning.current = running;
+    if (!closed || prefersReducedMotion()) return;
+    const { bounce: up } = motion();
+    const down = position === "top" ? "0 -5px" : "0 5px";
+    const el = ref.current?.querySelector(".lb-dock-img");
+    el?.animate([{ translate: "0 0", easing: "cubic-bezier(0.3, 0.7, 0.4, 1)" }, { translate: down, offset: 0.2, easing: up.easing }, { translate: "0 0" }], { duration: up.ms * 1.25 });
+  }, [running, position]);
   const imgClass = `lb-dock-img ${dropTarget ? "lb-drop-target" : ""} ${bouncing ? "lb-dock-launch" : ""}`;
   const away = getHub().position === "top" ? 1 : -1;
 
@@ -367,6 +381,7 @@ function AppButton(props: {
         data-mag=""
         data-mag-label={app.name}
         data-app-id={app.id}
+        data-dragged={dragStyle?.zIndex ? "" : undefined}
         data-attention={attention ? "" : undefined}
         className="lb-icon-btn lb-focus relative flex h-full shrink-0 flex-col items-center justify-center rounded-[var(--lb-app-radius)]"
         style={{ width: "var(--lb-app-slot, calc(var(--lb-icon) + 12px))", ...dragStyle }}
@@ -473,6 +488,7 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   const [apps, setApps] = useState<AppEntry[]>([]);
   // JSON of the last list shown: kept across re-runs of the polling effect (each reveal re-runs it).
   const shownKey = useRef("");
+  const idsRef = useRef("");
   const [error, setError] = useState<string | null>(null);
   const [hover, setHover] = useState<{ id: string; rect: DOMRect } | null>(null);
   const hoverRef = useRef(hover);
@@ -530,6 +546,10 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   const swallowClick = useRef(false);
   const upRef = useRef<() => void>(() => undefined);
   const shownIds = shown.map((a) => a.id);
+  const order = shownIds.join("\n");
+  useLayoutEffect(() => {
+    if (!preview) glideFromPlaces();
+  }, [order, preview]);
   const handlers: DragHandlers = {
     onPointerDown: (e, id) => {
       if (preview || vertical || e.button !== 0) return;
@@ -626,17 +646,21 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
       window.clearTimeout(timer);
     };
   }, [preview]);
+  // What the report is made of: a window's new title must not start the wait again.
+  const iconKey = apps.map((a) => `${a.id}:${a.windows.map((w) => w.hwnd).join(",")}`).join("\n");
+  const listed = useRef(apps);
+  listed.current = apps;
   useEffect(() => {
     if (preview || isExtraDock || slidAway) return;
     let alive = true;
-    // Bounding rects include the pill's slide transform: wait for the reveal (460 ms) to settle.
+    // Bounding rects include the pill's slide transform and the icons' wave: wait for the reveal to settle.
     const timer = window.setTimeout(() => {
       void screenOrigin()
         .then((origin) => {
           if (!alive) return;
           const icons = !genie
             ? []
-            : apps.flatMap((a) => {
+            : listed.current.flatMap((a) => {
                 const el = document.querySelector(`[data-app-id="${CSS.escape(a.id)}"] [data-mag-icon]`);
                 if (!el) return [];
                 const rect = toScreen(el.getBoundingClientRect(), origin);
@@ -648,12 +672,12 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
           void ipc.setDockIconRects(icons).catch(() => undefined);
         })
         .catch(() => undefined);
-    }, 500);
+    }, 900);
     return () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [apps, preview, genie, slidAway, edge, relaid]);
+  }, [iconKey, preview, genie, slidAway, edge, relaid]);
 
   // Win+1 … Win+9, Win+0, like the Windows taskbar: the Nth icon, exactly as a click on it (launch when stopped,
   // bring forward, minimize the window already in front, cycle several windows). Main dock only.
@@ -748,6 +772,10 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
           const key = JSON.stringify(next);
           if (key === shownKey.current) return;
           shownKey.current = key;
+          // Titles change all the time; only icons that come, go or change places move anything.
+          const ids = next.map((a) => a.id).join("\n");
+          if (!preview && ids !== idsRef.current && idsRef.current) rememberPlaces();
+          idsRef.current = ids;
           setApps(next);
         })
         .catch((e) => alive && setError(errorMessage(e)))

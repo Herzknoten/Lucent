@@ -2,7 +2,7 @@
 // `dock` lives for the whole session; `toast` (first toast .. last fade), `picker`, `settings` and `setup` are created on demand
 // by the backend and destroyed when closed (see window_manager::open_modal).
 
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect } from "react";
 import { AutomationEngine } from "./engine/AutomationEngine";
 import { startHub } from "./engine/DataHub";
 import { applyTheme } from "./engine/ThemeEngine";
@@ -10,6 +10,8 @@ import { I18nProvider, normalizeLang } from "./i18n";
 import { isMiniPlayerDetached, MiniPlayer } from "./widgets/MediaController";
 import { useSettings } from "./lib/hooks";
 import { broadcast, ipc, isExtraDock, subscribe } from "./lib/ipc";
+import { installBloom } from "./lib/bloom";
+import { applyMotion } from "./lib/motion";
 import { installTooltips } from "./lib/tooltips";
 import { installActivityTrail, installErrorReporter } from "./lib/reportErrors";
 
@@ -147,6 +149,7 @@ export default function App() {
   useThemeSync();
   const settings = useSettings();
   const kind = currentWindow();
+  useLayoutEffect(() => applyMotion(settings?.barMotion, settings?.barMotionSpeed), [settings?.barMotion, settings?.barMotionSpeed]);
   useEffect(() => {
     document.documentElement.dataset.window = kind;
     // The backend keeps dock/toast hidden until the page is up (a cold WebView2 at boot would show
@@ -160,11 +163,13 @@ export default function App() {
     // Overlays: Herzbar's own hover label instead of WebView2's tooltip window (#32).
     const stopTips = kind === "dock" || kind === "toast" ? installTooltips() : undefined;
     const stopErrors = installErrorReporter();
+    const stopBloom = kind === "motion" || kind === "sticky" ? undefined : installBloom();
     const stopTrail = kind === "dock" ? installActivityTrail() : undefined;
     return () => {
       window.removeEventListener("contextmenu", block);
       stopTips?.();
       stopErrors();
+      stopBloom?.();
       stopTrail?.();
     };
   }, [kind]);

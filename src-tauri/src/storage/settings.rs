@@ -265,6 +265,11 @@ pub struct Settings {
     pub window_animation_style: String,
     /// Genie length preset: "fast" (190 ms) | "normal" (260 ms) | "smooth" (340 ms).
     pub window_animation_speed: String,
+    /// How the bar moves (build 242): "springy" | "calm" (no overshoot, no hopping icons). Windows' own « Animation
+    /// effects » switch wins over both.
+    pub bar_motion: String,
+    /// "relaxed" | "normal" | "snappy".
+    pub bar_motion_speed: String,
     /// Dock glass tint swatch: "clear" | "azure" | "violet" | "mint" | "smoke" | "rose" | "amber" | "ocean".
     pub glass_tint: String,
     /// The first-launch Setup Wizard was finished (false only for a fresh install).
@@ -404,6 +409,8 @@ impl Default for Settings {
             acrylic_backdrop: true,
             window_animation_style: "genie".into(),
             window_animation_speed: "normal".into(),
+            bar_motion: "springy".into(),
+            bar_motion_speed: "normal".into(),
             glass_tint: "clear".into(),
             has_completed_setup: false,
             simulation: false,

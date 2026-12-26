@@ -2,6 +2,7 @@
 // render per frame, and nothing runs unless something just changed.
 
 import { createElement, useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { makeMotion, type Motion, type MotionSpeed, type MotionStyle } from "./spring";
 
 /** Windows 11's decelerating curve: gone fast, settles softly. */
 export const OUT = "cubic-bezier(0, 0, 0, 1)";
@@ -12,6 +13,23 @@ const GROW_MS = 260;
 const SHRINK_MS = 200;
 /** Smaller height changes than this simply happen. */
 const MIN_CHANGE = 4;
+
+let current: Motion = makeMotion("springy", "normal");
+
+/** The springs this window moves on (Settings › Bar movement). */
+export const motion = (): Motion => current;
+
+/** Takes the setting over, for the stylesheet too (`--lb-bounce`, `--lb-follow`, `--lb-hop-ms`). */
+export function applyMotion(style: MotionStyle = "springy", speed: MotionSpeed = "normal"): void {
+  current = makeMotion(style, speed);
+  const root = document.documentElement;
+  root.dataset.motion = style;
+  for (const name of ["bounce", "follow"] as const) {
+    root.style.setProperty(`--lb-${name}`, current[name].easing);
+    root.style.setProperty(`--lb-${name}-ms`, `${current[name].ms}ms`);
+  }
+  root.style.setProperty("--lb-hop-ms", `${current.hopMs}ms`);
+}
 
 export function prefersReducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;

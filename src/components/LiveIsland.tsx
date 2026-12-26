@@ -11,25 +11,10 @@ import { bus } from "../engine/EventBus";
 import { useI18n } from "../i18n";
 import { ipc, subscribe } from "../lib/ipc";
 import { MAG_HEADROOM } from "../lib/magnify";
+import { springEasing } from "../lib/spring";
 import type { DockPosition } from "../types/lucent";
 
 type IslandEvent = { kind: "media"; title: string; artist: string; thumb: string | null } | { kind: "usb"; label: string; added: boolean };
-
-/**
- * Step response of an underdamped spring as a CSS `linear()` easing (Chromium 113+): one ~8 % overshoot,
- * settled in `ms`. omega = natural frequency (rad/s), zeta = damping ratio (< 1).
- */
-export function springEasing(omega = 18, zeta = 0.62, samples = 36): { easing: string; ms: number } {
-  const wd = omega * Math.sqrt(1 - zeta * zeta);
-  const settle = 4.6 / (zeta * omega);
-  const points: number[] = [];
-  for (let i = 0; i <= samples; i++) {
-    const t = (settle * i) / samples;
-    const x = 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + (zeta / Math.sqrt(1 - zeta * zeta)) * Math.sin(wd * t));
-    points.push(i === samples ? 1 : Number(x.toFixed(4)));
-  }
-  return { easing: `linear(${points.join(", ")})`, ms: Math.round(settle * 1000) };
-}
 
 const SPRING = springEasing();
 const SHOW_MS = 2200;

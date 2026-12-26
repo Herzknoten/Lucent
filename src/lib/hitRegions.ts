@@ -22,7 +22,9 @@ function flush(): void {
   const rects: HitRect[] = [];
   for (const el of elements) {
     if (!el.isConnected) continue;
-    const r = el.getBoundingClientRect();
+    // A card that grows out of its tile is clickable at its full size from the start (fixed to the window, so its
+    // layout box is in page px).
+    const r = el.matches(".lb-pop[data-liquid]") ? new DOMRect(el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight) : el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) continue;
     rects.push([r.left, r.top, r.width, r.height]);
   }

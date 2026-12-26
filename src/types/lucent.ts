@@ -2,6 +2,7 @@
 
 import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
+import type { MotionSpeed, MotionStyle } from "../lib/spring";
 
 // ---------------------------------------------------------------- themes & sizes
 
@@ -148,6 +149,9 @@ export interface Settings {
   highlightAfterJump: boolean;
   /** Toasts when « Sync my edits » sends a document's edits and when they are synced. */
   syncPauseToasts: boolean;
+  /** How the bar moves: springs that swing a little, or the same without any swing; and how fast. */
+  barMotion: MotionStyle;
+  barMotionSpeed: MotionSpeed;
   /** Live spectrum of what is playing (music tile, flyout, floating player). */
   musicVisualizer: boolean;
   acrylicBackdrop: boolean;

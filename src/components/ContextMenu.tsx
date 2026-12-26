@@ -69,7 +69,7 @@ function MenuList(props: { items: MenuItem[]; onClose: () => void; style: CSSPro
     const before = isRtl() ? r.right + 4 : r.left - width - 4;
     const left = after < 8 || after + width > window.innerWidth - 8 ? Math.max(8, Math.min(before, window.innerWidth - width - 8)) : after;
     const top = Math.min(Math.max(8, r.top - 6), window.innerHeight - height - 8);
-    setSubStyle({ left, top, width });
+    setSubStyle({ left, top, width, transformOrigin: `${left > r.left ? 0 : width}px ${r.top + r.height / 2 - top}px` });
     setOpenSub(item.id);
   };
 
@@ -145,7 +145,7 @@ export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; on
     const w = width;
     const left = Math.min(Math.max(8, x), window.innerWidth - w - 8);
     const top = preferUp ? Math.max(8, y - h - 4) : Math.min(window.innerHeight - h - 8, y + 4);
-    setStyle({ left, top, width: w });
+    setStyle({ left, top, width: w, transformOrigin: `${x - left}px ${Math.min(h, Math.max(0, y - top))}px` });
   }, [x, y, preferUp, items, width]);
 
   useEffect(() => {

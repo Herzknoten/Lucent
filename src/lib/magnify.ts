@@ -168,6 +168,8 @@ export interface MagnifierOptions {
   bulge: () => number;
   /** Floating name pill shown above (or below) the hovered icon. */
   label: HTMLElement | null;
+  /** How far an icon still is from its place (lib/glide.ts): it is measured there. */
+  offset?: (el: Element) => [number, number];
   /** Called when magnification starts / fully settles (to widen the hit region meanwhile). */
   onActiveChange?: (active: boolean) => void;
 }
@@ -222,14 +224,15 @@ export function attachMagnifier(pill: HTMLElement, opts: MagnifierOptions): () =
           const icon = el.querySelector<HTMLElement>("[data-mag-icon]");
           const scale = parseFloat(icon?.style.getPropertyValue("--mag-scale") ?? "") || 1;
           const ir = icon?.getBoundingClientRect();
-          const lift = parseFloat(icon?.style.getPropertyValue(liftVar()) ?? "") || 0;
+          const lift = (parseFloat(icon?.style.getPropertyValue(liftVar()) ?? "") || 0) + (icon ? (opts.offset?.(icon)[vertical ? 0 : 1] ?? 0) : 0);
           return {
             el,
             icon,
             left: main(r) - shift,
             width: mainSize(r),
             iconCenterY: ir ? (crossStart(ir) + crossEnd(ir)) / 2 - lift : (crossStart(r) + crossEnd(r)) / 2,
-            iconHalf: ir ? (vertical ? ir.width : ir.height) / scale / 2 : 0,
+            // Layout px: a new icon is still popping up to its size.
+            iconHalf: icon ? (vertical ? icon.offsetWidth : icon.offsetHeight) / 2 : 0,
             scale,
           };
         });

@@ -216,16 +216,23 @@ html[data-window="dock"][data-menu="solid"] :is(.lb-menu, .lb-island, .lb-mag-la
    not better than the win11 experience ») ----
    One set of rules for every flyout and menu: a press answers at once (80 ms), a release and a hover settle softly on
    Windows' own decelerating curve. Only while he touches something: nothing here runs by itself, so an idle bar costs
-   what it did. Panels opening, pages sliding and height changes: lib/motion.ts and `Popover`. */
+   what it did. Panels opening, pages sliding and height changes: lib/motion.ts and `Popover`.
+   Build 242 (Richard, 2026-12-25, after github.com/fursonek/smooth): what was pressed swings back on a spring. The
+   springs come from lib/spring.ts (`applyMotion` sets them here); the values below only hold until it has run. */
 :root {
   --lb-out: cubic-bezier(0, 0, 0, 1);
   --lb-press-ms: 80ms;
   --lb-settle-ms: 220ms;
+  --lb-bounce: var(--lb-out);
+  --lb-bounce-ms: 220ms;
+  --lb-follow: var(--lb-out);
+  --lb-follow-ms: 220ms;
+  --lb-hop-ms: 620ms;
 }
 /* Buttons that only had an inline fill (Connect, Sign in, Join …) did not react at all: a wash over the fill, whatever
    its colour, and a small give on press. Zero specificity, so a class with its own look wins. */
 :where(.lb-pop, .lb-menu) :where(button[style*="background"]):where(:not(.lb-row, .lb-icon-btn, .lb-menu-row, .bg-transparent, .lb-press-off, [role="switch"], [role="menuitem"])) {
-  transition: box-shadow 140ms ease, background-color 160ms ease, color 160ms ease, opacity 160ms ease, scale var(--lb-settle-ms) var(--lb-out);
+  transition: box-shadow 140ms ease, background-color 160ms ease, color 160ms ease, opacity 160ms ease, scale var(--lb-bounce-ms) var(--lb-bounce);
 }
 :where(.lb-pop, .lb-menu) :where(button[style*="background"]):where(:not(.lb-row, .lb-icon-btn, .lb-menu-row, .bg-transparent, .lb-press-off, [role="switch"], [role="menuitem"]):not(:disabled)):where(:hover) {
   box-shadow: inset 0 0 0 100px color-mix(in srgb, currentColor 11%, transparent);
@@ -234,6 +241,7 @@ html[data-window="dock"][data-menu="solid"] :is(.lb-menu, .lb-island, .lb-mag-la
   box-shadow: inset 0 0 0 100px color-mix(in srgb, currentColor 5%, transparent);
   scale: 0.97;
   transition-duration: var(--lb-press-ms);
+  transition-timing-function: ease-out;
 }
 /* Text links. */
 :where(.lb-pop, .lb-menu) :where(button.lb-focus.bg-transparent):where(:not(.lb-row, .lb-icon-btn, .lb-menu-row, .lb-tile > *, [role="menuitem"])) {
@@ -245,16 +253,17 @@ html[data-window="dock"][data-menu="solid"] :is(.lb-menu, .lb-island, .lb-mag-la
 :where(.lb-pop, .lb-menu) :where(button.lb-focus.bg-transparent):where(:not(.lb-row, .lb-icon-btn, .lb-menu-row, .lb-tile > *, [role="menuitem"]):not(:disabled)):where(:active) {
   opacity: 0.55;
   transition-duration: var(--lb-press-ms);
+  transition-timing-function: ease-out;
 }
 /* Quick settings tile: the fill cross-fades when it switches, each half answers by itself, the glyph dips. */
 .lb-tile {
-  transition: background-color 180ms ease, color 180ms ease, opacity 180ms ease, scale var(--lb-settle-ms) var(--lb-out);
+  transition: background-color 180ms ease, color 180ms ease, opacity 180ms ease, scale var(--lb-bounce-ms) var(--lb-bounce);
 }
 .lb-tile > button {
   transition: background-color 140ms ease;
 }
 .lb-tile > button > svg {
-  transition: scale var(--lb-settle-ms) var(--lb-out), translate var(--lb-settle-ms) var(--lb-out);
+  transition: scale var(--lb-bounce-ms) var(--lb-bounce), translate var(--lb-bounce-ms) var(--lb-bounce);
 }
 .lb-tile > button:not(:disabled):hover {
   background-color: color-mix(in srgb, currentColor 9%, transparent) !important;
@@ -262,10 +271,12 @@ html[data-window="dock"][data-menu="solid"] :is(.lb-menu, .lb-island, .lb-mag-la
 .lb-tile > button:not(:disabled):active {
   background-color: color-mix(in srgb, currentColor 4%, transparent) !important;
   transition-duration: var(--lb-press-ms);
+  transition-timing-function: ease-out;
 }
 .lb-tile:has(> button:first-child:not(:disabled):active) {
   scale: 0.975;
   transition-duration: var(--lb-press-ms);
+  transition-timing-function: ease-out;
 }
 .lb-tile > button:first-child:active > svg {
   scale: 0.86;
@@ -320,6 +331,7 @@ input[type="range"].lb-range:hover::-webkit-slider-thumb {
 input[type="range"].lb-range:active::-webkit-slider-thumb {
   border-width: 5.5px;
   transition-duration: var(--lb-press-ms);
+  transition-timing-function: ease-out;
 }
 input[type="range"].lb-range:focus-visible::-webkit-slider-thumb {
   outline: 2px solid var(--lb-text);
@@ -327,6 +339,34 @@ input[type="range"].lb-range:focus-visible::-webkit-slider-thumb {
 }
 input[type="range"].lb-range:disabled {
   opacity: 0.45;
+}
+
+/* Light from the point of a press (lib/bloom.ts), clipped to what was pressed. Over the bar, under the cards. */
+.lb-bloom {
+  position: fixed;
+  z-index: 45;
+  overflow: hidden;
+  pointer-events: none;
+}
+.lb-bloom > div {
+  position: absolute;
+  border-radius: 999px;
+  background: radial-gradient(circle closest-side, color-mix(in srgb, currentColor 26%, transparent), color-mix(in srgb, currentColor 16%, transparent) 38%, color-mix(in srgb, currentColor 5%, transparent) 72%, transparent);
+}
+html[data-hidden="true"] .lb-bloom {
+  display: none;
+}
+/* Animations off in Windows: nothing on the bar changes size under a press either. */
+@media (prefers-reduced-motion: reduce) {
+  .lb-dock-img,
+  .lb-pill .lb-card > :not(.rtl-flip),
+  .lb-pill .lb-card > button > :not(.rtl-flip),
+  .lb-winbtn > * {
+    scale: none !important;
+  }
+  .lb-tray-cell:active {
+    transform: none !important;
+  }
 }
 
 /* Hoverable list row (volume devices, launcher results). */
@@ -339,6 +379,7 @@ input[type="range"].lb-range:disabled {
 button.lb-row:active {
   background: var(--lb-card);
   transition-duration: var(--lb-press-ms);
+  transition-timing-function: ease-out;
 }
 .lb-row[data-active="true"] {
   background: color-mix(in srgb, var(--lb-accent) 26%, transparent);
@@ -359,7 +400,7 @@ button.lb-row:active {
   background: transparent;
   border-radius: 999px;
   cursor: default;
-  transition: background-color 140ms ease, transform var(--lb-settle-ms) var(--lb-out);
+  transition: background-color 140ms ease, transform var(--lb-bounce-ms) var(--lb-bounce);
 }
 .lb-icon-btn:hover {
   background: var(--lb-card-hover);
@@ -367,6 +408,7 @@ button.lb-row:active {
 .lb-icon-btn:active {
   transform: scale(0.92);
   transition-duration: var(--lb-press-ms);
+  transition-timing-function: ease-out;
 }
 .lb-icon-btn:focus-visible,
 .lb-focus:focus-visible {
@@ -448,7 +490,7 @@ html[data-window="settings"][data-closing="true"] #root > * {
 @keyframes lb-pop-in {
   from {
     opacity: 0;
-    transform: scale(0.95);
+    transform: scale(0.9);
   }
   to {
     opacity: 1;
@@ -466,8 +508,8 @@ html[data-window="settings"][data-closing="true"] #root > * {
 }
 
 .lb-pop {
-  /* Expo-out: arrives fast, settles softly (no overshoot wobble on a 140 ms snap). */
-  animation: lb-pop-in 210ms cubic-bezier(0.16, 1, 0.3, 1);
+  /* Out of the point it was asked from (`transform-origin` set by ContextMenu), without a swing. */
+  animation: lb-pop-in var(--lb-follow-ms) var(--lb-follow);
 }
 /* « Micro »: recording dot while an app is listening (a whole call long). Stepped like every loop on the dock:
    ~15 updates/s instead of re-presenting the transparent dock window at the display rate. */
@@ -524,22 +566,54 @@ html[data-eco="true"] .lb-sweep {
    --lb-away: -1 docked bottom (icons jump up), 1 docked top. */
 .lb-dock-img {
   transform-origin: 50% calc(50% - 50% * var(--lb-away, -1));
-  transition: transform 180ms cubic-bezier(0.2, 0.9, 0.3, 1.2), filter 180ms ease;
+  transition: transform 180ms cubic-bezier(0.2, 0.9, 0.3, 1.2), scale var(--lb-bounce-ms) var(--lb-bounce), filter 180ms ease;
+}
+/* The icon gives way under the press, standing on its foot, and swings back; picked up, it is a little larger. */
+[data-app-id]:active .lb-dock-img {
+  scale: 0.84;
+  transition-duration: 180ms, var(--lb-press-ms), 180ms;
+  transition-timing-function: ease-out;
+}
+[data-app-id][data-dragged] .lb-dock-img {
+  scale: 1.1;
+}
+/* A tile on the bar gives way, unless a control inside it was pressed. Its contents shrink, never the box that takes
+   the click: a press on its edge would end outside it and be lost. No specificity, so a transition of its own stays. */
+:where(.lb-pill .lb-card:not(.lb-tray-chevron, .lb-tray-strip)) > :where(:not(button, .lb-stale-mark, div[aria-hidden], .rtl-flip)),
+:where(.lb-pill .lb-card:not(.lb-tray-chevron, .lb-tray-strip) > button:only-child) > :where(:not(.lb-stale-mark, div[aria-hidden], .rtl-flip)) {
+  transition: scale var(--lb-bounce-ms) var(--lb-bounce);
+}
+.lb-pill .lb-card:not(.lb-tray-chevron, .lb-tray-strip):active:not(:has(button:active, [role="button"]:active, input:active)) > :not(.lb-stale-mark, div[aria-hidden], .rtl-flip),
+.lb-pill .lb-card:not(.lb-tray-chevron, .lb-tray-strip) > button:only-child:active > :not(.lb-stale-mark, div[aria-hidden], .rtl-flip) {
+  scale: 0.96;
+  transition-duration: var(--lb-press-ms);
+  transition-timing-function: ease-out;
 }
 .lb-dock-launch {
   /* Easing is per keyframe (gravity): decelerate up, accelerate down, soft recovery from the squash. */
-  animation: lb-dock-launch 660ms infinite;
+  animation: lb-dock-launch var(--lb-hop-ms) infinite;
 }
 .lb-drop-target {
   transform: translateY(calc(6px * var(--lb-away, -1))) scale(1.14);
   filter: brightness(0.78);
 }
+/* Crouch, leap (stretched), land (squashed), a small second bounce. */
 @keyframes lb-dock-launch {
-  0% { transform: translateY(0); animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1); }
-  42% { transform: translateY(calc(14px * var(--lb-away, -1))); animation-timing-function: cubic-bezier(0.55, 0, 0.78, 0.4); }
-  /* landing squash */
-  84% { transform: translateY(0) scale(1.06, 0.93); animation-timing-function: cubic-bezier(0.3, 0.7, 0.4, 1); }
-  100% { transform: translateY(0) scale(1); }
+  0% { transform: none; animation-timing-function: ease-out; }
+  10% { transform: scale(1.08, 0.88); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+  24% { transform: translateY(calc(10px * var(--lb-away, -1))) scale(0.95, 1.06); animation-timing-function: cubic-bezier(0.3, 0.6, 0.5, 1); }
+  38% { transform: translateY(calc(14px * var(--lb-away, -1))); animation-timing-function: cubic-bezier(0.55, 0, 0.8, 0.4); }
+  62% { transform: scale(0.98, 1.03); animation-timing-function: ease-out; }
+  71% { transform: scale(1.09, 0.88); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+  82% { transform: translateY(calc(2.5px * var(--lb-away, -1))) scale(0.99, 1.02); animation-timing-function: cubic-bezier(0.55, 0, 0.8, 0.4); }
+  100% { transform: none; }
+}
+/* Calm: no hopping, the icon dims and returns while its app opens. */
+html[data-motion="calm"] .lb-dock-launch {
+  animation: lb-dock-wait 1000ms ease-in-out infinite;
+}
+@keyframes lb-dock-wait {
+  50% { opacity: 0.5; }
 }
 @media (prefers-reduced-motion: reduce) {
   .lb-dock-launch {
@@ -567,7 +641,7 @@ html[data-eco="true"] .lb-sweep {
   transition: background-color 140ms ease;
 }
 .lb-icon-btn[data-mag]:active {
-  transform: translate3d(var(--mag-shift-x, 0px), var(--mag-shift-y, 0px), 0) scale(0.92);
+  transform: translate3d(var(--mag-shift-x, 0px), var(--mag-shift-y, 0px), 0);
 }
 [data-mag-icon] {
   transform: translate3d(var(--mag-lift-x, 0px), var(--mag-lift-y, 0px), 0) scale(var(--mag-scale, 1));
@@ -636,7 +710,7 @@ html[data-hidden="true"] *::after {
 .lb-tray-cell {
   /* Concentric with the 16px tray card and its 10px padding: 16 - 10. */
   border-radius: 6px;
-  transition: transform 140ms cubic-bezier(0.2, 0.9, 0.3, 1.2), filter 140ms ease;
+  transition: transform var(--lb-bounce-ms) var(--lb-bounce), filter 140ms ease;
 }
 .lb-tray-cell:hover,
 .lb-tray-cell:focus-visible {
@@ -644,7 +718,9 @@ html[data-hidden="true"] *::after {
   filter: drop-shadow(0 0 7px rgba(255, 255, 255, 0.3));
 }
 .lb-tray-cell:active {
-  transform: scale(0.94);
+  transform: scale(0.88);
+  transition-duration: var(--lb-press-ms);
+  transition-timing-function: ease-out;
 }
 /* Pinned tray icons on the bar, and the drop targets of a drag (strip = pin, chevron = unpin). */
 .lb-tray-strip {
@@ -722,13 +798,18 @@ html[data-blink="1"] .lb-card[data-alert="critical"]::after {
   background: var(--lb-card);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
   cursor: default;
-  transition: background-color 160ms ease, transform 120ms ease;
+  transition: background-color 160ms ease;
+}
+.lb-winbtn > :not(.lb-winbtn-grip) {
+  transition: scale var(--lb-bounce-ms) var(--lb-bounce);
 }
 .lb-winbtn:hover {
   background: var(--lb-card-hover);
 }
-.lb-winbtn:active:not(:has(.lb-winbtn-grip:active)) {
-  transform: scale(0.94);
+.lb-winbtn:active:not(:has(.lb-winbtn-grip:active)) > :not(.lb-winbtn-grip) {
+  scale: 0.86;
+  transition-duration: var(--lb-press-ms);
+  transition-timing-function: ease-out;
 }
 /* Resize grip on the button's end edge: a 6 px hit strip, a short bar shows on hover. */
 .lb-winbtn-grip {
@@ -2284,6 +2365,10 @@ html[data-blink="1"] .lb-stack-pulse {
 /* The clock: two right-aligned lines, as on the taskbar. */
 .lb-pill[data-full] [data-widget="clock"] .lb-card > button {
   align-items: flex-end;
+  padding-inline: 4px;
+}
+/* The button reaches the tile's edges: its padding took no click. */
+.lb-pill[data-full] [data-zone="4"][data-widget="clock"] .lb-card {
   padding-inline: 0;
 }
 /* Start: the four-tile mark on the full bar, Herzbar's capsule on the floating dock. */
@@ -2679,7 +2764,7 @@ html[data-hidden="true"] *::after {
   background: color-mix(in srgb, var(--lb-text) 8%, transparent);
   color: var(--lb-text);
   font-size: 11px;
-  transition: background-color 140ms ease, color 140ms ease, scale var(--lb-settle-ms) var(--lb-out);
+  transition: background-color 140ms ease, color 140ms ease, scale var(--lb-bounce-ms) var(--lb-bounce);
 }
 .lb-ghost:hover:not(:disabled) {
   background: var(--lb-card-hover);
@@ -2688,6 +2773,7 @@ html[data-hidden="true"] *::after {
 .lb-ghost:active:not(:disabled) {
   scale: 0.97;
   transition-duration: var(--lb-press-ms);
+  transition-timing-function: ease-out;
 }
 .lb-ghost[data-tone="accent"] {
   background: var(--lb-accent);

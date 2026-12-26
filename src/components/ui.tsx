@@ -3,9 +3,10 @@
 import { Component, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Clock, Settings2 } from "lucide-react";
-import { useHitRegion } from "../lib/hitRegions";
+import { restingRect } from "../lib/glide";
+import { scheduleHitFlush, useHitRegion } from "../lib/hitRegions";
 import { ipc } from "../lib/ipc";
-import { FADE_MS, OUT, prefersReducedMotion, useSmoothHeight } from "../lib/motion";
+import { FADE_MS, motion, prefersReducedMotion, useSmoothHeight } from "../lib/motion";
 import { useI18n } from "../i18n";
 import { GRAPH_RANGES, usePreview, type GraphRange } from "../lib/hooks";
 import { useHub } from "../engine/DataHub";
@@ -360,49 +361,69 @@ export function ProviderState(props: {
   );
 }
 
-const OPEN_MS = 260;
 const CLOSE_MS = 130;
 
+/** What a card looked like when its last flow ended or was cut short. */
+type Look = { transform: string; opacity: string };
+
 /**
- * Open / close as Windows 11's flyouts do: the card slides 18 px out of its tile on a decelerating curve and is fully
- * visible after 110 ms (transform + opacity only); closing is a short drop back. Web Animations API, no React render per frame.
+ * The card grows out of its tile on the shared spring and shrinks back into it, faster and without a swing (transform
+ * and opacity only, Web Animations API, no React render per frame). Closed while it still opens, or the other way
+ * round, it turns back from where it is.
  */
-function CardFlow(props: { anchor: RefObject<HTMLElement | null>; card: RefObject<HTMLDivElement | null>; closing: boolean; onDone: () => void }) {
-  const { anchor, card, closing } = props;
+function CardFlow(props: { anchor: RefObject<HTMLElement | null>; card: RefObject<HTMLDivElement | null>; look: RefObject<Look | null>; closing: boolean; onDone: () => void }) {
+  const { anchor, card, look, closing } = props;
   const onDone = useRef(props.onDone);
   onDone.current = props.onDone;
 
   useLayoutEffect(() => {
     const cardEl = card.current;
-    const a = anchor.current?.getBoundingClientRect();
+    const a = anchor.current ? restingRect(anchor.current) : undefined;
     const p = cardEl?.getBoundingClientRect();
     if (!cardEl || !a || !p || p.width === 0) {
       onDone.current();
       return;
     }
-    // Start nudged toward the tile (above it: down; below it: up).
-    const dy = (p.top + p.height / 2 < a.top + a.height / 2 ? 1 : -1) * (closing ? 8 : 18);
-    const away: Keyframe = { transform: `translateY(${dy}px)` };
-    const home: Keyframe = { transform: "none" };
-    const duration = closing ? CLOSE_MS : OPEN_MS;
+    const above = p.top + p.height / 2 < a.top + a.height / 2;
+    // From the middle of the tile, on the card's edge that faces it.
+    const transformOrigin = `${Math.round(Math.min(p.width, Math.max(0, a.left + a.width / 2 - p.left)))}px ${above ? "100%" : "0%"}`;
+    // Cut short while opening it goes back to where it came from: a full close starts large and only dips.
+    const dip = closing && !look.current;
+    const away: Look = { transform: `translateY(${(above ? 1 : -1) * (dip ? 8 : 14)}px) scale(${dip ? 0.96 : 0.9})`, opacity: "0" };
+    const home: Look = { transform: "translateY(0px) scale(1)", opacity: "1" };
+    const from = look.current ?? (closing ? home : away);
+    const to = closing ? away : home;
+    look.current = null;
+    const { panel } = motion();
+    const duration = closing ? CLOSE_MS : panel.ms;
     const fill = closing ? "forwards" : "backwards";
     const anims = [
-      cardEl.animate(closing ? [home, away] : [away, home], { duration, easing: closing ? "cubic-bezier(0.4, 0, 1, 1)" : OUT, fill }),
-      cardEl.animate(closing ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 0 }, { opacity: 1 }], { duration: closing ? CLOSE_MS : FADE_MS, fill }),
+      cardEl.animate([{ transform: from.transform, transformOrigin }, { transform: to.transform, transformOrigin }], { duration, easing: closing ? "cubic-bezier(0.4, 0, 1, 1)" : panel.easing, fill }),
+      cardEl.animate([{ opacity: from.opacity }, { opacity: to.opacity }], { duration: closing ? CLOSE_MS : FADE_MS, fill }),
     ];
+    let done = false;
     // A timer, not `finished`: a paused or replaced animation must never leave the card stuck.
-    const timer = window.setTimeout(() => onDone.current(), duration + 20);
+    const timer = window.setTimeout(() => {
+      done = true;
+      onDone.current();
+      // No transition event says so: the clickable area was measured while the card was smaller.
+      scheduleHitFlush();
+    }, duration + 20);
     return () => {
       window.clearTimeout(timer);
-      anims.forEach((a) => a.cancel());
+      if (!done && cardEl.isConnected) {
+        const { transform, opacity } = getComputedStyle(cardEl);
+        look.current = { transform, opacity };
+      }
+      anims.forEach((x) => x.cancel());
     };
-  }, [anchor, card, closing]);
+  }, [anchor, card, look, closing]);
   return null;
 }
 
 /**
  * Popover rendered above (bottom dock) or below (top dock) its anchor, inside the dock window.
- * Opens and closes with a short fade + rise (`CardFlow`); reduced motion skips it.
+ * Grows out of its tile and shrinks back into it (`CardFlow`); reduced motion skips it.
  */
 export function Popover(props: {
   anchor: RefObject<HTMLElement | null>;
@@ -422,6 +443,7 @@ export function Popover(props: {
   const [mounted, setMounted] = useState(open);
   const [flow, setFlow] = useState<"in" | "out" | null>(null);
   const wasOpen = useRef(open);
+  const look = useRef<Look | null>(null);
   // `mounted`: the card is not in the DOM yet on the render where `open` flips, so register once it is.
   useHitRegion(ref, open && mounted, true);
   // From when it has finished opening; side docks centre the card on its tile, so theirs just changes.
@@ -448,7 +470,7 @@ export function Popover(props: {
     if (!open || !el) return;
     let placed = "";
     const place = () => {
-      const r = el.getBoundingClientRect();
+      const r = restingRect(el);
       const left = clamp(r.left + r.width / 2 - width / 2, 8, window.innerWidth - width - 8);
       const side = position === "left" || position === "right" ? position : null;
       const next: CSSProperties = side
@@ -531,6 +553,7 @@ export function Popover(props: {
           key={flow}
           anchor={anchor}
           card={ref}
+          look={look}
           closing={flow === "out"}
           onDone={() => (flow === "out" ? setMounted(false) : setFlow(null))}
         />

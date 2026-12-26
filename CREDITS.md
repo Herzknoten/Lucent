@@ -17,6 +17,19 @@ Ideas taken, re-implemented from scratch in TypeScript and Rust:
 
 No Orchard Core source code, assets or text are included in Lucent.
 
+## Smooth (concepts only)
+
+The bar's movement (build 242) learned from [Smooth](https://github.com/fursonek/smooth) by fursonek, a bar for
+Windows 11 written in Rust. Its `motion`, `shapes` and `compose` crates are MIT or Apache-2.0, its shell is GPL-3.0.
+
+Ideas taken, written from scratch in TypeScript and CSS (`src/lib/spring.ts`, `glide.ts`, `bloom.ts`):
+
+- one table of springs named after what they are for, with a calm style and three speeds;
+- the bar arriving in a wave that starts at the pointer, light spreading from the point of a press, icons that give
+  way, hop while their app opens and dip when it closes, cards that grow out of what was clicked.
+
+No Smooth source code, assets or text are included.
+
 ## Libraries
 
 Runtime dependencies keep their own licenses, listed in `package.json` and `src-tauri/Cargo.toml`

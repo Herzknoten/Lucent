@@ -680,6 +680,20 @@ function GeneralTab({ s }: { s: Settings }) {
         <div className="pb-2.5">
           <MotionPresets s={s} withNone />
         </div>
+        <Row label="Bar movement" hint="Springy: icons and tiles give way when pressed and swing back, an app icon hops while its app opens. Calm: the same without any swing or hopping. With animations off in Windows nothing moves.">
+          <Segmented
+            value={s.barMotion ?? "springy"}
+            options={[{ value: "springy", label: "Springy" }, { value: "calm", label: "Calm" }]}
+            onChange={(v) => update((x) => ({ ...x, barMotion: v }))}
+          />
+        </Row>
+        <Row label="Movement speed" hint="Icons, tiles, menus and cards of the bar.">
+          <Segmented
+            value={s.barMotionSpeed ?? "normal"}
+            options={[{ value: "relaxed", label: "Relaxed" }, { value: "normal", label: "Normal" }, { value: "snappy", label: "Snappy" }]}
+            onChange={(v) => update((x) => ({ ...x, barMotionSpeed: v }))}
+          />
+        </Row>
         <SetupLayoutRows />
         <Row label="Highlight the session window after jumping" hint="Win+Alt+C or a session click: an amber ring around that window until you type, click or scroll in it.">
           <Toggle label="Highlight the session window after jumping" checked={s.highlightAfterJump !== false} onChange={(v) => update((x) => ({ ...x, highlightAfterJump: v }))} />

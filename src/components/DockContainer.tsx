@@ -22,7 +22,7 @@ import {
   Gauge,
   Sparkles,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DropVerbs } from "./DropVerbs";
 import { shownIn, spanIn, useBarContext, withAlways } from "../lib/barContext";
@@ -50,6 +50,7 @@ import { broadcast, ipc, isExtraDock, subscribe, type HitRect } from "../lib/ipc
 import { setMiniPlayerSpot } from "../widgets/MediaController";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { clamp } from "../lib/format";
+import { emerge, glideFromPlaces, glideOffset, gliding, rememberPlaces } from "../lib/glide";
 import { useAmbientColors } from "../lib/useAmbient";
 import { getWidget, sanitizeLayout, widgetName } from "../widgets/WidgetRegistry";
 import { SearchWidget } from "../widgets/SearchWidget";
@@ -352,6 +353,10 @@ export function DockContainer() {
       else if (zone === "4") rightEdge = Math.min(rightEdge, atRest(box.left));
     }
     const lean = window.innerWidth - rightEdge - leftEdge;
+    const shift = Math.round(lean);
+    // Re-centring puts the middle back where it was before the layout moved it aside: nothing to glide, unless a
+    // glide that began in this same frame still shows the old places.
+    const recentred = Math.abs(centerShift - shift) > 1;
     // Not under a drag: its rects were taken when it began.
     if (strip && !drag) {
       // Layout px: the slide's scale does not count.
@@ -373,6 +378,7 @@ export function DockContainer() {
         compactAt.current = null;
         const own = shown.reduce((n, t) => n + widthOf(t.id, now.get(t.id)!) - widthOf(t.id, t.want), free);
         if (own >= extras.current + BACK) {
+          rememberPlaces();
           setCompact(false);
           return;
         }
@@ -387,11 +393,21 @@ export function DockContainer() {
         compactAt.current = { strip: strip.clientWidth, window: window.innerWidth };
         setCompact(true);
       }
+      if (!sameFit(fit, next) && (!recentred || gliding())) rememberPlaces();
       setFit((prev) => (sameFit(prev, next) ? prev : next));
     }
-    const shift = Math.round(lean);
+    if (recentred && gliding()) rememberPlaces();
     setCenterShift((prev) => (Math.abs(prev - shift) > 1 ? shift : prev));
   };
+  // Tiles that change size or place glide there.
+  useLayoutEffect(() => glideFromPlaces(), [fit, compact, centerShift]);
+  // The bar comes back over the edge: its tiles follow in a wave from the pointer.
+  const wasAway = useRef(fullscreen);
+  useEffect(() => {
+    const back = wasAway.current && !fullscreen;
+    wasAway.current = fullscreen;
+    if (back) void emerge(position);
+  }, [fullscreen, position]);
   const watched = useRef<{ ro: ResizeObserver; tiles: Set<Element> } | null>(null);
   useEffect(() => {
     if (!full) return;
@@ -960,6 +976,7 @@ export function DockContainer() {
       edge: () => positionRef.current,
       bulge: () => bulgeRef.current,
       label: magLabelRef.current,
+      offset: glideOffset,
       onActiveChange: (active) => {
         magnifying.current = active;
         syncHeadroom();
