@@ -17,7 +17,32 @@ export interface MenuItem {
   disabled?: boolean;
   separatorBefore?: boolean;
   submenu?: MenuItem[];
+  /** A one-item submenu that is a deliberate confirmation step (Uninstall): kept, not flattened. */
+  confirm?: boolean;
   onSelect?: () => void;
+  /** One of several switches: the menu stays open for the next one. */
+  keepOpen?: boolean;
+}
+
+/**
+ * Richard, 2026-12-13: « no need for a secondary menu after that if there's only one option ». A submenu with a single
+ * item is that item, one click away; only an explicit `confirm` step keeps its second click.
+ */
+export function flattenSingles(items: MenuItem[]): MenuItem[] {
+  return items.map((item) => {
+    const only = item.submenu?.length === 1 && !item.confirm ? item.submenu[0] : null;
+    if (!only) return item;
+    return {
+      ...only,
+      id: item.id,
+      label: only.label === item.label ? item.label : `${item.label}: ${only.label}`,
+      icon: item.icon ?? only.icon,
+      danger: item.danger || only.danger,
+      disabled: item.disabled || only.disabled,
+      separatorBefore: item.separatorBefore,
+      submenu: undefined,
+    };
+  });
 }
 
 /** Menu width that fits its longest label (French labels run longer than English ones). */
@@ -27,7 +52,8 @@ function menuWidth(items: MenuItem[], min: number): number {
 }
 
 function MenuList(props: { items: MenuItem[]; onClose: () => void; style: CSSProperties; listRef?: React.RefObject<HTMLDivElement | null> }) {
-  const { items, onClose, style, listRef } = props;
+  const { onClose, style, listRef } = props;
+  const items = flattenSingles(props.items);
   const [openSub, setOpenSub] = useState<string | null>(null);
   const [subStyle, setSubStyle] = useState<CSSProperties>({});
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -37,13 +63,13 @@ function MenuList(props: { items: MenuItem[]; onClose: () => void; style: CSSPro
     if (!row || !item.submenu) return;
     const r = row.getBoundingClientRect();
     const width = menuWidth(item.submenu, 190);
-    const height = item.submenu.length * 30 + 12;
+    const height = item.submenu.length * 30 + item.submenu.filter((i) => i.separatorBefore).length * 9 + 12;
     // Opens toward the reading end (left in RTL), on the other side when it would leave the screen.
     const after = isRtl() ? r.left - width - 4 : r.right + 4;
     const before = isRtl() ? r.right + 4 : r.left - width - 4;
     const left = after < 8 || after + width > window.innerWidth - 8 ? Math.max(8, Math.min(before, window.innerWidth - width - 8)) : after;
     const top = Math.min(Math.max(8, r.top - 6), window.innerHeight - height - 8);
-    setSubStyle({ left, top, width });
+    setSubStyle({ left, top, width, transformOrigin: `${left > r.left ? 0 : width}px ${r.top + r.height / 2 - top}px` });
     setOpenSub(item.id);
   };
 
@@ -82,7 +108,7 @@ function MenuList(props: { items: MenuItem[]; onClose: () => void; style: CSSPro
                 if (item.submenu) return openSubmenu(item);
                 noteAction(`menu ${safeId(item.id)}`);
                 item.onSelect?.();
-                onClose();
+                if (!item.keepOpen) onClose();
               }}
             >
               <span className="flex w-4 shrink-0 justify-center">
@@ -119,7 +145,7 @@ export function ContextMenu(props: { x: number; y: number; items: MenuItem[]; on
     const w = width;
     const left = Math.min(Math.max(8, x), window.innerWidth - w - 8);
     const top = preferUp ? Math.max(8, y - h - 4) : Math.min(window.innerHeight - h - 8, y + 4);
-    setStyle({ left, top, width: w });
+    setStyle({ left, top, width: w, transformOrigin: `${x - left}px ${Math.min(h, Math.max(0, y - top))}px` });
   }, [x, y, preferUp, items, width]);
 
   useEffect(() => {

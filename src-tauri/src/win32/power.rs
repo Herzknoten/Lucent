@@ -39,6 +39,26 @@ impl PowerAction {
     }
 }
 
+/// Windows Update installed something that needs a restart (the native taskbar then shows its update icon and Start
+/// says « Update and restart »). Registry flags only: no Windows Update API call, cheap enough to check every few
+/// minutes. A plain restart (or shut down) then finishes the installation, as Start's update entries do.
+pub fn update_pending() -> bool {
+    use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW};
+    [
+        windows::core::w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired"),
+        windows::core::w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending"),
+    ]
+    .iter()
+    .any(|path| unsafe {
+        let mut key = HKEY::default();
+        let ok = RegOpenKeyExW(HKEY_LOCAL_MACHINE, *path, None, KEY_READ, &mut key).is_ok();
+        if ok {
+            let _ = RegCloseKey(key);
+        }
+        ok
+    })
+}
+
 fn dry_run() -> bool {
     std::env::var("LUCENT_POWER_DRY_RUN").is_ok_and(|v| v == "1")
 }

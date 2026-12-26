@@ -22,7 +22,7 @@ function matte(id: ThemeId, tile: string, light: boolean): ThemeTokens {
     muted: `color-mix(in srgb, ${ink} 72%, transparent)`,
     faint: `color-mix(in srgb, ${ink} 42%, transparent)`,
     track: line,
-    backdrop: "blur(20px) saturate(140%)",
+    backdrop: "none", // opaque, and the page has nothing behind the bar to blur
     menu: tile,
     shadow: light ? "0 8px 28px rgb(0 0 0 / 0.14)" : "0 10px 36px rgb(0 0 0 / 0.4)",
     usesGlassShader: false,
@@ -82,12 +82,12 @@ export const THEMES: Record<ThemeId, ThemeTokens> = {
     muted: "rgba(60, 60, 67, 0.7)",
     faint: "rgba(60, 60, 67, 0.4)",
     track: "rgb(0 0 0 / 0.08)",
-    backdrop: "blur(20px) saturate(160%)",
+    backdrop: "none", // a page blur never reaches the desktop behind the bar
     menu: "oklch(98.5% 0.004 95 / 0.97)",
     shadow: "0 8px 28px rgb(0 0 0 / 0.12), inset 0 1px 0 rgb(255 255 255 / 0.85)",
     usesGlassShader: false,
   },
-  // Beige: the original Lucent icon's tile colour (median of the tile, #F0EBE4), warm dark ink.
+  // Beige: the original Herzbar icon's tile colour (median of the tile, #F0EBE4), warm dark ink.
   beige: {
     id: "beige",
     scheme: "light",
@@ -100,7 +100,7 @@ export const THEMES: Record<ThemeId, ThemeTokens> = {
     muted: "rgb(70 55 40 / 0.72)",
     faint: "rgb(70 55 40 / 0.42)",
     track: "rgb(60 40 20 / 0.09)",
-    backdrop: "blur(20px) saturate(140%)",
+    backdrop: "none",
     menu: "#F0EBE4",
     shadow: "0 8px 28px rgb(60 40 20 / 0.14), inset 0 1px 0 rgb(255 255 255 / 0.8)",
     usesGlassShader: false,
@@ -153,6 +153,25 @@ export const THEMES: Record<ThemeId, ThemeTokens> = {
     shadow: "none",
     usesGlassShader: false,
   },
+  // Windows 11 dark taskbar (Richard, 2026-12-10): the bar paints nothing itself; DWM's acrylic window under it
+  // (win32/backdrop.rs) blurs and tints what is behind, as the real taskbar does. Tiles stay flat until hovered.
+  "windows-dark": {
+    id: "windows-dark",
+    scheme: "dark",
+    surface: "transparent",
+    border: "1px solid rgb(255 255 255 / 0.08)",
+    card: "rgb(255 255 255 / 0.04)",
+    cardBorder: "transparent",
+    cardHover: "rgb(255 255 255 / 0.09)",
+    text: "#FFFFFF",
+    muted: "rgb(255 255 255 / 0.78)",
+    faint: "rgb(255 255 255 / 0.5)",
+    track: "rgb(255 255 255 / 0.16)",
+    backdrop: "none",
+    menu: "rgba(36, 36, 36, 0.97)",
+    shadow: "0 8px 32px rgb(0 0 0 / 0.36)",
+    usesGlassShader: false,
+  },
 };
 
 /** Glass tint swatches, fed to the shader as its ambient palette (dominant, mid, far end). Clear = none. */
@@ -199,13 +218,13 @@ export function activeGlassStyle(s: { theme: ThemeId; glassFrostLevel?: number; 
 
 export const THEME_ORDER: ThemeId[] = [
   "liquid-glass", "matte-glass", "white", "beige",
-  "obsidian", "cobalt", "purple", "teal", "frost", "rose", "orange", "cerulean", "black", "transparent",
+  "obsidian", "cobalt", "purple", "teal", "frost", "rose", "orange", "cerulean", "black", "transparent", "windows-dark",
 ];
 
 /** Themes with their own app icon (beige = the original). PNGs in public/app-icons, made by scripts/gen-app-icons.py. */
 export const APP_ICON_THEMES: ThemeId[] = ["beige", "obsidian", "cobalt", "purple", "teal", "frost", "rose", "orange", "cerulean", "black"];
 
-/** The in-app Lucent mark for `theme`; the glass and other themes get beige (the Rust side does the same). */
+/** The in-app Herzbar mark for `theme`; the glass and other themes get beige (the Rust side does the same). */
 export const appIconUrl = (theme: string | undefined): string =>
   `/app-icons/${APP_ICON_THEMES.includes(theme as ThemeId) ? theme : "beige"}.png`;
 
@@ -237,6 +256,9 @@ export function spanWidth(span: "1x1" | "2x1" | "3x1", size: SizeTokens): number
   const units = span === "1x1" ? 1 : span === "2x1" ? 2 : 3;
   return units * size.unit + (units - 1) * size.gap;
 }
+
+/** Themes whose flyouts let what is behind them through; every other menu is opaque, or 97 % so. */
+const SEE_THROUGH_MENUS: ThemeId[] = ["liquid-glass", "matte-glass", "transparent"];
 
 export function applyTheme(themeId: ThemeId, sizeId: SizePreset, accent: string): void {
   const theme = THEMES[themeId] ?? THEMES["liquid-glass"];
@@ -273,6 +295,7 @@ export function applyTheme(themeId: ThemeId, sizeId: SizePreset, accent: string)
   for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
   root.dataset.theme = theme.id;
   root.dataset.scheme = theme.scheme;
+  root.dataset.menu = SEE_THROUGH_MENUS.includes(theme.id) ? "glass" : "solid";
   root.style.colorScheme = theme.scheme;
 }
 

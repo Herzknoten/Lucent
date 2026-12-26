@@ -4,23 +4,25 @@
 // Wheel over a running app: that app's mixer volume (`appVolumeStep` per notch) with a "45 %" chip.
 // Hover a running app: live window previews (WindowPreviewCard).
 // Drop files from Explorer on an icon: open them with that app (`open_files_with`).
-// Right-click: Open / Run as administrator / browser profiles / close windows · Pin to / Unpin from Lucent. Order is stable: pins first (their saved
+// Right-click: Open / Run as administrator / browser profiles / close windows · Pin to / Unpin from Herzbar. Order is stable: pins first (their saved
 // order), then unpinned apps in launch order (backend `LAUNCH_ORDER`); focus only moves the indicator.
 // Drag an icon sideways to move it (`appOrder` in settings, RTL-aware); `appsMax` caps how many are shown.
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow as AppWindowIcon, Clock, FolderOpen, OctagonX, Pin, PinOff, Plus, ShieldCheck, UserRound, VolumeX, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { AppWindow as AppWindowIcon, Clock, FolderOpen, Layers, LayoutGrid, OctagonX, Pin, PinOff, Plus, ShieldCheck, UserRound, VolumeX, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { Popover } from "../components/ui";
 import { WindowPreviewCard } from "../components/WindowPreviewCard";
-import { getHub, useHub } from "../engine/DataHub";
+import { getHub, unseen, useHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { canElevate, errorMessage, ipc, isExtraDock, subscribe } from "../lib/ipc";
 import { patchSettings, usePreview, useSettings } from "../lib/hooks";
 import { exeKey, moveId, orderApps, stepVolume } from "../lib/dockApps";
+import { glideFromPlaces, rememberPlaces } from "../lib/glide";
 import { pushDragCapture } from "../lib/hitRegions";
+import { motion, prefersReducedMotion } from "../lib/motion";
 import { isRtl } from "../lib/rtl";
 import type { AppAudio, AppEntry, BrowserProfile, RecentItem, WidgetProps } from "../types/lucent";
 
@@ -29,6 +31,35 @@ const iconCache = new Map<string, string>();
 const inflight = new Map<string, Promise<string | null>>();
 /** Mirrors the backend LRU bound so a long session cannot accumulate icon data URLs. */
 const ICON_CACHE_LIMIT = 64;
+
+// Windows that asked for attention (HSHELL_FLASH), until they are activated: their app button glows,
+// as on the Windows taskbar.
+let flashing = new Set<number>();
+const flashListeners = new Set<() => void>();
+let flashStarted = false;
+function setFlashing(next: Set<number>): void {
+  flashing = next;
+  flashListeners.forEach((l) => l());
+}
+function useFlashing(): Set<number> {
+  if (!flashStarted && typeof window !== "undefined") {
+    flashStarted = true;
+    subscribe("apps:flash", (hwnd) => setFlashing(new Set(flashing).add(hwnd)));
+    subscribe("apps:foreground", (hwnd) => {
+      if (!flashing.has(hwnd)) return;
+      const next = new Set(flashing);
+      next.delete(hwnd);
+      setFlashing(next);
+    });
+  }
+  return useSyncExternalStore(
+    (l) => {
+      flashListeners.add(l);
+      return () => flashListeners.delete(l);
+    },
+    () => flashing,
+  );
+}
 
 function rememberIcon(key: string, url: string): void {
   iconCache.delete(key);
@@ -40,11 +71,20 @@ function rememberIcon(key: string, url: string): void {
   }
 }
 
-function fetchIcon(key: string): Promise<string | null> {
+/** The bar's icon size in device pixels (Richard, 2026-12-10: Windows' taskbar icons « felt more high res »): each
+ *  icon is rendered by the shell at exactly the size it is shown, not a 32 px icon stretched. */
+export function barIconPx(): number {
+  const host = document.querySelector(".lb-pill") ?? document.documentElement;
+  const css = parseFloat(getComputedStyle(host).getPropertyValue("--lb-icon")) || 30;
+  return Math.round(css * (window.devicePixelRatio || 1));
+}
+
+function fetchIcon(iconKey: string, px: number): Promise<string | null> {
+  const key = `${iconKey}@${px}`;
   let p = inflight.get(key);
   if (!p) {
     p = ipc
-      .getAppIcon(key)
+      .getAppIcon(iconKey, px)
       .catch(() => null)
       .then((url) => {
         inflight.delete(key);
@@ -56,7 +96,9 @@ function fetchIcon(key: string): Promise<string | null> {
   return p;
 }
 
-function useIcon(key: string): string | null {
+function useIcon(iconKey: string): string | null {
+  const px = barIconPx();
+  const key = `${iconKey}@${px}`;
   const [src, setSrc] = useState<string | null>(() => iconCache.get(key) ?? null);
   useEffect(() => {
     const cached = iconCache.get(key);
@@ -69,7 +111,7 @@ function useIcon(key: string): string | null {
     let timer = 0;
     const attempt = () => {
       attempts += 1;
-      void fetchIcon(key).then((url) => {
+      void fetchIcon(iconKey, px).then((url) => {
         if (!alive) return;
         if (url) setSrc(url);
         else if (attempts < 4) timer = window.setTimeout(attempt, 2500 * attempts);
@@ -130,16 +172,23 @@ function AppButton(props: {
   drag: DragHandlers;
   /** `translate` while an icon is dragged (this one follows the pointer, neighbours make room). */
   dragStyle?: React.CSSProperties;
+  /** Win held: the digit Win+N opens for this icon (null = none shown). */
+  digit?: number | null;
 }) {
-  const { app, onError, onHoverStart, onHoverEnd, onDismissPreview, onChanged, dropTarget, dropCount, drag, dragStyle } = props;
+  const { app, onError, onHoverStart, onHoverEnd, onDismissPreview, onChanged, dropTarget, dropCount, drag, dragStyle, digit = null } = props;
   const { t } = useI18n();
+  const position = useHub((s) => s.position);
   const icon = useIcon(app.iconKey);
   const [menu, setMenu] = useState(false);
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
   const [recent, setRecent] = useState<RecentItem[]>([]);
   const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
+  // The arranged group (Arrange windows): its windows and the key that brings them up, read when the menu opens.
+  const [group, setGroup] = useState<{ hwnds: number[]; hotkey: string }>({ hwnds: [], hotkey: "" });
   const ref = useRef<HTMLButtonElement | null>(null);
   const running = app.windows.length > 0;
+  const flash = useFlashing();
+  const attention = !app.isActive && app.windows.some((w) => flash.has(w.hwnd));
   const allMinimized = running && app.windows.every((w) => w.isMinimized);
 
   // macOS dock motion: the icon bounces while its app opens (click or file drop), nothing else.
@@ -168,6 +217,17 @@ function AppButton(props: {
       })
       .finally(() => (launching.current = false));
   };
+  // Its last window closed: the icon of a pinned app sinks a little and comes back up.
+  const wasRunning = useRef(running);
+  useEffect(() => {
+    const closed = wasRunning.current && !running;
+    wasRunning.current = running;
+    if (!closed || prefersReducedMotion()) return;
+    const { bounce: up } = motion();
+    const down = position === "top" ? "0 -5px" : "0 5px";
+    const el = ref.current?.querySelector(".lb-dock-img");
+    el?.animate([{ translate: "0 0", easing: "cubic-bezier(0.3, 0.7, 0.4, 1)" }, { translate: down, offset: 0.2, easing: up.easing }, { translate: "0 0" }], { duration: up.ms * 1.25 });
+  }, [running, position]);
   const imgClass = `lb-dock-img ${dropTarget ? "lb-drop-target" : ""} ${bouncing ? "lb-dock-launch" : ""}`;
   const away = getHub().position === "top" ? 1 : -1;
 
@@ -216,9 +276,15 @@ function AppButton(props: {
   };
   const closeAll = () => app.windows.forEach((w) => ipc.closeAppWindow(w.hwnd).catch((e) => onError(errorMessage(e))));
 
-  const click = () => {
+  // Windows gestures: Shift+click opens a new instance, Ctrl+Shift+click runs it as administrator.
+  const click = (e?: React.MouseEvent) => {
     if (drag.consumeClick()) return;
     onDismissPreview();
+    if (e?.shiftKey && e.ctrlKey && app.launchPath) {
+      if (canElevate(app.launchPath, app.exePath)) void ipc.launchAppAdmin(app.launchPath).catch((err) => onError(errorMessage(err)));
+      return;
+    }
+    if (e?.shiftKey) return launch(running);
     if (!running) return launch();
     if (app.windows.length === 1) return activate(app.windows[0].hwnd);
     setMenu((m) => !m);
@@ -252,6 +318,22 @@ function AppButton(props: {
           submenu: recent.map((r) => ({ id: `recent-${r.path}`, label: r.name, onSelect: () => void ipc.openRecent(r.path).catch((e) => onError(errorMessage(e))) })),
         }]
       : []),
+    ...(running && group.hwnds.length > 1 && app.windows.some((w) => group.hwnds.includes(w.hwnd))
+      ? [{
+          id: "arrange-group",
+          label: group.hotkey ? `${t("apps.arrangeGroup")} (${group.hotkey})` : t("apps.arrangeGroup"),
+          icon: Layers,
+          onSelect: () => void ipc.arrangeGroupSummon().catch((e) => onError(errorMessage(e))),
+        }]
+      : []),
+    ...(running
+      ? [{
+          id: "arrange",
+          label: t("apps.arrange"),
+          icon: LayoutGrid,
+          onSelect: () => void ipc.openWindow("arrange").catch((e) => onError(errorMessage(e))),
+        }]
+      : []),
     ...(running
       ? [{
           id: "close",
@@ -259,19 +341,14 @@ function AppButton(props: {
           icon: X,
           onSelect: closeAll,
         },
-        // Like Windows 11's taskbar (#33). Confirmed in a one-item submenu: unsaved work is lost.
+        // Like Windows 11's taskbar (#33): ends it on the click, as Windows does (Richard, 2026-12-13: the confirm
+        // submenu was one click too many).
         {
           id: "end-task",
           label: t("apps.endTask"),
           icon: OctagonX,
           danger: true,
-          submenu: [{
-            id: "end-task-confirm",
-            label: t("apps.endTaskConfirm", { name: app.name }),
-            icon: OctagonX,
-            danger: true,
-            onSelect: () => void ipc.endAppTask(app.windows.map((w) => w.hwnd)).catch((e) => onError(errorMessage(e))),
-          }],
+          onSelect: () => void ipc.endAppTask(app.windows.map((w) => w.hwnd)).catch((e) => onError(errorMessage(e))),
         }]
       : []),
     pinned
@@ -284,7 +361,7 @@ function AppButton(props: {
           disabled: !app.launchPath,
           onSelect: () => app.launchPath && ipc.pinApp(app.launchPath, app.name, app.iconKey).then(onChanged, (e) => onError(errorMessage(e))),
         },
-    // Any program, not only the ones Lucent found: Windows' open dialog (.exe / .lnk).
+    // Any program, not only the ones Herzbar found: Windows' open dialog (.exe / .lnk).
     {
       id: "add-app",
       label: t("apps.addApp"),
@@ -304,8 +381,10 @@ function AppButton(props: {
         data-mag=""
         data-mag-label={app.name}
         data-app-id={app.id}
-        className="lb-icon-btn lb-focus relative flex h-full shrink-0 flex-col items-center justify-center rounded-[12px]"
-        style={{ width: "calc(var(--lb-icon) + 12px)", ...dragStyle }}
+        data-dragged={dragStyle?.zIndex ? "" : undefined}
+        data-attention={attention ? "" : undefined}
+        className="lb-icon-btn lb-focus relative flex h-full shrink-0 flex-col items-center justify-center rounded-[var(--lb-app-radius)]"
+        style={{ width: "var(--lb-app-slot, calc(var(--lb-icon) + 12px))", ...dragStyle }}
         title={app.windows.length === 1 ? app.windows[0].title : app.name}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
@@ -318,7 +397,7 @@ function AppButton(props: {
         onWheel={(e) => void onWheel(e)}
         // No autoscroll cursor on the middle button.
         onMouseDown={(e) => e.button === 1 && e.preventDefault()}
-        onClick={click}
+        onClick={(e) => click(e)}
         onPointerEnter={(e) => onHoverStart(app, e.currentTarget)}
         onPointerLeave={onHoverEnd}
         onContextMenu={(e) => {
@@ -329,19 +408,20 @@ function AppButton(props: {
           setCtx({ x: e.clientX, y: e.clientY });
           setRecent([]);
           setProfiles([]);
+          void ipc.arrangeGroup().then((g) => setGroup(g ?? { hwnds: [], hotkey: "" })).catch(() => undefined);
           if (app.launchPath) void ipc.browserProfiles(app.launchPath).then(setProfiles).catch(() => undefined);
           if (app.exePath) void ipc.appRecentFiles(app.exePath).then(setRecent).catch(() => undefined);
         }}
         onAuxClick={(e) => {
+          // Middle click opens a new instance, as on the Windows taskbar (Close lives in the menu).
           if (e.button !== 1) return;
           onDismissPreview();
-          if (running) closeAll();
-          else launch();
+          launch(running);
         }}
       >
         <span
           data-mag-icon=""
-          className="flex items-center justify-center"
+          className="relative flex items-center justify-center"
           style={{ width: "var(--lb-icon)", height: "var(--lb-icon)", ["--lb-away" as string]: away }}
           // The bounce runs until the app has a window (checked once per hop, so it always lands), 10 s at most.
           onAnimationIteration={() => (running || Date.now() - bounceSince.current > 10_000) && setBouncing(false)}
@@ -357,9 +437,11 @@ function AppButton(props: {
           ) : (
             <AppWindowIcon style={{ width: "var(--lb-icon)", height: "var(--lb-icon)" }} className={`lb-muted ${imgClass}`} />
           )}
+          {/* Inside the icon box, so it sits on this icon whatever the bar size, scale or magnification. */}
+          {digit != null && <span className="lb-digit-badge" aria-hidden>{digit}</span>}
         </span>
         <span
-          className="absolute bottom-[2px] left-1/2 h-[3px] -translate-x-1/2 rounded-full"
+          className="lb-app-pip absolute bottom-[2px] left-1/2 h-[3px] -translate-x-1/2 rounded-full"
           style={{
             width: app.isActive ? 14 : running ? 4 : 0,
             background: app.isActive ? "var(--lb-accent)" : "var(--lb-muted)",
@@ -406,6 +488,7 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   const [apps, setApps] = useState<AppEntry[]>([]);
   // JSON of the last list shown: kept across re-runs of the polling effect (each reveal re-runs it).
   const shownKey = useRef("");
+  const idsRef = useRef("");
   const [error, setError] = useState<string | null>(null);
   const [hover, setHover] = useState<{ id: string; rect: DOMRect } | null>(null);
   const hoverRef = useRef(hover);
@@ -463,6 +546,10 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   const swallowClick = useRef(false);
   const upRef = useRef<() => void>(() => undefined);
   const shownIds = shown.map((a) => a.id);
+  const order = shownIds.join("\n");
+  useLayoutEffect(() => {
+    if (!preview) glideFromPlaces();
+  }, [order, preview]);
   const handlers: DragHandlers = {
     onPointerDown: (e, id) => {
       if (preview || vertical || e.button !== 0) return;
@@ -542,6 +629,7 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   const sentIcons = useRef("");
   const genie = useSettings()?.macosWindowAnimation !== false;
   const slidAway = useHub((s) => s.fullscreen);
+  const outOfSight = useHub(unseen);
   const edge = useHub((s) => s.position);
   const [relaid, setRelaid] = useState(0);
   useEffect(() => {
@@ -558,17 +646,21 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
       window.clearTimeout(timer);
     };
   }, [preview]);
+  // What the report is made of: a window's new title must not start the wait again.
+  const iconKey = apps.map((a) => `${a.id}:${a.windows.map((w) => w.hwnd).join(",")}`).join("\n");
+  const listed = useRef(apps);
+  listed.current = apps;
   useEffect(() => {
     if (preview || isExtraDock || slidAway) return;
     let alive = true;
-    // Bounding rects include the pill's slide transform: wait for the reveal (460 ms) to settle.
+    // Bounding rects include the pill's slide transform and the icons' wave: wait for the reveal to settle.
     const timer = window.setTimeout(() => {
       void screenOrigin()
         .then((origin) => {
           if (!alive) return;
           const icons = !genie
             ? []
-            : apps.flatMap((a) => {
+            : listed.current.flatMap((a) => {
                 const el = document.querySelector(`[data-app-id="${CSS.escape(a.id)}"] [data-mag-icon]`);
                 if (!el) return [];
                 const rect = toScreen(el.getBoundingClientRect(), origin);
@@ -580,12 +672,43 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
           void ipc.setDockIconRects(icons).catch(() => undefined);
         })
         .catch(() => undefined);
-    }, 500);
+    }, 900);
     return () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [apps, preview, genie, slidAway, edge, relaid]);
+  }, [iconKey, preview, genie, slidAway, edge, relaid]);
+
+  // Win+1 … Win+9, Win+0, like the Windows taskbar: the Nth icon, exactly as a click on it (launch when stopped,
+  // bring forward, minimize the window already in front, cycle several windows). Main dock only.
+  useEffect(() => {
+    if (preview || isExtraDock) return;
+    return subscribe("winkey:digit", (n) => {
+      const buttons = stripRef.current?.querySelectorAll<HTMLElement>(":scope > [data-app-id]");
+      buttons?.[n - 1]?.click();
+    });
+  }, [preview]);
+
+  // Win held (Win+digit on): after a short hold, like the Windows taskbar, every one of the first ten icons shows the
+  // digit Win+N opens; the badges are drawn on the icons themselves, in the order the Win+N handler above counts.
+  const [digits, setDigits] = useState(false);
+  useEffect(() => {
+    if (preview || isExtraDock) return;
+    let timer = 0;
+    const off = subscribe("winkey:held", (held) => {
+      window.clearTimeout(timer);
+      if (held) timer = window.setTimeout(() => setDigits(true), 450);
+      else setDigits(false);
+    });
+    // A release the page never heard (focus games, a helper restart) must not leave them up.
+    const blur = () => setDigits(false);
+    window.addEventListener("blur", blur);
+    return () => {
+      off();
+      window.clearTimeout(timer);
+      window.removeEventListener("blur", blur);
+    };
+  }, [preview]);
 
   // Files dragged from Explorer: Tauri's native drop handler gives real paths (HTML5 drop does not).
   const [dropId, setDropId] = useState<string | null>(null);
@@ -636,9 +759,9 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
     let alive = true;
     let pending = false;
     const load = () => {
-      // No 1.5 s window enumeration while slid away (fullscreen app or auto-hide). `slidAway` re-runs
+      // No 1.5 s window enumeration while slid away, locked or dark. `outOfSight` re-runs
       // this effect, so the list is read the moment the dock comes back, not up to 1.5 s into view.
-      if (pending || getHub().fullscreen) return;
+      if (pending || unseen(getHub())) return;
       pending = true;
       ipc
         .listApps()
@@ -649,26 +772,40 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
           const key = JSON.stringify(next);
           if (key === shownKey.current) return;
           shownKey.current = key;
+          // Titles change all the time; only icons that come, go or change places move anything.
+          const ids = next.map((a) => a.id).join("\n");
+          if (!preview && ids !== idsRef.current && idsRef.current) rememberPlaces();
+          idsRef.current = ids;
           setApps(next);
         })
         .catch((e) => alive && setError(errorMessage(e)))
         .finally(() => (pending = false));
     };
     load();
-    const timer = window.setInterval(load, 1500);
-    const off = subscribe("apps:foreground", () => window.setTimeout(load, 60));
+    // Perf (2026-12-09): the shell hook says when windows change, so the poll is only a 5 s safety net (was 1.5 s).
+    // A burst of shell events (an app opening several windows) is read once, 120 ms after the last.
+    const timer = window.setInterval(load, 5000);
+    let soon = 0;
+    const later = (ms: number) => {
+      window.clearTimeout(soon);
+      soon = window.setTimeout(load, ms);
+    };
+    const off = subscribe("apps:foreground", () => later(60));
+    const offWindows = subscribe("apps:windows", () => later(120));
     return () => {
       alive = false;
       window.clearInterval(timer);
+      window.clearTimeout(soon);
       off();
+      offWindows();
     };
-  }, [preview, reloadKey, slidAway]);
+  }, [preview, reloadKey, outOfSight]);
 
   return (
     <div className={`flex shrink-0 items-center ${vertical ? "w-full flex-col" : "h-full"}`} title={error ?? undefined}>
       <div ref={stripRef} data-mag-group="apps" className={`flex items-center gap-[2px] ${vertical ? "w-full flex-col" : "h-full"}`}>
         {shown.map((app, i) => (
-          <AppButton key={app.id} app={app} onError={setError} onHoverStart={hoverStart} onHoverEnd={scheduleClose} onDismissPreview={dismissPreview} onChanged={reload} dropTarget={dropId === app.id} dropCount={drops[app.id] ?? 0} drag={handlers} dragStyle={dragStyle(i, app.id)} />
+          <AppButton key={app.id} app={app} onError={setError} onHoverStart={hoverStart} onHoverEnd={scheduleClose} onDismissPreview={dismissPreview} onChanged={reload} dropTarget={dropId === app.id} dropCount={drops[app.id] ?? 0} drag={handlers} dragStyle={dragStyle(i, app.id)} digit={digits && i < 10 ? (i + 1) % 10 : null} />
         ))}
         {apps.length === 0 && <div className="whitespace-nowrap px-2 lb-muted">{t("apps.none")}</div>}
       </div>

@@ -84,6 +84,15 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
 }
 
+/// Windows' own Start menu, opened the way the keyboard does: one tap of the Windows key (build 185, Richard:
+/// « when I click Windows it's actually the original one »). The tap is injected, so Herzbar's own Win-key hook lets
+/// it through.
+pub fn open_start() -> Result<(), String> {
+    let inputs = [key(VK_LWIN, false), key(VK_LWIN, true)];
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
+    if sent == inputs.len() { Ok(()) } else { Err("Windows blocked the Start key".into()) }
+}
+
 /// Ctrl+Win held, `keys` tapped one by one (Windows animates each switch), then released.
 fn chord(keys: &[VIRTUAL_KEY]) -> Result<(), String> {
     let send = |inputs: &[INPUT]| unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) } as usize == inputs.len();

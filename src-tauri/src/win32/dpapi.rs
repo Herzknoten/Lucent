@@ -8,7 +8,7 @@ use windows::core::w;
 
 /// Fixed application entropy so blobs written by lucent cannot be trivially unprotected by
 /// another process that happens to call CryptUnprotectData without it.
-/// Keeps its pre-Lucent value: changing it would make every stored secret unreadable.
+/// Keeps its pre-Herzbar value: changing it would make every stored secret unreadable.
 const ENTROPY: &[u8] = b"winglass.secret.v1";
 
 fn blob(data: &[u8]) -> CRYPT_INTEGER_BLOB {

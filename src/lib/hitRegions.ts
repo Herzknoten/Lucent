@@ -15,16 +15,25 @@ let lastSent = "";
 let frame = 0;
 let started = false;
 
+/** The backend adds this many physical px around every rect (HIT_PAD in window_manager.rs). */
+const HIT_PAD = 8;
+/** What stays of it at an island's ends: what lies between two islands belongs to the windows below. */
+const ISLE_PAD = 2;
+
 function flush(): void {
   frame = 0;
+  const narrower = (HIT_PAD - ISLE_PAD) / (window.devicePixelRatio || 1);
   // CSS px: the backend maps them with the window's real client width, so a stale or zoomed
   // devicePixelRatio (dock moved to a screen with another scale) can no longer shift the right side.
   const rects: HitRect[] = [];
   for (const el of elements) {
     if (!el.isConnected) continue;
-    const r = el.getBoundingClientRect();
+    // A card that grows out of its tile is clickable at its full size from the start (fixed to the window, so its
+    // layout box is in page px).
+    const r = el.matches(".lb-pop[data-liquid]") ? new DOMRect(el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight) : el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) continue;
-    rects.push([r.left, r.top, r.width, r.height]);
+    if (el.matches("[data-island], .lb-isle-foot")) rects.push([r.left + narrower, r.top, Math.max(1, r.width - 2 * narrower), r.height]);
+    else rects.push([r.left, r.top, r.width, r.height]);
   }
   const capture = captureCount > 0;
   const active = document.activeElement;
@@ -51,7 +60,11 @@ function ensureStarted(): void {
   started = true;
   // Catch CSS transitions / layout shifts that no observer reports.
   // Not while the dock is slid away (DataHub sets data-hidden): nothing is interactive then.
-  window.setInterval(() => document.documentElement.dataset.hidden !== "true" && scheduleHitFlush(), 250);
+  // Perf (2026-12-13): every 250 ms measured every hit element in every dock (a layout per tick, all day). Transitions and
+  // animations now report themselves; the timer is only a slow safety net.
+  window.setInterval(() => document.documentElement.dataset.hidden !== "true" && !document.hidden && scheduleHitFlush(), 1500);
+  for (const ev of ["transitionend", "transitioncancel", "animationend", "pointerup", "pointerleave"]) document.addEventListener(ev, scheduleHitFlush, true);
+  document.addEventListener("transitionrun", () => window.setTimeout(scheduleHitFlush, 120), true);
   window.addEventListener("resize", scheduleHitFlush);
   window.addEventListener("focusin", scheduleHitFlush);
   window.addEventListener("focusout", scheduleHitFlush);

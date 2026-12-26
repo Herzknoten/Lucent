@@ -7,6 +7,7 @@ import { useI18n } from "../i18n";
 import { WidgetBoundary } from "./ui";
 import { PreviewContext, useSettings } from "../lib/hooks";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
+import { isIslands } from "../lib/barStyle";
 import { CATEGORIES, WIDGETS, categoryLabel, newInstance, sanitizeLayout, searchWidgets, widgetDescription, widgetName } from "../widgets/WidgetRegistry";
 import type { LayoutItem, Span, WidgetCategory, WidgetDefinition } from "../types/lucent";
 
@@ -26,8 +27,11 @@ function PreviewStrip({ def, span }: { def: WidgetDefinition; span: Span }) {
   );
 }
 
-function WidgetTile(props: { def: WidgetDefinition; count: number; onAdd: (span: Span) => Promise<void> }) {
-  const { def, count, onAdd } = props;
+/** Tiles that exist once per bar (mirrors SINGLE_INSTANCE in commands.rs). */
+const SINGLE_INSTANCE = new Set(["todoist", "now", "claude-sessions", "syncfit", "hidden-tray", "status", "clock", "keyboard", "start-button"]);
+
+function WidgetTile(props: { def: WidgetDefinition; count: number; onAdd: (span: Span) => Promise<void>; note?: string }) {
+  const { def, count, onAdd, note } = props;
   const i18n = useI18n();
   const { t } = i18n;
   const [span, setSpan] = useState<Span>(def.defaultSize);
@@ -42,16 +46,16 @@ function WidgetTile(props: { def: WidgetDefinition; count: number; onAdd: (span:
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5 font-semibold">
             <span className="truncate">{widgetName(def, i18n)}</span>
-            {count > 0 && (
+            {count > 0 && !note && (
               <span className="shrink-0 whitespace-nowrap rounded-full px-1.5 text-[10px] font-medium" style={{ background: "var(--lb-card-hover)" }}>
                 {t("picker.inDock", { count })}
               </span>
             )}
           </div>
-          <div className="text-[11.5px] lb-muted">{widgetDescription(def, i18n)}</div>
+          <div className="text-[11.5px] lb-muted">{note ?? widgetDescription(def, i18n)}</div>
         </div>
       </div>
-      <div className="flex items-center gap-1.5">
+      {!note && <div className="flex items-center gap-1.5">
         {def.sizes.length > 1 &&
           def.sizes.map((s) => (
             <button
@@ -81,7 +85,7 @@ function WidgetTile(props: { def: WidgetDefinition; count: number; onAdd: (span:
           {state === "added" ? <Check size={12} /> : <Plus size={12} />}
           {state === "added" ? t("common.added") : t("common.add")}
         </button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -112,7 +116,8 @@ export function WidgetPickerModal() {
     };
   }, []);
 
-  const disabled = useSettings()?.disabledModules;
+  const settings = useSettings();
+  const disabled = settings?.disabledModules;
   const results = searchWidgets(query, category, i18n, disabled);
   const counts = useMemo(() => {
     const m = new Map<string, number>();
@@ -125,6 +130,8 @@ export function WidgetPickerModal() {
     try {
       const current = sanitizeLayout(await ipc.getLayout());
       if (def.id === "apps" && current.some((l) => l.widgetId === "apps")) throw new Error(t("picker.appsAlreadyAdded"));
+      // One per bar (the backend drops later copies on load too).
+      if (SINGLE_INSTANCE.has(def.id) && current.some((l) => l.widgetId === def.id)) throw new Error(`${def.name} is already on the bar`);
       const next = def.id === "apps" ? [newInstance(def.id, span), ...current] : [...current, newInstance(def.id, span)];
       await ipc.saveLayout(next);
       setLayout(next);
@@ -161,7 +168,7 @@ export function WidgetPickerModal() {
             <button
               key={c}
               className="lb-focus shrink-0 whitespace-nowrap rounded-full border-none px-3 py-1 text-[12px]"
-              style={{ background: c === category ? "var(--lb-text)" : "var(--lb-card)", color: c === category ? "var(--lb-menu)" : undefined }}
+              style={{ background: c === category ? "var(--lb-accent)" : "var(--lb-card)", color: c === category ? "#fff" : undefined, fontWeight: c === category ? 600 : undefined }}
               onClick={() => setCategory(c)}
             >
               {categoryLabel(c, i18n)}
@@ -175,7 +182,7 @@ export function WidgetPickerModal() {
         )}
         <div className="lb-thin-scroll grid flex-1 auto-rows-min grid-cols-2 gap-3 overflow-y-auto px-5 pb-5 md:grid-cols-3">
           {results.map((def) => (
-            <WidgetTile key={def.id} def={def} count={counts.get(def.id) ?? 0} onAdd={(span) => add(def, span)} />
+            <WidgetTile key={def.id} def={def} count={counts.get(def.id) ?? 0} onAdd={(span) => add(def, span)} note={def.id === "now" && isIslands(settings) ? "In the Islands bar style the pill in the middle takes its place." : undefined} />
           ))}
           {results.length === 0 && <div className="col-span-full py-10 text-center lb-muted">{t("picker.noMatch", { query })}</div>}
         </div>

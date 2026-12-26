@@ -32,19 +32,20 @@ function sample(src: string): Promise<string[]> {
 }
 
 export function useAmbientColors(enabled: boolean): string[] {
-  const media = useHub((s) => s.media);
+  // Off: the whole bar uses this, and would draw again with every position update of the player.
+  const media = useHub((s) => (enabled ? s.media : null));
   const [colors, setColors] = useState<string[]>([]);
   const [pausedLong, setPausedLong] = useState(false);
-  const playing = media.status === "Playing";
-  const paused = media.status === "Paused";
-  const cover = enabled && media.available && (playing || paused) ? media.thumbnail : null;
+  const playing = media?.status === "Playing";
+  const paused = media?.status === "Paused";
+  const cover = media?.available && (playing || paused) ? media.thumbnail : null;
 
   useEffect(() => {
     setPausedLong(false);
     if (!paused) return;
     const timer = window.setTimeout(() => setPausedLong(true), PAUSE_GRACE_MS);
     return () => window.clearTimeout(timer);
-  }, [paused, media.title]);
+  }, [paused, media?.title]);
 
   useEffect(() => {
     if (!cover) {

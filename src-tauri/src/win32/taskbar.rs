@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    FindWindowExW, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
 };
 use windows::core::w;
 
@@ -55,7 +55,7 @@ static CURRENT_MODE: AtomicI64 = AtomicI64::new(0);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 fn state_file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("lucent").join("taskbar_state.json"))
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(crate::storage::db::APP_DIR).join("taskbar_state.json"))
 }
 
 fn persist_original(state: u32) {
@@ -81,15 +81,24 @@ fn read_persisted() -> Option<u32> {
     serde_json::from_str::<PersistedState>(&text).ok().map(|p| p.original_state)
 }
 
+/// Explorer's `Shell_TrayWnd`: Herzbar's own short-lived stand-in (`tray_learn`) is passed over.
+pub fn explorer_tray() -> Option<HWND> {
+    let mut after: Option<HWND> = None;
+    for _ in 0..8 {
+        let hwnd = unsafe { FindWindowExW(None, after, w!("Shell_TrayWnd"), None) }.ok().filter(|h| !h.is_invalid())?;
+        if super::apps_enum::window_pid(hwnd) != std::process::id() {
+            return Some(hwnd);
+        }
+        after = Some(hwnd);
+    }
+    None
+}
+
 /// Primary `Shell_TrayWnd` followed by every `Shell_SecondaryTrayWnd`.
 pub fn find_taskbars() -> Vec<HWND> {
     let mut out = Vec::new();
     unsafe {
-        if let Ok(primary) = FindWindowW(w!("Shell_TrayWnd"), None) {
-            if !primary.is_invalid() {
-                out.push(primary);
-            }
-        }
+        out.extend(explorer_tray());
         let mut after: Option<HWND> = None;
         // Bounded loop: no machine has more than a few dozen monitors.
         for _ in 0..64 {
@@ -106,7 +115,7 @@ pub fn find_taskbars() -> Vec<HWND> {
 }
 
 fn appbar_data() -> APPBARDATA {
-    let primary = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
+    let primary = explorer_tray().unwrap_or_default();
     APPBARDATA {
         cbSize: std::mem::size_of::<APPBARDATA>() as u32,
         hWnd: primary,
@@ -256,18 +265,23 @@ pub fn enforce_hidden() {
 /// Restore for good: the process is exiting.
 pub fn restore_for_exit() {
     QUITTING.store(true, Ordering::SeqCst);
+    // Step marks: the 178 quit (2026-12-18) stalled somewhere in here for 8 s until the watchdog ended it.
     if MODIFIED.load(Ordering::SeqCst) {
         // A normal quit has time to keep the desktop icons in place; restore() below stays the plain, instant path.
         show_all();
+        super::exit_log("quit: taskbars shown");
         let original = ORIGINAL_STATE.load(Ordering::SeqCst);
         if original != u32::MAX {
             change_state(original, true);
         }
+        super::exit_log("quit: taskbar state and desktop icons settled");
     }
+    super::appbar::release_all();
+    super::exit_log("quit: reserved space released");
     restore();
 }
 
-/// Lucent is exiting: nothing may hide the taskbar or reserve screen space again.
+/// Herzbar is exiting: nothing may hide the taskbar or reserve screen space again.
 pub fn quitting() -> bool {
     QUITTING.load(Ordering::SeqCst)
 }

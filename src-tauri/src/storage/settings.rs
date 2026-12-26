@@ -61,6 +61,23 @@ impl Default for RenewalRule {
     }
 }
 
+/// Alerts for problems that last (`win32::system_alerts`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SystemAlertRule {
+    pub enabled: bool,
+    pub cpu_temp_c: f64,
+    pub memory_percent: f64,
+    /// How long the processor or the memory must stay over its limit.
+    pub minutes: f64,
+    pub disk_free_gb: f64,
+}
+impl Default for SystemAlertRule {
+    fn default() -> Self {
+        Self { enabled: true, cpu_temp_c: 90.0, memory_percent: 90.0, minutes: 2.0, disk_free_gb: 15.0 }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Automations {
@@ -68,6 +85,7 @@ pub struct Automations {
     pub ai_limit_warning: AiLimitRule,
     pub revenue_milestone: RevenueRule,
     pub renewal_reminder: RenewalRule,
+    pub system_alerts: SystemAlertRule,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,12 +112,29 @@ pub struct ProviderConfig {
     pub weather_longitude: f64,
     pub weather_city: String,
     pub weather_fahrenheit: bool,
+    /// Follow the approximate location of the internet connection (IP lookup, weather only) instead of `weather_city`,
+    /// which stays the fallback.
+    pub weather_auto_location: bool,
     pub revenue_goal: f64,
     pub deepseek_budget: f64,
     pub grok_budget: f64,
     /// Read Gemini CLI / Codex CLI credentials from the user's profile when no token is set.
     pub use_local_cli_credentials: bool,
     pub poll_minutes: u32,
+    /// Todoist filter query for the Tasks widget.
+    pub todoist_filter: String,
+    /// ntfy server for the Alerts widget (topics and token are secrets).
+    pub ntfy_server: String,
+    /// « Stack feeds »: JSON endpoints in the Stack feed format (headers are a secret).
+    pub stack_feeds: Vec<crate::providers::stack::StackFeed>,
+    /// Claude sessions widget: the status endpoint (an https URL, e.g. one published with `tailscale serve`).
+    pub claude_sessions_url: String,
+    /// Drop verbs « Send to folder »: a local or network folder files dropped on the bar are copied into.
+    pub drop_folder: String,
+    /// A label for that folder on the verb ("rec-dev", "NAS"); empty shows the folder's own name.
+    pub drop_folder_label: String,
+    /// Drop verbs « Send to phone »: the Tailscale device name Taildrop sends to.
+    pub taildrop_device: String,
 }
 impl Default for ProviderConfig {
     fn default() -> Self {
@@ -118,11 +153,19 @@ impl Default for ProviderConfig {
             weather_longitude: -74.0060,
             weather_city: "New York".into(),
             weather_fahrenheit: true,
+            weather_auto_location: true,
             revenue_goal: 15000.0,
             deepseek_budget: 50.0,
             grok_budget: 50.0,
             use_local_cli_credentials: false,
             poll_minutes: 5,
+            todoist_filter: "Now".into(),
+            ntfy_server: "https://ntfy.sh".into(),
+            stack_feeds: Vec::new(),
+            claude_sessions_url: String::new(),
+            drop_folder: String::new(),
+            drop_folder_label: String::new(),
+            taildrop_device: String::new(),
         }
     }
 }
@@ -175,7 +218,7 @@ pub const MAX_DOCK_OFFSET: f64 = 48.0;
 pub const MAX_CUSTOM_CSS: usize = 32 * 1024;
 
 /// Current settings document revision.
-pub const SCHEMA: u32 = 8;
+pub const SCHEMA: u32 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -189,7 +232,7 @@ pub struct Settings {
     pub monitor_pinned: bool,
     pub taskbar_mode: String,
     pub hide_on_fullscreen: bool,
-    /// « Seulement sur le bureau »: the dock shows only while the desktop (or Lucent itself) is in front, hidden over
+    /// « Seulement sur le bureau »: the dock shows only while the desktop (or Herzbar itself) is in front, hidden over
     /// every app window (Discord user request: « I want it showing with the wallpaper, not all times »). Off by default.
     pub desktop_only: bool,
     /// While a fullscreen app has the dock hidden, a cursor resting still at the docked edge (no
@@ -204,10 +247,29 @@ pub struct Settings {
     pub glass_all_monitors: bool,
     /// macOS genie on dock minimize / restore; off = Windows' own window animation.
     pub macos_window_animation: bool,
+    /// An amber ring around the window a session jump brings up, until he types, clicks or scrolls in it
+    /// (win32/highlight.rs). Richard, 2026-12-10.
+    pub highlight_after_jump: bool,
+    /// Toasts when « Sync my edits » sends a document's edits through Syncthing and when they are synced
+    /// (win32/syncthing.rs).
+    pub sync_pause_toasts: bool,
+    /// The live spectrum of what is playing in the music tile, its flyout and the floating player
+    /// (win32/audio_viz.rs). Richard, 2026-12-12; on by default.
+    pub music_visualizer: bool,
+    /// Live DWM thumbnails in the hover previews (off: the still PNG only). A kill switch for bisecting dwm.exe
+    /// crashes in udwm.dll on Richard's laptop (2026-12-10); on by default.
+    pub live_thumbnails: bool,
+    /// The « Windows 11 dark » theme's DWM acrylic behind the bar (off: the theme's flat surface). Same bisect switch.
+    pub acrylic_backdrop: bool,
     /// Motion used while `macos_window_animation` is on: "genie" | "pop" | "glide" | "windows" | "none" (old "warp" = genie).
     pub window_animation_style: String,
     /// Genie length preset: "fast" (190 ms) | "normal" (260 ms) | "smooth" (340 ms).
     pub window_animation_speed: String,
+    /// How the bar moves (build 242): "springy" | "calm" (no overshoot, no hopping icons). Windows' own « Animation
+    /// effects » switch wins over both.
+    pub bar_motion: String,
+    /// "relaxed" | "normal" | "snappy".
+    pub bar_motion_speed: String,
     /// Dock glass tint swatch: "clear" | "azure" | "violet" | "mint" | "smoke" | "rose" | "amber" | "ocean".
     pub glass_tint: String,
     /// The first-launch Setup Wizard was finished (false only for a fresh install).
@@ -242,12 +304,21 @@ pub struct Settings {
     pub apps_max: u32,
     /// Percent per wheel notch over a dock app icon (that app's mixer volume): 1, 2 or 5.
     pub app_volume_step: u32,
-    /// A lone Windows key press opens Lucent search instead of Start (off by default).
+    /// A lone Windows key press opens Herzbar search instead of Start (off by default).
     pub win_key_search: bool,
-    /// A lone Windows key press opens Lucent's Start menu instead of Windows' (on by default, Windows Start stays one more press away; wins over search).
+    /// A lone Windows key press opens Herzbar's Start menu instead of Windows' (on by default, Windows Start stays one more press away; wins over search).
     pub win_key_menu: bool,
-    /// Alt+Space opens Lucent search (off by default: it is Windows' window menu and PowerToys Run's shortcut).
+    /// The bar's Start button and a lone Windows key press open Windows' own Start menu, not Herzbar's (on by
+    /// default since build 185; wins over `win_key_menu`).
+    pub native_start: bool,
+    /// Win+1 … Win+0 open the bar's apps, whether or not the lone Windows key opens Herzbar's menu (on by default).
+    pub win_key_digits: bool,
+    /// Alt+Space opens Herzbar search (off by default: it is Windows' window menu and PowerToys Run's shortcut).
     pub search_hotkey: bool,
+    /// Build 162: the microphone mute shortcut, e.g. « Ctrl+Alt+F9 ». Empty: Win+Alt+M.
+    pub mic_hotkey: String,
+    /// Build 165: the shortcut that approves the Claude request whose notice is showing. Empty: Win+Alt+Y.
+    pub approve_hotkey: String,
     /// "float": windows go under the dock (full-height work area); "reserve": the dock's band is taken off the
     /// work area so maximized windows stop above it (only while the dock does not auto-hide).
     pub window_overlap: String,
@@ -256,8 +327,34 @@ pub struct Settings {
     /// « Style de la barre : Pleine largeur »: a top / bottom dock spans its whole screen edge, flush with it (no offset),
     /// square corners, like the Windows taskbar. Side docks ignore it.
     pub full_width: bool,
+    /// Bar style « Islands » (build 243, Richard: « add it as a theme or style »): separate capsules around a centre
+    /// pill, laid out and reserving space like the full-width bar but off the edge by `dock_offset`. Wins over
+    /// `full_width`, which keeps its value for the way back. Side docks ignore it.
+    pub bar_islands: bool,
     /// « Contour » (every theme): the bar border, its inner lip, the tile rings and the glass rim. Off = no line at all.
     pub bar_outline: bool,
+    /// Full bar: the day as a hairline along its inner edge, calendar events as segments, a tick for now
+    /// (Richard, 2026-12-09: on by default, switchable from the bar's menu).
+    pub bar_timeline: bool,
+    /// Full bar: one quiet coloured glow along the inner edge for the most urgent signal (meeting soon, a failed check,
+    /// a focus session).
+    pub edge_glow: bool,
+    /// The bell at the end of the bar: Windows' notification panel (build 244, Richard: no way to it from the bar).
+    pub bar_notifications: bool,
+    /// Full bar: widgets on automatic size use spare room to show more (build 238, on by default).
+    pub grow_widgets: bool,
+    /// Contexts (Richard, 2026-12-09): tiles marked « at the desk » or « away » show only there. "auto" reads it from
+    /// the screens (two or more connected = at the desk); "desk" / "away" pin it.
+    pub bar_context: String,
+    /// Meeting mode: presenting mode switches itself on while a call holds the microphone, and off after.
+    pub private_in_calls: bool,
+    /// Build 121 « quiet bar » (Richard: the bar lacked the Windows taskbar's professional feel): one text size, icons
+    /// in one colour at rest, colour only for what needs him.
+    pub quiet_bar: bool,
+    /// Build 133, call devices: the microphone and the output a call switches to (endpoint ids; empty = leave as is).
+    /// The previous ones come back when the call ends.
+    pub call_input: String,
+    pub call_output: String,
     /// Clock format: "auto" (the language decides) | "12h" | "24h" (any language).
     pub time_format: String,
     /// The dock's Start button picture: a `storage::media` file name (GIF / PNG / JPG / WebP in `widget_media`),
@@ -268,6 +365,11 @@ pub struct Settings {
     /// Settings › Avancé « CSS personnalisé »: the user's own stylesheet, applied to the docks only (#15).
     /// Capped at `MAX_CUSTOM_CSS` bytes.
     pub custom_css: String,
+    /// « Web panels »: the user's own web apps, opened from the dock in a pop-out window.
+    pub web_panels: Vec<crate::providers::stack::StackFeed>,
+    /// Tray apps shown on the bar beside the ^ chevron (dragged out of its card), in order: the exe's
+    /// `app_search::stable_key` (a TrayIcon's `key`), or `name:<name>` for an icon without one.
+    pub tray_pinned: Vec<String>,
     /// How the picture fills the Start button: "cover" | "contain".
     pub start_button_fit: String,
     /// Dock corner radius in px (cards follow concentrically).
@@ -306,8 +408,15 @@ impl Default for Settings {
             dock_all_monitors: true,
             glass_all_monitors: false,
             macos_window_animation: true,
+            live_thumbnails: true,
+            highlight_after_jump: true,
+            sync_pause_toasts: true,
+            music_visualizer: true,
+            acrylic_backdrop: true,
             window_animation_style: "genie".into(),
             window_animation_speed: "normal".into(),
+            bar_motion: "springy".into(),
+            bar_motion_speed: "normal".into(),
             glass_tint: "clear".into(),
             has_completed_setup: false,
             simulation: false,
@@ -329,15 +438,31 @@ impl Default for Settings {
             app_volume_step: 5,
             win_key_search: false,
             win_key_menu: true, // on by default (also for WinGlass users, whose settings never had the key)
+            native_start: true,
+            win_key_digits: true,
             search_hotkey: false,
+            mic_hotkey: String::new(),
+            approve_hotkey: String::new(),
             window_overlap: "float".into(),
             dock_offset: DEFAULT_DOCK_OFFSET,
             full_width: false,
+            bar_islands: false,
             bar_outline: true,
+            bar_timeline: true,
+            edge_glow: true,
+            bar_notifications: true,
+            grow_widgets: true,
+            bar_context: "auto".into(),
+            private_in_calls: true,
+            quiet_bar: true,
+            call_input: String::new(),
+            call_output: String::new(),
             time_format: "auto".into(),
             start_button_image_path: None,
             start_button_width: 1.0,
             custom_css: String::new(),
+            web_panels: Vec::new(),
+            tray_pinned: Vec::new(),
             start_button_fit: "cover".into(),
             dock_radius: 22.0,
             glass_refraction: 1.0,
@@ -358,12 +483,20 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(db: &Db) -> Settings {
-        let Some(json) = db.kv_get("settings") else { return Settings::default() };
+        // First run: the interface follows the Windows display language (upstream defaulted to French).
+        let Some(json) = db.kv_get("settings") else { return Settings { language: crate::i18n::windows_ui_language().into(), ..Settings::default() } };
         let (settings, migrated) = Settings::parse(&json);
         if migrated {
             let _ = settings.save(db);
         }
         settings
+    }
+
+    /// At most 32 pinned tray apps, each key at most 600 bytes, no duplicates.
+    pub fn cap_tray_pinned(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.tray_pinned.retain(|k| !k.is_empty() && k.len() <= 600 && seen.insert(k.clone()));
+        self.tray_pinned.truncate(32);
     }
 
     /// Parse a stored document, upgrading older revisions. Returns `(settings, changed)`.
@@ -426,9 +559,15 @@ impl Settings {
             settings.has_completed_setup = true;
         }
         if stored < 8 {
-            // Revision 8: the Windows taskbar is hidden for everyone once (Lucent 2.0.2), whatever was picked before.
+            // Revision 8: the Windows taskbar is hidden for everyone once (Herzbar 2.0.2), whatever was picked before.
             // A choice made after that, the emergency hotkey included, is kept.
             settings.taskbar_mode = "completely_hidden".into();
+        }
+        if stored < 10 {
+            // Revision 10 (2026-12-19): the window animation goes back to Windows' own, once. dwm.exe faulted in udwm.dll
+            // on the XPS within a second of a genie thumbnail being registered (dwm-trace.log, 20:44:27.559Z), the same
+            // fault as on the Dell. The switch in Settings turns it back on, and that choice is then kept.
+            settings.macos_window_animation = false;
         }
         settings.glass_frost_level = if settings.glass_frost_level.is_finite() { settings.glass_frost_level.clamp(0.0, 1.0) } else { DEFAULT_FROST_LEVEL };
         settings.dock_radius = if settings.dock_radius.is_finite() { settings.dock_radius.clamp(8.0, 34.0) } else { 22.0 };
@@ -446,7 +585,12 @@ impl Settings {
         if settings.start_button_fit != "contain" {
             settings.start_button_fit = "cover".into();
         }
-        // Midnight Obsidian was removed (Lucent 2.0.5): its users get the matte Obsidian Black.
+        // Revision 9 (2026-12-19): app ids leave a Store app's version (and a taskbar pin's user folder) out, so the dock
+        // order and the bar's tray pins survive app updates and machine moves. Idempotent: a stored list from an older
+        // copy (an imported bundle) is rewritten too, and two versions of one app collapse onto the first.
+        let rekeyed = crate::win32::app_search::stabilise_keys(&mut settings.app_order) | crate::win32::app_search::stabilise_keys(&mut settings.tray_pinned);
+        let migrated = migrated || rekeyed;
+        // Midnight Obsidian was removed (Herzbar 2.0.5): its users get the matte Obsidian Black.
         if settings.theme == "midnight" {
             settings.theme = "obsidian".into();
         }
@@ -465,18 +609,39 @@ impl Settings {
     }
 
     /// The dock's band comes off the work area: « Réserver l'espace » with a dock that stays on screen.
+    /// A full-width bar reserves its band like the Windows taskbar does (maximized windows stop above it,
+    /// fullscreen ones cover it and hide it), except beside the native taskbar after a restore.
     pub fn reserves_space(&self) -> bool {
-        self.window_overlap == "reserve" && !self.auto_hide_dock
+        (self.window_overlap == "reserve" || (self.full_bar() && self.taskbar_mode != "native")) && !self.auto_hide_dock
     }
 
     /// A full-width bar: the setting on a top / bottom dock (side docks stay columns).
+/// The full bar's own strip for the day timeline, logical px (Richard, 2026-12-10: « claim a bigger space … on top of
+    /// the top limit of the bar … cuz rn it looks not evenly split »): the bar grows by it, the icons stay centred.
+    pub const TIMELINE_STRIP: f64 = 8.0;
+
+    /// The bar's height: the size preset, plus the timeline strip on a full horizontal bar that shows it.
+    pub fn bar_height(&self) -> f64 {
+        self.dock_height() + if self.full_bar() && !self.islands() && self.bar_timeline { Self::TIMELINE_STRIP } else { 0.0 }
+    }
+
+    /// The bar uses its whole screen edge: full width, or islands spread along it.
     pub fn full_bar(&self) -> bool {
-        self.full_width && !matches!(self.position.as_str(), "left" | "right")
+        (self.full_width || self.bar_islands) && !matches!(self.position.as_str(), "left" | "right")
+    }
+
+    pub fn islands(&self) -> bool {
+        self.bar_islands && self.full_bar()
+    }
+
+    /// Room the reserved band leaves on the islands' inner side, so a maximized window does not touch them.
+    pub fn band_air(&self) -> f64 {
+        if self.islands() { self.dock_offset.min(6.0) } else { 0.0 }
     }
 
     /// The dock's distance from its screen edge, logical px: a full-width bar sits flush with it.
     pub fn edge_offset(&self) -> f64 {
-        if self.full_bar() { 0.0 } else { self.dock_offset }
+        if self.full_bar() && !self.islands() { 0.0 } else { self.dock_offset }
     }
 
     /// Dock bar height in logical pixels for the size preset.
@@ -520,6 +685,36 @@ mod tests {
     }
 
     #[test]
+    fn the_window_animation_is_handed_back_to_windows_once() {
+        let (s, migrated) = Settings::parse(r#"{"schema":9,"macosWindowAnimation":true,"windowAnimationStyle":"genie"}"#);
+        assert!(migrated);
+        assert!(!s.macos_window_animation);
+        assert_eq!(s.window_animation_style, "genie", "the style he picked is kept for when he turns it back on");
+        // Turned back on afterwards: kept.
+        let (s, migrated) = Settings::parse(r#"{"schema":10,"macosWindowAnimation":true}"#);
+        assert!(!migrated && s.macos_window_animation);
+    }
+
+    #[test]
+    fn stored_app_ids_lose_their_store_version_once() {
+        // What the Dell left in the restored database (2026-12-19).
+        let json = r#"{"schema":8,
+            "appOrder":["C:\\Users\\richa\\AppData\\Roaming\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Outlook.lnk",
+                        "c:\\program files\\windowsapps\\claude_18.35363.2.0_x64__pzs8sxrjxfjjc\\app\\claude.exe",
+                        "c:\\program files\\google\\chrome\\application\\chrome.exe"],
+            "trayPinned":["c:\\program files\\windowsapps\\microsoft.windowsterminal_1.25.3131.0_x64__8wekyb3d8bbwe\\windowsterminal.exe","name:Discord"]}"#;
+        let (s, migrated) = Settings::parse(json);
+        assert!(migrated, "rewritten ids are saved back");
+        assert_eq!(s.schema, super::SCHEMA);
+        assert_eq!(s.app_order, ["taskbar:outlook.lnk", r"package:claude_pzs8sxrjxfjjc\app\claude.exe", r"c:\program files\google\chrome\application\chrome.exe"]);
+        assert_eq!(s.tray_pinned, [r"package:microsoft.windowsterminal_8wekyb3d8bbwe\windowsterminal.exe", "name:Discord"]);
+        // Loading what was saved changes nothing more.
+        let (again, migrated) = Settings::parse(&serde_json::to_string(&s).unwrap());
+        assert!(!migrated);
+        assert_eq!((again.app_order, again.tray_pinned), (s.app_order, s.tray_pinned));
+    }
+
+    #[test]
     fn dock_offset_and_overlap_are_clamped_and_reserve_needs_a_dock_that_stays() {
         let d = Settings::default();
         assert_eq!((d.dock_offset, d.window_overlap.as_str(), d.search_hotkey), (10.0, "float", false));
@@ -531,10 +726,44 @@ mod tests {
         assert!(s.reserves_space());
         let (s, _) = Settings::parse(r#"{"schema":8,"windowOverlap":"reserve","autoHideDock":true}"#);
         assert!(!s.reserves_space(), "an auto-hiding dock never keeps a band of the screen");
+        let (s, _) = Settings::parse(r#"{"schema":8,"fullWidth":true,"position":"bottom","autoHideDock":false}"#);
+        assert!(s.reserves_space(), "a full-width bar reserves its band like the taskbar");
+        let (s, _) = Settings::parse(r#"{"schema":8,"fullWidth":true,"position":"left","autoHideDock":false}"#);
+        assert!(!s.reserves_space(), "a side column is not a full bar");
         let (s, _) = Settings::parse(r#"{"schema":8,"timeFormat":"24h"}"#);
         assert_eq!(s.time_format, "24h");
         let (s, _) = Settings::parse(r#"{"schema":8,"timeFormat":"25h"}"#);
         assert_eq!((s.time_format.as_str(), d.time_format.as_str()), ("auto", "auto"));
+    }
+
+    #[test]
+    fn the_full_bar_grows_by_the_timeline_strip_only_when_it_shows() {
+        let mut s = Settings::default();
+        s.size = "medium".into();
+        s.position = "bottom".into();
+        s.full_width = true;
+        s.bar_timeline = true;
+        assert_eq!(s.bar_height(), 56.0);
+        s.bar_timeline = false;
+        assert_eq!(s.bar_height(), 48.0);
+        s.bar_timeline = true;
+        s.full_width = false;
+        assert_eq!(s.bar_height(), 48.0, "the floating dock has no timeline");
+        s.full_width = true;
+        s.position = "left".into();
+        assert_eq!(s.bar_height(), 48.0, "nor does a side bar");
+    }
+
+    #[test]
+    fn islands_take_the_whole_edge_but_float_off_it() {
+        let (s, _) = Settings::parse(r#"{"schema":8,"fullWidth":true,"position":"bottom","autoHideDock":false,"dockOffset":10}"#);
+        assert!(!s.islands(), "a settings document from before the style keeps its bar");
+        let (s, _) = Settings::parse(r#"{"schema":8,"fullWidth":true,"barIslands":true,"position":"bottom","size":"medium","autoHideDock":false,"dockOffset":10}"#);
+        assert!(s.islands() && s.full_bar() && s.reserves_space() && s.full_width);
+        assert_eq!((s.bar_height(), s.edge_offset(), s.band_air()), (48.0, 10.0, 6.0), "no timeline strip");
+        let (s, _) = Settings::parse(r#"{"schema":8,"barIslands":true,"position":"left","dockOffset":10}"#);
+        assert!(!s.islands() && !s.full_bar());
+        assert_eq!(s.band_air(), 0.0);
     }
 
     #[test]
@@ -584,6 +813,8 @@ mod tests {
         assert_eq!(s.automations.pre_meeting_pause.minutes, 2);
         assert_eq!(s.automations.ai_limit_warning.threshold_percent, 85.0);
         assert_eq!(s.automations.ai_limit_warning.critical_percent, 95.0);
+        // Settings saved before build 217: the alerts are on.
+        assert!(s.automations.system_alerts.enabled && s.automations.system_alerts.cpu_temp_c == 90.0);
         // A custom lead time survives.
         let (s, _) = Settings::parse(r#"{"schema":2,"automations":{"preMeetingPause":{"enabled":true,"minutes":10}}}"#);
         assert_eq!(s.automations.pre_meeting_pause.minutes, 10);
@@ -632,7 +863,7 @@ mod tests {
         let (s, _) = Settings::parse(r#"{"schema":5,"glassFrostLevel":0.45}"#);
         assert_eq!(s.glass_frost_level, 0.45);
         // A current document keeps its level (clamped) and theme.
-        let (s, changed) = Settings::parse(r#"{"schema":8,"theme":"white","glassFrostLevel":3.0}"#);
+        let (s, changed) = Settings::parse(r#"{"schema":10,"theme":"white","glassFrostLevel":3.0}"#);
         assert!(!changed);
         assert_eq!((s.theme.as_str(), s.glass_frost_level), ("white", 1.0));
         // The removed Midnight Obsidian theme loads as Obsidian Black.

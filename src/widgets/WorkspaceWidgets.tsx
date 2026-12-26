@@ -1,6 +1,6 @@
 // « Bureaux virtuels » (Task View desktops: dots, click to switch, wheel to step, new desktop) and
 // « Étagère » (a file shelf: drop files from Explorer on the tile, copy them back out to paste anywhere).
-// The shelf only keeps paths in Lucent's database: files are never moved, copied or deleted by it.
+// The shelf only keeps paths in Herzbar's database: files are never moved, copied or deleted by it.
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Check, ClipboardCopy, ExternalLink, File, Folder, Inbox, Layers, Plus, Trash2, X } from "lucide-react";

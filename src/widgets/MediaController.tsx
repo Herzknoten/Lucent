@@ -8,20 +8,23 @@
 
 import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
 import { availableMonitors, getCurrentWindow, monitorFromPoint } from "@tauri-apps/api/window";
-import { Music, Pause, PictureInPicture2, Play, SkipBack, SkipForward, X } from "lucide-react";
+import { Music, Pause, PictureInPicture2, Pin, PinOff, Play, SkipBack, SkipForward, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Popover, WidgetCard } from "../components/ui";
+import { Popover, useBarZone, WidgetCard, StableValue } from "../components/ui";
+import { unseen, useHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { clamp, formatClock } from "../lib/format";
 import { broadcast, errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useAmbientColors } from "../lib/useAmbient";
-import { useMedia, useNow, usePreview } from "../lib/hooks";
+import { useMedia, useNow, usePreview, useSettings } from "../lib/hooks";
+import { useSpectrumFeed, visualizerAllowed } from "../lib/spectrum";
+import { Spectrum } from "../components/Spectrum";
 import type { AppAudio, MediaState, WidgetProps } from "../types/lucent";
 import { wheelStep } from "./VolumeWidget";
 import { exeKey } from "../lib/dockApps";
 
 // Detached state + floating window position, shared by the dock and the mini-player window (same origin).
-// Pre-rename localStorage keys, kept so the mini player keeps its place after the Lucent rename.
+// Pre-rename localStorage keys, kept so the mini player keeps its place after the Herzbar rename.
 const DETACHED_KEY = "winglass.miniPlayer";
 const POSITION_KEY = "winglass.miniPlayer.position";
 /** Logical size of the floating player, the same as `modal_spec("mini-player")` in window_manager.rs. */
@@ -31,6 +34,16 @@ const MINI_H = 60;
 /** Where the floating player opens next (screen physical px), e.g. under the cursor that tore it off the bar. */
 export function setMiniPlayerSpot(x: number, y: number): void {
   localStorage.setItem(POSITION_KEY, JSON.stringify({ x: Math.round(x), y: Math.round(y) }));
+}
+
+/** « Always on top » for the floating player (Richard, 2026-12-12): on unless he turned it off with its pin. */
+const ON_TOP_KEY = "winglass.miniPlayer.onTop";
+function readOnTop(): boolean {
+  try {
+    return localStorage.getItem(ON_TOP_KEY) !== "off";
+  } catch {
+    return true;
+  }
 }
 
 export function isMiniPlayerDetached(): boolean {
@@ -59,6 +72,16 @@ export function MiniPlayer() {
   const { t } = useI18n();
   const media = useMedia();
   const [, setDetached] = useDetached();
+  const [onTop, setOnTop] = useState(readOnTop);
+  useEffect(() => {
+    void getCurrentWindow().setAlwaysOnTop(onTop).catch(() => undefined);
+    try {
+      if (onTop) localStorage.removeItem(ON_TOP_KEY);
+      else localStorage.setItem(ON_TOP_KEY, "off");
+    } catch {
+      /* storage blocked: the choice lasts this session */
+    }
+  }, [onTop]);
   // Hoisted (function declaration) so the drop listener above can call it.
   function attach() {
     setDetached(false);
@@ -124,14 +147,25 @@ export function MiniPlayer() {
   // Tinted by the cover: its blurred picture fills the pill (bright while playing, dimmed when paused) and
   // its dominant colour lights the rim.
   const [tint] = useAmbientColors(true);
+  // Live spectrum behind the pill and a rim that breathes with the bass (Richard, 2026-12-12).
+  const settings = useSettings();
+  const viz = visualizerAllowed(settings?.musicVisualizer, playing);
+  useSpectrumFeed(viz);
+  const pillRef = useRef<HTMLDivElement | null>(null);
+  const rim = tint ?? "rgb(255 255 255)";
   const ctrl = "relative flex shrink-0 items-center justify-center rounded-full border-none bg-transparent p-0 text-white disabled:opacity-30";
   return (
     <div
+      ref={pillRef}
       className="group relative flex h-[100dvh] w-full items-center gap-2.5 overflow-hidden rounded-[14px] ps-2.5 pe-3"
       style={{
         background: "rgb(22 22 26 / 0.94)",
         border: `1px solid ${tint ? `color-mix(in oklch, ${tint} 55%, transparent)` : "rgb(255 255 255 / 0.08)"}`,
-        boxShadow: tint && playing ? `inset 0 0 18px color-mix(in oklch, ${tint} 35%, transparent)` : "none",
+        boxShadow: viz
+          ? `inset 0 0 calc(12px + var(--lb-bass, 0) * 26px) color-mix(in oklch, ${rim} calc(20% + var(--lb-bass, 0) * 50%), transparent)`
+          : tint && playing
+            ? `inset 0 0 18px color-mix(in oklch, ${tint} 35%, transparent)`
+            : "none",
         color: "#fff",
         transition: "border-color 600ms ease, box-shadow 600ms ease",
       }}
@@ -149,6 +183,15 @@ export function MiniPlayer() {
           draggable={false}
           className="pointer-events-none absolute inset-0 h-full w-full scale-150 object-cover"
           style={{ filter: "blur(22px) saturate(1.6)", opacity: playing ? 0.85 : 0.35, transition: "opacity 600ms ease" }}
+        />
+      )}
+      {viz && (
+        <Spectrum
+          bars={28}
+          gap={2}
+          className="absolute inset-x-3 bottom-0 h-[62%]"
+          style={{ color: tint ?? "#fff", opacity: 0.38 }}
+          onBass={(b) => pillRef.current?.style.setProperty("--lb-bass", b.toFixed(3))}
         />
       )}
       {/* Keeps white text readable over any cover. */}
@@ -172,6 +215,17 @@ export function MiniPlayer() {
           <SkipForward size={15} fill="currentColor" />
         </button>
       </div>
+      <button
+        className={`absolute end-6 top-1 flex h-4 w-4 items-center justify-center rounded-full border-none p-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 ${onTop ? "opacity-0" : "opacity-60"}`}
+        style={{ background: onTop ? "rgb(255 255 255 / 0.85)" : "rgb(255 255 255 / 0.18)", color: onTop ? "#111" : "#fff" }}
+        onClick={() => setOnTop((v) => !v)}
+        aria-pressed={onTop}
+        aria-label={onTop ? "Always on top: on (click to turn off)" : "Always on top: off (click to keep it above other windows)"}
+        title={onTop ? "Always on top: on (click to turn off)" : "Always on top: off (click to keep it above other windows)"}
+        data-testid="mini-player-pin"
+      >
+        {onTop ? <Pin size={9} strokeWidth={2.8} /> : <PinOff size={9} strokeWidth={2.8} />}
+      </button>
       <button
         className="absolute end-1 top-1 flex h-4 w-4 items-center justify-center rounded-full border-none p-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
         style={{ background: "rgb(255 255 255 / 0.18)", color: "#fff" }}
@@ -251,6 +305,17 @@ function SeekBar({ media, onError }: { media: MediaState; onError: (message: str
         <div className="lb-seek-fill" style={{ transform: `scaleX(${media.durationMs > 0 ? clamp(position / media.durationMs, 0, 1) : 0})` }} />
       </div>
     </div>
+  );
+}
+
+/** Time left, « -3:45 », on the widest tile: a slot of fixed width, so a second never moves the text. */
+function PlayTime({ media }: { media: MediaState }) {
+  const now = useNow(media.status === "Playing" ? 1000 : 0);
+  const total = formatClock(media.durationMs / 1000);
+  return (
+    <StableValue widest={`-${total}`} className="ms-auto shrink-0 whitespace-nowrap ps-2 tabular-nums lb-muted">
+      {`-${formatClock((media.durationMs - livePosition(media, now)) / 1000)}`}
+    </StableValue>
   );
 }
 
@@ -339,6 +404,7 @@ export function MediaController({ span }: WidgetProps) {
   const media = useMedia();
   const preview = usePreview();
   const { t } = useI18n();
+  const zone = useBarZone();
   const [error, setError] = useState<string | null>(null);
   const { onWheel, badge } = useSourceVolume(media, setError);
   const playing = media.status === "Playing";
@@ -349,6 +415,20 @@ export function MediaController({ span }: WidgetProps) {
   const [open, setOpen] = useState(false);
   const toggle = preview ? undefined : () => setOpen((o) => !o);
   const [detached, setDetached] = useDetached();
+  // Live spectrum behind the tile, a bigger one in the flyout, and the cover brightening with the bass.
+  const settings = useSettings();
+  // Not while the dock is slid away (auto-hide, fullscreen app) or the PC locked or dark: the backend then stops listening too. The slide-out
+  // (260 ms) still shows the bars.
+  const slidAway = useHub(unseen);
+  const [outOfSight, setOutOfSight] = useState(slidAway);
+  useEffect(() => {
+    if (!slidAway) return setOutOfSight(false);
+    const timer = window.setTimeout(() => setOutOfSight(true), 300);
+    return () => window.clearTimeout(timer);
+  }, [slidAway]);
+  const viz = !preview && !detached && !(slidAway && outOfSight) && visualizerAllowed(settings?.musicVisualizer, playing);
+  useSpectrumFeed(viz);
+  const pulse = (b: number) => cardRef.current?.style.setProperty("--lb-bass", b.toFixed(3));
   const detach = () => {
     setOpen(false);
     setDetached(true);
@@ -399,6 +479,17 @@ export function MediaController({ span }: WidgetProps) {
 
   // Detached: the tile lives in its floating window, not in the dock.
   if (detached) return null;
+
+  if (idle && zone !== null) {
+    // Full-width bar: nothing playing is just the note, the hint in the tooltip (no « Not playing » text taking room).
+    return (
+      <WidgetCard span={span} hug title={`${t("media.notPlaying")} · ${t("media.hint")}`}>
+        <span className="lb-keep-size flex h-full items-center justify-center" data-testid="media-bar-idle">
+          <Music size={16} className="lb-muted" />
+        </span>
+      </WidgetCard>
+    );
+  }
 
   if (idle) {
     return (
@@ -470,8 +561,9 @@ export function MediaController({ span }: WidgetProps) {
     <div className="min-w-0 flex-1 leading-tight">
       <div className="truncate font-semibold">{media.title}</div>
       <div className="flex min-w-0 items-center gap-1" style={{ fontSize: "var(--lb-small)" }}>
-        <span className="truncate lb-muted">{secondLine}</span>
+        <span className="min-w-0 truncate lb-muted">{span === "3x1" && media.album && media.album !== media.title ? `${secondLine} · ${media.album}` : secondLine}</span>
         {media.isLiner && span !== "1x1" && <LinerPill />}
+        {span === "3x1" && media.durationMs > 0 && <PlayTime media={media} />}
       </div>
     </div>
   );
@@ -483,9 +575,10 @@ export function MediaController({ span }: WidgetProps) {
 
   const flyout = (
     <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={280} testId="media-flyout">
-      <div className="mb-3 flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px]" style={{ background: "var(--lb-card-hover)" }}>
+      <div className={`${viz ? "mb-2" : "mb-3"} flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px]`} style={{ background: "var(--lb-card-hover)" }}>
         {media.thumbnail ? <img src={media.thumbnail} alt="" className="h-full w-full object-cover" draggable={false} /> : <Music size={48} className="lb-muted" />}
       </div>
+      {viz && open && <Spectrum bars={28} gap={3} className="mb-2 h-10 w-full" style={{ color: "var(--lb-accent)" }} />}
       <div className="truncate font-semibold">{media.title}</div>
       <div className="mb-3 truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>{secondLine}</div>
       <div dir="ltr" className="flex items-center justify-center gap-4">
@@ -516,6 +609,7 @@ export function MediaController({ span }: WidgetProps) {
       <WidgetCard span={span} title={title} onWheel={onWheel} onClick={toggle} cardRef={cardRef} padded={false} className="lb-media-cover cursor-pointer ps-3 pe-2">
         <CoverArt src={media.thumbnail} />
         <div aria-hidden className="lb-cover-scrim" />
+        {viz && <Spectrum bars={28} className="absolute inset-x-2 bottom-0 h-[70%]" style={{ color: "#fff", opacity: 0.26 }} onBass={pulse} />}
         {artOpensLiner && (
           <button
             className="lb-cover-hit lb-focus"
@@ -542,9 +636,11 @@ export function MediaController({ span }: WidgetProps) {
 
   return (
     <>
-    <WidgetCard span={span} title={title} onWheel={onWheel} onClick={toggle} cardRef={cardRef} padded={false} className="cursor-pointer ps-1 pe-2">
-      <div className={`flex h-full w-full items-center gap-2${aboveSeek}`}>
-        {art}
+    <WidgetCard span={span} title={title} onWheel={onWheel} onClick={toggle} cardRef={cardRef} padded={false} className={`cursor-pointer pe-2 ${span === "1x1" ? "ps-2" : "ps-1"}`}>
+      {viz && <Spectrum bars={28} className="absolute inset-x-2 bottom-0 h-[70%]" style={{ color: "var(--lb-accent)", opacity: 0.2 }} />}
+      <div className={`relative flex h-full w-full items-center gap-2${aboveSeek}`}>
+        {/* The smallest tile has room for the name or the picture, not both: without a cover, the name. */}
+        {span !== "1x1" && art}
         {meta}
         {transport}
       </div>

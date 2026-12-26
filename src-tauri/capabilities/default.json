@@ -9,7 +9,9 @@
     "picker",
     "settings",
     "setup",
-    "mini-player"
+    "mini-player",
+    "arrange",
+    "sticky-*"
   ],
   "permissions": [
     "core:default",
@@ -18,6 +20,7 @@
     "core:window:allow-set-focus",
     "core:window:allow-start-dragging",
     "core:window:allow-set-ignore-cursor-events",
-    "core:window:allow-set-position"
+    "core:window:allow-set-position",
+    "core:window:allow-set-always-on-top"
   ]
 }

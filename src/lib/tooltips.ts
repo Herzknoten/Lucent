@@ -6,28 +6,43 @@
 const DELAY_MS = 600;
 const GAP = 8;
 
-/** Name from the title when the element has none, else a description (title's own accessibility mapping). */
+/** The name / description each element got here, to take back when its title changes or goes. */
+const added = new WeakMap<Element, [attr: string, value: string]>();
+
+/**
+ * Name from the title when the element has none, else a description (title's own accessibility mapping).
+ * The title stays as "" (which shows no native tooltip): React later taking it away is then a change the observer
+ * sees, and the label goes with it. An attribute already gone reported nothing, so old text stayed.
+ */
 function moveTitle(el: Element): void {
   const title = el.getAttribute("title");
-  if (title === null) return;
-  el.removeAttribute("title");
+  const [attr, value] = added.get(el) ?? [];
+  if (attr && el.getAttribute(attr) === value) el.removeAttribute(attr);
+  added.delete(el);
   if (!title) return el.removeAttribute("data-tip");
+  el.setAttribute("title", "");
   el.setAttribute("data-tip", title);
-  if (!el.hasAttribute("aria-label") && !el.textContent?.trim()) el.setAttribute("aria-label", title);
-  else if (el.getAttribute("aria-label") !== title) el.setAttribute("aria-description", title);
+  const own = el.getAttribute("aria-label");
+  if (own === title) return;
+  const to = own === null && !el.textContent?.trim() ? "aria-label" : "aria-description";
+  el.setAttribute(to, title);
+  added.set(el, [to, title]);
 }
 
 export function installTooltips(): () => void {
+  // An empty title is one already moved (the node was re-inserted): left alone.
   const scan = (root: Element) => {
-    moveTitle(root);
-    root.querySelectorAll("[title]").forEach(moveTitle);
+    if (root.getAttribute("title")) moveTitle(root);
+    root.querySelectorAll('[title]:not([title=""])').forEach(moveTitle);
   };
   scan(document.body);
   const observer = new MutationObserver((records) => {
-    for (const r of records) {
-      if (r.type === "attributes") moveTitle(r.target as Element);
-      else r.addedNodes.forEach((n) => n instanceof Element && scan(n));
-    }
+    // Attributes first, each element once: a title moved here reads "" and must not be taken for a cleared one.
+    const changed = new Set<Element>();
+    for (const r of records) if (r.type === "attributes") changed.add(r.target as Element);
+    changed.forEach(moveTitle);
+    for (const r of records) r.addedNodes.forEach((n) => n instanceof Element && scan(n));
+    observer.takeRecords(); // our own writes
   });
   observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["title"] });
 
@@ -46,8 +61,8 @@ export function installTooltips(): () => void {
   };
   const show = (el: HTMLElement) => {
     // Gone, or the dock slid away meanwhile.
-    if (!el.isConnected || document.documentElement.dataset.hidden === "true") return;
-    tip.textContent = el.dataset.tip ?? "";
+    if (!el.isConnected || !el.dataset.tip || document.documentElement.dataset.hidden === "true") return;
+    tip.textContent = el.dataset.tip;
     tip.hidden = false;
     const r = el.getBoundingClientRect();
     const t = tip.getBoundingClientRect();

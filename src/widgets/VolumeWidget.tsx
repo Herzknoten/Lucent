@@ -8,10 +8,10 @@
 // External changes (media keys, Liner, the Windows flyout) arrive as `audio:state` pushes from the
 // endpoint-volume callback, so the card never polls.
 
-import { Check, Speaker, Volume, Volume1, Volume2, VolumeX } from "lucide-react";
+import { Check, ChevronRight, Mic, MicOff, Speaker, Volume, Volume1, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppIcon } from "../components/AppIcon";
-import { Popover, StableValue, WidgetCard } from "../components/ui";
+import { Popover, rangeStyle, StableValue, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc, on } from "../lib/ipc";
 import { usePreview } from "../lib/hooks";
@@ -33,7 +33,7 @@ let audio: AudioState = EMPTY;
 let started = false;
 const listeners = new Set<() => void>();
 
-function setAudio(next: AudioState): void {
+export function setAudio(next: AudioState): void {
   audio = next;
   for (const l of Array.from(listeners)) l();
 }
@@ -56,7 +56,7 @@ function ensureStarted(): void {
   });
 }
 
-function useAudio(): AudioState {
+export function useAudio(): AudioState {
   ensureStarted();
   return useSyncExternalStore(
     (l) => {
@@ -78,7 +78,7 @@ export function volumeLevel(volume: number, muted: boolean): VolumeLevel {
   return "high";
 }
 
-function VolumeGlyph({ level, size }: { level: VolumeLevel; size: number }) {
+export function VolumeGlyph({ level, size }: { level: VolumeLevel; size: number }) {
   const Icon = level === "muted" ? VolumeX : level === "low" ? Volume : level === "medium" ? Volume1 : Volume2;
   return <Icon size={size} className="shrink-0" style={{ color: level === "muted" ? "var(--lb-red)" : "var(--lb-text)" }} />;
 }
@@ -95,15 +95,34 @@ export function wheelStep(deltaY: number, msSinceLast: number): number {
  * non-passive so it can preventDefault (the popover must not scroll while a slider is under the
  * cursor) and stop propagation (the dock must not scroll horizontally either).
  */
-function VolumeSlider(props: {
+/** How long the pointer rests on a slider before the mouse wheel adjusts it instead of scrolling the page. */
+const WHEEL_REST_MS = 400;
+
+export function VolumeSlider(props: {
   value: number;
   onChange: (v: number) => void;
   onStep: (delta: number) => void;
   label: string;
   testId: string;
   disabled?: boolean;
+  /** Build 154 (Richard, 2026-12-15: « like the Windows menu »): the Windows sound plays at the new level when he
+   *  lets go of the slider, so he hears how loud it is. For the main output volume only. */
+  feedback?: boolean;
 }) {
-  const { value, onChange, onStep, label, testId, disabled } = props;
+  const { value, onChange, onStep, label, testId, disabled, feedback } = props;
+  // After the last change has reached Windows (a write in flight takes a moment); one sound per settle.
+  const ping = useRef(0);
+  const settle = useCallback(
+    (ms: number) => {
+      if (!feedback) return;
+      window.clearTimeout(ping.current);
+      ping.current = window.setTimeout(() => void ipc.audioFeedback().catch(() => undefined), ms);
+    },
+    [feedback],
+  );
+  const settleRef = useRef(settle);
+  settleRef.current = settle;
+  useEffect(() => () => window.clearTimeout(ping.current), []);
   const ref = useRef<HTMLInputElement | null>(null);
   const stepRef = useRef(onStep);
   stepRef.current = onStep;
@@ -111,16 +130,36 @@ function VolumeSlider(props: {
     const el = ref.current;
     if (!el) return;
     let last = 0;
+    // Richard's laptop mic was found at 4 % (2026-12-13): a scroll through the Audio & video page passing over the
+    // microphone slider turned it down. The wheel belongs to a slider only once the pointer has rested on it; a
+    // wheel that arrives with the pointer just passing over scrolls the page as usual.
+    let enteredAt = Number.POSITIVE_INFINITY;
+    const onEnter = () => (enteredAt = performance.now());
+    const onLeave = () => (enteredAt = Number.POSITIVE_INFINITY);
+    el.addEventListener("pointerenter", onEnter);
+    el.addEventListener("pointerleave", onLeave);
     const onWheel = (e: WheelEvent) => {
+      if (performance.now() - enteredAt < WHEEL_REST_MS || enteredAt === Number.POSITIVE_INFINITY) {
+        // Still passing: the page scrolls; a wheel kept up here pushes the rest window forward.
+        enteredAt = performance.now();
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       const now = performance.now();
       const step = wheelStep(e.deltaY, now - last);
       last = now;
-      if (step) stepRef.current(step);
+      if (step) {
+        stepRef.current(step);
+        settleRef.current(450); // once the wheel has stopped
+      }
     };
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("pointerenter", onEnter);
+      el.removeEventListener("pointerleave", onLeave);
+    };
   }, []);
   return (
     <input
@@ -133,10 +172,46 @@ function VolumeSlider(props: {
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(Number(e.target.value))}
+      onPointerUp={() => settle(180)}
+      onKeyUp={(e) => ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key) && settle(180)}
       className="lb-range min-w-0 flex-1"
-      style={{ accentColor: "var(--lb-accent)" }}
+      style={rangeStyle(value)}
       aria-label={label}
     />
+  );
+}
+
+/** Build 156: the microphone in the volume tile's panel (level and mute), so sound is in one place. */
+function MicRow({ open }: { open: boolean }) {
+  const [mic, setMic] = useState<{ volume: number; muted: boolean } | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void ipc.avMixerState().then((m) => live && setMic({ volume: m.inputVolume, muted: m.inputMuted })).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [open]);
+  if (!mic) return null;
+  const set = (v: number) => {
+    const volume = Math.min(100, Math.max(0, v));
+    setMic({ ...mic, volume });
+    void ipc.avSetInputVolume(volume).catch(() => undefined);
+  };
+  const Icon = mic.muted ? MicOff : Mic;
+  return (
+    <div className="flex items-center gap-2" data-testid="volume-mic">
+      <button
+        className="lb-icon-btn h-8 w-8 shrink-0"
+        title={mic.muted ? "Unmute the microphone" : "Mute the microphone"}
+        aria-label={mic.muted ? "Unmute the microphone" : "Mute the microphone"}
+        onClick={() => void ipc.micSetMute(!mic.muted).then((m) => setMic({ volume: m.volume, muted: m.muted })).catch(() => undefined)}
+      >
+        <Icon size={16} style={{ color: mic.muted ? "var(--lb-red)" : undefined }} />
+      </button>
+      <VolumeSlider testId="volume-mic-slider" value={mic.volume} onChange={set} onStep={(d) => set(mic.volume + d)} label="Microphone level" />
+      <span className="w-10 shrink-0 text-end font-semibold tabular-nums">{mic.volume}%</span>
+    </div>
   );
 }
 
@@ -379,6 +454,7 @@ export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
             </button>
             <VolumeSlider
               testId="volume-slider"
+              feedback
               // A drag while muted moves the knob at once (the backend un-mutes on a level above 0, #31).
               value={state.muted && pending === null ? 0 : shown}
               onChange={setVolume}
@@ -387,6 +463,7 @@ export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
             />
             <span className="w-10 shrink-0 text-end font-semibold tabular-nums">{state.muted && pending === null ? "0%" : `${shown}%`}</span>
           </div>
+          <MicRow open={open && !preview} />
           <div className="flex flex-col gap-1">
             <div className="lb-faint uppercase tracking-wide" style={{ fontSize: "calc(var(--lb-small) - 1px)" }}>
               {t("volume.output")}
@@ -421,6 +498,18 @@ export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
               <AppVolumeRow key={app.pid} app={app} onChanged={setApps} onError={onAppError} />
             ))}
           </div>
+          <button
+            data-testid="volume-more"
+            className="lb-row lb-focus flex w-full items-center gap-2 rounded-lg border-none bg-transparent px-2 py-1.5 text-start"
+            style={{ color: "var(--lb-text)" }}
+            onClick={() => {
+              setOpen(false);
+              window.dispatchEvent(new CustomEvent("lb-status-page", { detail: "sound" }));
+            }}
+          >
+            <span className="min-w-0 flex-1">More: meters, routing, call devices</span>
+            <ChevronRight size={14} className="shrink-0 lb-muted" />
+          </button>
           {(error ?? appsError) && (
             <div className="truncate" style={{ fontSize: "var(--lb-small)", color: "var(--lb-red)" }} title={error ?? appsError ?? ""}>
               {error ?? appsError}

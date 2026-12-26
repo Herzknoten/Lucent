@@ -48,6 +48,8 @@ export interface HubState {
   dockLayout: DockLayout | null;
   position: DockPosition;
   fullscreen: boolean;
+  /** The PC is locked or its screens are off. */
+  away: boolean;
 }
 
 const TELEMETRY_HISTORY = 60;
@@ -60,6 +62,7 @@ let state: HubState = {
   dockLayout: null,
   position: "bottom",
   fullscreen: false,
+  away: false,
 };
 
 const listeners = new Set<() => void>();
@@ -87,6 +90,9 @@ export function useHub<T>(selector: (s: HubState) => T): T {
   return useSyncExternalStore(subscribeHub, () => selector(state));
 }
 
+/** Nobody can see the dock: slid away, or the PC is locked or dark. For timers and drawing, not for alerts. */
+export const unseen = (s: HubState): boolean => s.fullscreen || s.away;
+
 function acceptProvider(result: ProviderResult): void {
   setHub({ providers: { ...state.providers, [result.id]: result } });
   bus.emit("provider:update", result);
@@ -104,18 +110,19 @@ export function upcomingEvents(now = Date.now()): UpcomingEvent[] {
   if (!data?.events) return [];
   const nowDate = new Date(now);
   return data.events
+    .filter((event) => new Date(event.end).getTime() > now)
     .map((event) => {
       const start = new Date(event.start);
       return {
         event,
         minutesUntil: (start.getTime() - now) / 60000,
-        startTimeFormatted: startTimeFormatted(start, event.allDay, nowDate),
-        end: new Date(event.end).getTime(),
+        // Written out only when read (a renewal toast): the tick runs every 5 s over up to 100 events.
+        get startTimeFormatted() {
+          return startTimeFormatted(start, event.allDay, nowDate);
+        },
       };
     })
-    .filter((e) => e.end > now)
-    .sort((a, b) => a.minutesUntil - b.minutesUntil)
-    .map(({ event, minutesUntil, startTimeFormatted: s }) => ({ event, minutesUntil, startTimeFormatted: s }));
+    .sort((a, b) => a.minutesUntil - b.minutesUntil);
 }
 
 function emitCalendarTick(): void {
@@ -138,8 +145,8 @@ export function startHub(options: { calendarTicks?: boolean } = {}): () => void 
   cleanups.push(subscribe("provider:update", acceptProvider));
   cleanups.push(
     subscribe("telemetry:sample", (sample) => {
-      // Hidden behind a fullscreen app: keep the bus fed but skip the 1 Hz widget re-render.
-      if (state.fullscreen) {
+      // Nobody sees it: keep the bus fed but skip the 1 Hz widget re-render.
+      if (unseen(state)) {
         state = { ...state, telemetry: [...state.telemetry, sample].slice(-TELEMETRY_HISTORY) };
         bus.emit("telemetry:sample", sample);
         return;
@@ -168,13 +175,30 @@ export function startHub(options: { calendarTicks?: boolean } = {}): () => void 
   const isDock = new URLSearchParams(window.location.search).get("window") === "dock" && !isExtraDock;
   let fullscreenApp = false;
   let autoHidden = false;
+  let away = false;
   const applyHidden = () => {
     const fullscreen = fullscreenApp || (isDock && autoHidden);
-    if (fullscreen === state.fullscreen) return;
-    // Pauses CSS animations (index.css) along with the timers gated on `fullscreen`.
-    document.documentElement.dataset.hidden = String(fullscreen);
-    setHub({ fullscreen });
+    if (fullscreen === state.fullscreen && away === state.away) return;
+    // Pauses CSS animations (index.css) along with the timers gated on `unseen`. A toast keeps its own while away:
+    // its way out must not wait for somebody to come back.
+    document.documentElement.dataset.hidden = String(fullscreen || (away && (isDock || isExtraDock)));
+    setHub({ fullscreen, away });
   };
+  // A pointer over the page means somebody is here, whatever Windows said last.
+  const seen = () => {
+    away = false;
+    window.removeEventListener("pointermove", seen);
+    applyHidden();
+  };
+  cleanups.push(() => window.removeEventListener("pointermove", seen));
+  cleanups.push(
+    subscribe("presence:away", (v) => {
+      away = v;
+      if (v) window.addEventListener("pointermove", seen);
+      else window.removeEventListener("pointermove", seen);
+      applyHidden();
+    }),
+  );
   cleanups.push(
     subscribe("dock:fullscreen", (v) => {
       // An extra dock is hidden by the backend for a fullscreen app on its own screen only.
