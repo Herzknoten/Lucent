@@ -28,6 +28,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DropVerbs } from "./DropVerbs";
 import { shownIn, spanIn, useBarContext, withAlways } from "../lib/barContext";
+import { CODEX } from "../widgets/AiUsageWidgets";
 import { barTiers, rowPairs } from "../lib/usageRows";
 import { CPU_EXTRAS, cpuExtras } from "../widgets/SystemWidgets";
 import { BACK, fitBar, sameFit, type FitTile, type Size } from "../lib/barFit";
@@ -1002,6 +1003,26 @@ export function DockContainer() {
             checked: now.includes(a) && now.includes(b),
             onSelect: () => persist(layout.map((l) => (l.instanceId === inst.instanceId ? { ...l, rows: [a.key, b.key] } : l))),
           })),
+        });
+      }
+      // The smallest size has room for one limit: which one.
+      const codex = def.providerId === "claude" ? (getHub().providers.chatgpt?.data as Partial<AiUsageData> | null | undefined) : undefined;
+      const codexToo = codex?.provider === "Codex" && !!codex.tiers?.length;
+      if (tiers.length + (codexToo ? 1 : 0) > 1 && def.sizes.includes("1x1") && (!inst.always || inst.always === "1x1")) {
+        const pick = (small: string | undefined) => persist(layout.map((l) => (l.instanceId === inst.instanceId ? { ...l, small } : l)));
+        // Opus has no limit of its own on most plans: it counts towards the weekly one.
+        const opusInWeekly = def.providerId === "claude" && !tiers.some((tier) => /opus/i.test(tier.label));
+        const options = tiers.map((tier) => ({ key: tier.key, label: i18n.td(`tier.${tier.key}`, tier.label) + (opusInWeekly && tier.key === "seven_day" ? " (includes Opus)" : "") }));
+        if (codexToo) options.push({ key: CODEX, label: "Codex" });
+        const known = options.some((o) => o.key === inst.small);
+        items.push({
+          id: "small",
+          label: `${name} at 1x1 shows`,
+          icon: Gauge,
+          submenu: [
+            { id: "small-auto", label: "Automatic (the fullest)", checked: !known, onSelect: () => pick(undefined) },
+            ...options.map((o, i) => ({ id: `small-${o.key}`, label: o.label, checked: inst.small === o.key, separatorBefore: i === 0, onSelect: () => pick(o.key) })),
+          ],
         });
       }
       if (full && inst.widgetId === "cpu") {

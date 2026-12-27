@@ -329,6 +329,8 @@ export interface LayoutItem {
   /** What the tile shows, picked in its right-click menu. AI usage (build 240): the keys of its two limits (absent: the
    *  first two). CPU (build 241): the readings beside it, `CPU_EXTRAS` (absent: memory and GPU). */
   rows?: string[];
+  /** AI usage (build 245): the limit its smallest size shows, by key, or "codex" (absent: the fullest one). */
+  small?: string;
 }
 
 export interface WidgetProps {

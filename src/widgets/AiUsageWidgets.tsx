@@ -11,7 +11,7 @@ import { formatMoney, formatPercent, formatResetIn, formatTime, formatWeekdaySho
 import { ipc } from "../lib/ipc";
 import { GRAPH_RANGES, type GraphRange, useGraphRange, useLocalState, useNow, usePreview, useProvider, useSettings } from "../lib/hooks";
 import { clockOrDay } from "../lib/stale";
-import { barTiers } from "../lib/usageRows";
+import { barTiers, smallTier } from "../lib/usageRows";
 import { aiAlertLevel } from "../engine/AutomationEngine";
 import type { AiUsageData, ProviderId, UsageTier, WidgetProps } from "../types/lucent";
 
@@ -388,6 +388,9 @@ function UsageDetail({ id, name, data, now, onClose }: { id: ProviderId; name: s
   );
 }
 
+/** Codex as a pick for the smallest tile (`LayoutItem.small`): its fullest limit. */
+export const CODEX = "codex";
+
 function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: string }) {
   const { instance, span, providerId, name } = props;
   const { t, td } = useI18n();
@@ -447,7 +450,7 @@ function AiUsageWidget(props: WidgetProps & { providerId: ProviderId; name: stri
   const wide = span === "3x1" && beside.length === 2;
   const hug = span === "1x1" || wide || (span === "2x1" && !!codex && codex.tiers.length > 0);
   if (span === "1x1") {
-    const top = limits.slice(0, instance.rows ? 2 : undefined).sort((a, b) => b.percent - a.percent)[0];
+    const top = smallTier(data.tiers, instance.rows, instance.small, codexTop && { ...codexTop, key: CODEX, label: "Codex" });
     const outAt = top ? runsOutAt(top, now) : null;
     body = (
       <div className="flex w-full items-center gap-1">
