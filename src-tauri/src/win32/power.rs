@@ -40,23 +40,22 @@ impl PowerAction {
 }
 
 /// Windows Update installed something that needs a restart (the native taskbar then shows its update icon and Start
-/// says « Update and restart »). Registry flags only: no Windows Update API call, cheap enough to check every few
-/// minutes. A plain restart (or shut down) then finishes the installation, as Start's update entries do.
+/// says « Update and restart »). One registry flag, Windows Update's own: no Windows Update API call, cheap enough to check
+/// every few minutes. A plain restart (or shut down) then finishes the installation, as Start's update entries do.
+///
+/// Not `Component Based Servicing\RebootPending`: Windows leaves that one after changes that are no update (Richard,
+/// 2026-12-28: the icon was there, Windows' own power menu offered nothing; written 37 s after a start, no update waiting).
 pub fn update_pending() -> bool {
     use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW};
-    [
-        windows::core::w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired"),
-        windows::core::w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending"),
-    ]
-    .iter()
-    .any(|path| unsafe {
+    let path = windows::core::w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired");
+    unsafe {
         let mut key = HKEY::default();
-        let ok = RegOpenKeyExW(HKEY_LOCAL_MACHINE, *path, None, KEY_READ, &mut key).is_ok();
+        let ok = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, None, KEY_READ, &mut key).is_ok();
         if ok {
             let _ = RegCloseKey(key);
         }
         ok
-    })
+    }
 }
 
 fn dry_run() -> bool {

@@ -18,6 +18,7 @@ import { useLocalState, useNow, usePreview, useTelemetryDemand } from "../lib/ho
 import { NOT_RUNNING, syncHeadline, type SyncHeadline } from "../lib/health";
 import { lookNow, useHealth, useShowsSync } from "../lib/syncHealth";
 import { CONFIRM_LATE_MS, clockOf, conflictKey, conflictName, plainError, sendPhase, sendTrouble, syncfitRunning, useIsSyncfitTile, useSyncfit, type SendTrouble } from "../lib/syncfit";
+import { newConflicts } from "../lib/syncConflicts";
 import type { SyncfitSend, SyncfitStatus, WidgetProps } from "../types/lucent";
 
 const SAMPLE: SyncfitStatus = {
@@ -203,16 +204,29 @@ export function SyncfitWidget({ span }: WidgetProps) {
   };
 
   // Conflicts he dismissed stay away for good (two old ones from the Dell are there from the first day).
-  const [conflictsGone, setConflictsGone] = useLocalState<string[]>("lucent.syncfit.conflictsGone", []);
+  const [conflictsGone, setConflictsGone] = useLocalState<string[]>("lucent.syncfit.conflictsGone", [], true);
   const conflicts = (s?.conflicts?.items ?? []).filter((c) => !conflictsGone.includes(conflictKey(c)));
   const unlisted = Math.max(0, (s?.conflicts?.count ?? 0) - (s?.conflicts?.items.length ?? 0));
+  // Only a new one colours the tile: seen once in the flyout, or old, it is just listed there.
+  const [conflictsSeen, setConflictsSeen] = useLocalState<string[]>("lucent.syncfit.conflictsSeen", [], true);
+  const news = newConflicts(conflicts, conflictsSeen, nowMs).length;
+  const seenNow = useRef<string[]>([]);
+  seenNow.current = news ? conflicts.map(conflictKey) : [];
+  useEffect(() => {
+    if (!open) return;
+    // Once it closes, however it is closed: the headline stays what it was while he reads it.
+    return () => {
+      if (seenNow.current.length > 0) setConflictsSeen(seenNow.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
   const [conflictNote, setConflictNote] = useState<string | null>(null);
   const last = s?.lastSend ?? null;
   const shown = mine && (!last || (mine.at ?? "") >= (last.at ?? "")) ? mine : last;
   const g: Glance =
     problem != null && !busy
       ? { state: "failed", icon: TriangleAlert, color: "var(--lb-red)", title: "Not sent", detail: problem }
-      : glance(s, shown, shown === mine, busy, isDismissed(shown), link, conflicts.length && conflicts.length + unlisted, nowMs);
+      : glance(s, shown, shown === mine, busy, isDismissed(shown), link, news && conflicts.length + unlisted, nowMs);
   const state = g.state;
   const failed = state === "failed";
   const alarm = failed || state === "unsure" || state === "repair" || state === "trouble" || state === "conflict";
@@ -360,7 +374,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
         )}
         {conflicts.length > 0 && (
           <div className="mx-1.5 mb-3 rounded-lg px-1.5 py-1.5" style={{ background: "var(--lb-card)" }} data-testid="syncfit-conflicts">
-            {state !== "conflict" && <div className="px-1.5 pb-1 pt-0.5 text-[10.5px]" style={{ color: "var(--lb-amber)" }}>{conflicts.length + unlisted} file conflict{conflicts.length + unlisted === 1 ? "" : "s"}, both copies kept</div>}
+            {state !== "conflict" && <div className="px-1.5 pb-1 pt-0.5 text-[10.5px] lb-muted" style={news ? { color: "var(--lb-amber)" } : undefined}>{conflicts.length + unlisted} file conflict{conflicts.length + unlisted === 1 ? "" : "s"}, both copies kept</div>}
             {conflicts.slice(0, 5).map((c) => {
               const { name, day } = conflictName(c.path);
               return (
@@ -418,7 +432,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
           <button
             className="lb-row lb-focus flex w-full items-center gap-2.5 rounded-lg border-none bg-transparent px-2 py-2 text-start text-[12px] disabled:opacity-45"
             disabled={preview || busy || !s?.canSend}
-            title={s?.canSend ? "Sends the files you copied in Explorer (Ctrl+C). You can also drop files on the syncfit tile." : `Sending unavailable: ${s?.sendProblem ?? "syncfit not found"}`}
+            title={s?.canSend ? "Sends the files you copied in Explorer (Ctrl+C). You can also drop files on the syncfit tile." : s?.found ? "Sending is not possible right now: syncfit is starting, or needs repair" : "syncfit is not installed"}
             onClick={() => send(null)}
           >
             <ClipboardPaste size={15} className="shrink-0" />

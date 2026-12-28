@@ -165,7 +165,8 @@ export function useMedia(): MediaState {
 
 /** Persisted per-widget UI state (pomodoro progress, stopwatch, etc.).
  *  Existing keys keep their `winglass.` prefix: renaming one would drop the state saved before the Herzbar rename. */
-export function useLocalState<T>(key: string, initial: T): [T, (v: T | ((p: T) => T)) => void] {
+/** `shared`: a change in another window (the bar on the second screen) counts here too. */
+export function useLocalState<T>(key: string, initial: T, shared = false): [T, (v: T | ((p: T) => T)) => void] {
   const [value, setValue] = useState<T>(() => {
     try {
       const raw = window.localStorage.getItem(key);
@@ -185,6 +186,19 @@ export function useLocalState<T>(key: string, initial: T): [T, (v: T | ((p: T) =
       return next;
     });
   };
+  useEffect(() => {
+    if (!shared) return;
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== key || e.newValue === null) return;
+      try {
+        setValue(JSON.parse(e.newValue) as T);
+      } catch {
+        /* not ours */
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [key, shared]);
   return [value, set];
 }
 
