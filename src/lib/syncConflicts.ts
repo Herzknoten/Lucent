@@ -10,7 +10,12 @@ export function conflictTime(path: string): number {
   return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : NaN;
 }
 
-/** The ones he has not seen yet in the flyout, and that are recent. */
-export function newConflicts<T extends { folder: string; path: string }>(items: readonly T[], seen: readonly string[], nowMs: number): T[] {
-  return items.filter((c) => !seen.includes(`${c.folder}|${c.path}`) && !(nowMs - conflictTime(c.path) > NEWS_DAYS * 86_400_000));
+/** What counts as seen from the start: OneDrive's copies (« name-COMPUTER.ext ») carry no date, so the ones that are there
+ *  when this is first asked are taken as old. */
+export const seenAtFirst = <T extends { folder: string; path: string }>(items: readonly T[]): string[] => items.filter((c) => Number.isNaN(conflictTime(c.path))).map((c) => `${c.folder}|${c.path}`);
+
+/** The ones he has not seen yet in the flyout, and that are recent. `seen` null: nothing was noted yet. */
+export function newConflicts<T extends { folder: string; path: string }>(items: readonly T[], seen: readonly string[] | null, nowMs: number): T[] {
+  const known = seen ?? seenAtFirst(items);
+  return items.filter((c) => !known.includes(`${c.folder}|${c.path}`) && !(nowMs - conflictTime(c.path) > NEWS_DAYS * 86_400_000));
 }

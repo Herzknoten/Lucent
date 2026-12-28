@@ -18,7 +18,7 @@ import { useLocalState, useNow, usePreview, useTelemetryDemand } from "../lib/ho
 import { NOT_RUNNING, syncHeadline, type SyncHeadline } from "../lib/health";
 import { lookNow, useHealth, useShowsSync } from "../lib/syncHealth";
 import { CONFIRM_LATE_MS, clockOf, conflictKey, conflictName, plainError, sendPhase, sendTrouble, syncfitRunning, useIsSyncfitTile, useSyncfit, type SendTrouble } from "../lib/syncfit";
-import { newConflicts } from "../lib/syncConflicts";
+import { newConflicts, seenAtFirst } from "../lib/syncConflicts";
 import type { SyncfitSend, SyncfitStatus, WidgetProps } from "../types/lucent";
 
 const SAMPLE: SyncfitStatus = {
@@ -208,8 +208,14 @@ export function SyncfitWidget({ span }: WidgetProps) {
   const conflicts = (s?.conflicts?.items ?? []).filter((c) => !conflictsGone.includes(conflictKey(c)));
   const unlisted = Math.max(0, (s?.conflicts?.count ?? 0) - (s?.conflicts?.items.length ?? 0));
   // Only a new one colours the tile: seen once in the flyout, or old, it is just listed there.
-  const [conflictsSeen, setConflictsSeen] = useLocalState<string[]>("lucent.syncfit.conflictsSeen", [], true);
+  const [conflictsSeen, setConflictsSeen] = useLocalState<string[] | null>("lucent.syncfit.conflictsSeen", null, true);
   const news = newConflicts(conflicts, conflictsSeen, nowMs).length;
+  // The first whole look: what comes after it is new.
+  const firstLook = !preview && conflictsSeen === null && s?.conflicts?.complete ? s.conflicts.items : null;
+  useEffect(() => {
+    if (firstLook) setConflictsSeen(seenAtFirst(firstLook));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firstLook]);
   const seenNow = useRef<string[]>([]);
   seenNow.current = news ? conflicts.map(conflictKey) : [];
   useEffect(() => {
