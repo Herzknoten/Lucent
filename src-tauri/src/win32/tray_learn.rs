@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, M
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+use windows::Win32::UI::Shell::{APPBARDATA, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, w};
 
@@ -323,8 +323,38 @@ pub fn learn(pids: &HashSet<u32>) -> Result<(HWND, Learned), String> {
     Ok((hwnd, Learned { class: class_of(hwnd), uid, callback, version }))
 }
 
+/// This process's window in front of Explorer's, 0 = none.
+static STAND_IN: AtomicIsize = AtomicIsize::new(0);
+/// Held while the order of the two windows matters. The window's own thread never waits for it once the window is open:
+/// whoever holds it needs that thread to answer.
+static ORDER: Mutex<()> = Mutex::new(());
+
+/// `SHAppBarMessage` for Herzbar's own calls: they go to the first `Shell_TrayWnd`, and when that is this process's
+/// stand-in, what it passes on is answered as if all were well and then ignored (other programs' calls are not). So no
+/// space was reserved for the dock, or only on the screen that was done before `tray_live` listened (tested on the XPS,
+/// 2026-12-28). The stand-in steps behind Explorer's window for the call; what an app says of its icon meanwhile goes
+/// straight to Explorer.
+pub(super) fn appbar_message(message: u32, data: &mut APPBARDATA) -> usize {
+    // Bounded: also called while quitting and after a crash.
+    let order = ORDER.try_lock_for(Duration::from_millis(1000));
+    let place = |hwnd: isize, after: HWND| unsafe { SetWindowPos(HWND(hwnd as *mut _), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING) };
+    let ours = STAND_IN.load(Ordering::SeqCst);
+    if ours != 0 {
+        let _ = place(ours, HWND_BOTTOM);
+    }
+    let answer = unsafe { SHAppBarMessage(message, data) };
+    // Not when it is closing: it went behind for good.
+    if ours != 0 && STAND_IN.load(Ordering::SeqCst) == ours {
+        let _ = place(ours, HWND_TOPMOST);
+    }
+    drop(order);
+    answer
+}
+
 /// The window in front of Explorer's (`real`), on the calling thread, which must pump its messages. Holds `BUSY`.
 pub(super) fn open_window(real: HWND) -> Option<HWND> {
+    // It opens in front: not in the middle of an `appbar_message`.
+    let _order = ORDER.lock();
     REAL.store(real.0 as isize, Ordering::SeqCst);
     unsafe {
         let module = GetModuleHandleW(None).ok()?;
@@ -335,12 +365,15 @@ pub(super) fn open_window(real: HWND) -> Option<HWND> {
         // Apps with fewer rights (sandboxed ones) reach Explorer's window, so they must reach this one too.
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
         share_taskband(hwnd, real);
-        raise(hwnd);
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        STAND_IN.store(hwnd.0 as isize, Ordering::SeqCst);
         Some(hwnd)
     }
 }
 
+/// In front again, unless an `appbar_message` has it behind just now: the next look does it then.
 pub(super) fn raise(hwnd: HWND) {
+    let Some(_order) = ORDER.try_lock() else { return };
     let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
 }
 
@@ -364,6 +397,7 @@ pub(super) fn serve() {
 }
 
 pub(super) fn close_window(hwnd: HWND) {
+    STAND_IN.store(0, Ordering::SeqCst);
     unsafe {
         // Behind Explorer's first, so new calls go there, then those already on their way: destroying the window would
         // answer them « refused », and an app that starts right now would lose its icon.
@@ -485,6 +519,58 @@ mod tests {
         assert_eq!(pick(&[add, Note { uid: 7, ..version }]), Some((0x1234, 501, 0x8064, None)));
         assert_eq!(parse(&[1, 2, 3]), None);
         assert_eq!(parse(&data(&[(0, 5)])), None);
+    }
+
+    /// Live: with this process's stand-in open, a one-pixel band at the top of the main screen really comes off its work
+    /// area, and goes back. Maximized windows there move by a pixel for a second.
+    #[test]
+    #[ignore]
+    fn live_a_band_counts_while_the_stand_in_is_open() {
+        use std::sync::atomic::AtomicBool;
+        use windows::Win32::UI::Shell::{ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS};
+        if let Some(why) = blocked() {
+            panic!("not now: {why}");
+        }
+        static DONE: AtomicBool = AtomicBool::new(false);
+        let _one = BUSY.lock();
+        let real = taskbar::explorer_tray().expect("Explorer's tray").0 as isize;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let window = std::thread::spawn(move || {
+            let hwnd = open_window(HWND(real as *mut _));
+            tx.send(hwnd.is_some()).unwrap();
+            let Some(hwnd) = hwnd else { return };
+            while !DONE.load(Ordering::SeqCst) {
+                unsafe { MsgWaitForMultipleObjects(None, false, 30, QS_ALLINPUT) };
+                serve();
+            }
+            close_window(hwnd);
+        });
+        assert!(rx.recv().unwrap(), "the stand-in opens");
+        let screen = || {
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(HWND::default(), windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY), &mut info) };
+            info
+        };
+        let before = screen();
+        let m = before.rcMonitor;
+        let hwnd = unsafe { CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None) }.unwrap();
+        let mut abd = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd, uCallbackMessage: WM_APP, uEdge: ABE_TOP, ..Default::default() };
+        appbar_message(ABM_NEW, &mut abd);
+        abd.rc = RECT { bottom: m.top + 1, ..m };
+        appbar_message(ABM_QUERYPOS, &mut abd);
+        appbar_message(ABM_SETPOS, &mut abd);
+        std::thread::sleep(Duration::from_millis(500));
+        let with = screen().rcWork;
+        let front = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.map(|h| h.0 as isize).unwrap_or(0) == STAND_IN.load(Ordering::SeqCst);
+        unsafe { SHAppBarMessage(ABM_REMOVE, &mut abd) };
+        std::thread::sleep(Duration::from_millis(500));
+        let after = screen().rcWork;
+        let _ = unsafe { DestroyWindow(hwnd) };
+        DONE.store(true, Ordering::SeqCst);
+        window.join().unwrap();
+        println!("before {:?}, with the band {with:?}, after {after:?}, stand-in in front again {front}", before.rcWork);
+        assert_eq!(with, RECT { top: m.top + 1, ..before.rcWork });
+        assert_eq!(after, before.rcWork);
     }
 
     #[test]

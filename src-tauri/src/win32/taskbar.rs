@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::UI::Shell::{
-    ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
+    ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetWindowRect, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
@@ -128,12 +128,7 @@ fn appbar_data() -> APPBARDATA {
 
 pub fn get_state() -> u32 {
     let mut abd = appbar_data();
-    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) as u32 }
-}
-
-/// The Windows taskbar is set to hide itself (by Herzbar or by the user): Windows keeps no window above it.
-pub fn hides_itself() -> bool {
-    get_state() & ABS_AUTOHIDE != 0
+    super::tray_learn::appbar_message(ABM_GETSTATE, &mut abd) as u32
 }
 
 /// Where each taskbar window is now, hidden or not.
@@ -150,9 +145,7 @@ pub fn rects() -> Vec<RECT> {
 fn set_state(state: u32) {
     let mut abd = appbar_data();
     abd.lParam = LPARAM(state as isize);
-    unsafe {
-        SHAppBarMessage(ABM_SETSTATE, &mut abd);
-    }
+    super::tray_learn::appbar_message(ABM_SETSTATE, &mut abd);
 }
 
 /// Auto-hide on / off as asked, sent only when it really changes: each ABM_SETSTATE resizes the work area and
@@ -178,82 +171,6 @@ fn show_all() {
             let _ = ShowWindow(hwnd, SW_SHOWNA);
         }
     }
-}
-
-/// The taskbar has slid out of its screen, all but the strip auto-hide leaves (2 of 48 px).
-fn slid_away(bar: RECT, screen: RECT) -> bool {
-    let shown = |a0: i32, a1: i32, b0: i32, b1: i32| (a1.min(b1) - a0.max(b0)).max(0);
-    let (w, h) = (bar.right - bar.left, bar.bottom - bar.top);
-    let (inside, thick) =
-        if w >= h { (shown(bar.top, bar.bottom, screen.top, screen.bottom), h) } else { (shown(bar.left, bar.right, screen.left, screen.right), w) };
-    inside * 4 <= thick
-}
-
-fn all_slid_away() -> bool {
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
-    find_taskbars().into_iter().all(|hwnd| {
-        let mut bar = RECT::default();
-        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let read = unsafe { GetWindowRect(hwnd, &mut bar).is_ok() && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() };
-        !read || slid_away(bar, info.rcMonitor)
-    })
-}
-
-/// How long the taskbars get to slide away before they are hidden all the same (the pointer on one keeps it open).
-const SLIDE_MS: u64 = 2000;
-/// `hide_once_away` is at work: nothing else hides the taskbars, and the reserved bands wait for it.
-static SLIDING: AtomicBool = AtomicBool::new(false);
-
-pub fn sliding() -> bool {
-    SLIDING.load(Ordering::SeqCst)
-}
-
-fn may_hide() -> bool {
-    !QUITTING.load(Ordering::SeqCst) && CURRENT_MODE.load(Ordering::SeqCst) == 2
-}
-
-/// Completely hidden: hide the taskbars once auto-hide has slid them out. Hidden at once, the second screen's stayed
-/// where it had been shown, on the dock's own band (XPS, 2026-12-28), and Windows then reserved nothing there.
-fn hide_once_away() {
-    if SLIDING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let work = || {
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(SLIDE_MS);
-        while may_hide() && !all_slid_away() && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        if may_hide() {
-            if !all_slid_away() {
-                super::exit_log("a taskbar did not slide away: hidden where it was");
-            }
-            hide_all();
-            // Given back in between, by another thread that had already shown them.
-            if !may_hide() {
-                show_all();
-            }
-        }
-        SLIDING.store(false, Ordering::SeqCst);
-        super::appbar::taskbars_settled();
-    };
-    if std::thread::Builder::new().name("lucent-taskbars".into()).spawn(work).is_err() {
-        hide_all();
-        SLIDING.store(false, Ordering::SeqCst);
-        super::appbar::taskbars_settled();
-    }
-}
-
-/// A hidden taskbar still sits where it is shown: show it, so that it can slide away, and hide it again. False when that
-/// is not the case (`appbar::taskbars_settled` follows when it is).
-pub fn slide_away_again() -> bool {
-    if !may_hide() || all_slid_away() {
-        return false;
-    }
-    if !sliding() {
-        show_all();
-        hide_once_away();
-    }
-    true
 }
 
 fn hide_all() {
@@ -327,7 +244,7 @@ pub fn apply(mode: TaskbarMode) {
             MODIFIED.store(true, Ordering::SeqCst);
             CURRENT_MODE.store(2, Ordering::SeqCst);
             change_state(ABS_AUTOHIDE | (original & ABS_ALWAYSONTOP), false);
-            hide_once_away();
+            hide_all();
         }
     }
 }
@@ -343,7 +260,7 @@ pub fn reapply() {
 
 /// In `completely_hidden` mode Windows re-shows the tray when Start opens; hide it again.
 pub fn enforce_hidden() {
-    if !may_hide() || sliding() {
+    if QUITTING.load(Ordering::SeqCst) || CURRENT_MODE.load(Ordering::SeqCst) != 2 {
         return;
     }
     for hwnd in find_taskbars() {
@@ -416,20 +333,6 @@ fn shell_running() -> bool {
 mod tests {
     use super::*;
     use crate::win32::desktop_icons::{Layout, snapshot};
-
-    #[test]
-    fn a_taskbar_that_slid_out_is_told_from_one_in_its_place() {
-        // The XPS's two screens, 2026-12-28.
-        let (main, second) = (RECT { left: 0, top: 0, right: 3440, bottom: 1440 }, RECT { left: 3440, top: -884, right: 5600, bottom: 2956 });
-        assert!(slid_away(RECT { left: 0, top: 1438, right: 3440, bottom: 1486 }, main));
-        assert!(!slid_away(RECT { left: 0, top: 1392, right: 3440, bottom: 1440 }, main));
-        assert!(!slid_away(RECT { left: 3440, top: 2884, right: 5600, bottom: 2956 }, second));
-        assert!(slid_away(RECT { left: 3440, top: 2953, right: 5600, bottom: 3025 }, second));
-        // Halfway out, and a taskbar on the left.
-        assert!(!slid_away(RECT { left: 0, top: 1416, right: 3440, bottom: 1464 }, main));
-        assert!(slid_away(RECT { left: -60, top: 0, right: 2, bottom: 1440 }, main));
-        assert!(!slid_away(RECT { left: 0, top: 0, right: 62, bottom: 1440 }, main));
-    }
 
     /// Each icon as its (column, row) cell: with « Align to grid » Explorer re-spaces the rows to the new height
     /// (149 -> 155 px seen here), so pixels change while the arrangement does not.

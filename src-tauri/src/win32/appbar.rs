@@ -28,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+use super::tray_learn::appbar_message;
 use super::window_manager::{DockEdge, MonitorRect};
 
 /// The shell's notifications for our appbars (ABN_*), as `uCallbackMessage`.
@@ -71,19 +72,14 @@ impl Band {
 
 /// The rect to set once ABM_QUERYPOS moved the proposed band clear of other appbars on that edge (`allowed`, a visible
 /// Windows taskbar): still measured from the monitor's own edge, where the dock sits, so windows stop at the dock and not
-/// one dock height above the taskbar. A taskbar as thick as the dock, or thicker, leaves nothing to reserve (empty band).
-///
-/// `unkept`: that taskbar hides itself, so Windows keeps no window above it. The band is then never empty but one pixel at
-/// least, as the area ends where the band begins. Only a fallback: `taskbar::hide_once_away` lets the taskbar slide out of
-/// the band first. (Richard's vertical monitor, 2026-12-28: a hidden taskbar still in its place, as thick as the dock, and
-/// nothing reserved. That its place is what Windows counted is read from the log line below, not known.)
-pub fn band_rect(band: &Band, allowed: RECT, unkept: bool) -> RECT {
-    let (m, t, least) = (band.monitor, band.thickness, i32::from(unkept && band.thickness > 0));
+/// one dock height above the taskbar. A taskbar thicker than the dock leaves nothing to reserve (empty band).
+pub fn band_rect(band: &Band, allowed: RECT) -> RECT {
+    let (m, t) = (band.monitor, band.thickness);
     match band.edge {
-        ABE_BOTTOM => RECT { top: (m.bottom - t).min(allowed.bottom - least), ..allowed },
-        ABE_TOP => RECT { bottom: (m.top + t).max(allowed.top + least), ..allowed },
-        ABE_LEFT => RECT { right: (m.left + t).max(allowed.left + least), ..allowed },
-        _ => RECT { left: (m.right - t).min(allowed.right - least), ..allowed },
+        ABE_BOTTOM => RECT { top: (m.bottom - t).min(allowed.bottom), ..allowed },
+        ABE_TOP => RECT { bottom: (m.top + t).max(allowed.top), ..allowed },
+        ABE_LEFT => RECT { right: (m.left + t).max(allowed.left), ..allowed },
+        _ => RECT { left: (m.right - t).min(allowed.right), ..allowed },
     }
 }
 
@@ -94,11 +90,10 @@ static REGISTERED: [AtomicIsize; MAX_BANDS] = [const { AtomicIsize::new(0) }; MA
 static CLASS_READY: AtomicBool = AtomicBool::new(false);
 /// Slots (one bit each) whose band Windows dropped: `sync` registers them anew.
 static LOST: AtomicU32 = AtomicU32::new(0);
-/// `sync` is at work: a band between its removal and its return is neither missing nor back.
-static SYNCING: AtomicBool = AtomicBool::new(false);
-
 /// Slots whose band was set and logged; `check` writes once that the work area shows it.
 static UNCONFIRMED: AtomicU32 = AtomicU32::new(0);
+/// `sync` is at work: a band between its removal and its return is neither missing nor back.
+static SYNCING: AtomicBool = AtomicBool::new(false);
 
 /// Windows keep going under the dock on this screen: its work area reaches into the band.
 fn reaches_into(band: &Band, work: RECT) -> bool {
@@ -141,48 +136,13 @@ static MISSING: Lazy<Mutex<Missing>> = Lazy::new(|| Mutex::new(Missing::default(
 
 /// A screen that goes and comes back (a dock unplugged for a moment, Richard's vertical monitor, 2026-12-25) returns with
 /// its whole area free: Windows forgot the band, while the appbar still counts as registered and nothing here had changed.
+/// Also when the shell did not take the band at all (`tray_learn::appbar_message`).
 /// Compares each band with the screen's real work area. Called about twice a second (window_manager's housekeeping).
 pub fn check() {
-    let busy = || SYNCING.load(Ordering::SeqCst) || LOST.load(Ordering::SeqCst) != 0 || super::taskbar::quitting() || super::taskbar::sliding();
+    let busy = || SYNCING.load(Ordering::SeqCst) || LOST.load(Ordering::SeqCst) != 0 || super::taskbar::quitting();
     if busy() {
         return;
     }
-    let (bits, missing) = missing_bands();
-    // It began meanwhile: what was read may be half of its work.
-    if busy() {
-        return;
-    }
-    let fresh = UNCONFIRMED.load(Ordering::SeqCst) & !bits;
-    if fresh != 0 {
-        UNCONFIRMED.fetch_and(!fresh, Ordering::SeqCst);
-        for band in DESIRED.lock().iter().enumerate().filter(|(i, _)| fresh & (1 << i) != 0).map(|(_, b)| b) {
-            super::exit_log(&format!("reserved space in place on the screen at {},{}", band.monitor.left, band.monitor.top));
-        }
-    }
-    let mut state = MISSING.lock();
-    if state.step(&missing, Instant::now()) {
-        for b in &missing {
-            super::exit_log(&format!("reserved space missing on the screen at {},{}: asking for it again (try {})", b.monitor.left, b.monitor.top, state.tries));
-        }
-        // A hidden taskbar in the way is let out of it first, twice at most (it shows for a moment); the bands follow.
-        if state.tries <= 2 && super::taskbar::slide_away_again() {
-            return;
-        }
-        LOST.fetch_or(bits, Ordering::SeqCst);
-        super::sentinel::post_appbar_sync();
-    }
-}
-
-/// The Windows taskbars are out of the way (`taskbar::hide_once_away`): set the bands, anew where one is missing.
-pub fn taskbars_settled() {
-    if !super::taskbar::quitting() {
-        LOST.fetch_or(missing_bands().0, Ordering::SeqCst);
-        super::sentinel::post_appbar_sync();
-    }
-}
-
-/// Slots (as bits) and bands that are registered while their screen's work area does not show it.
-fn missing_bands() -> (u32, Vec<Band>) {
     let desired = DESIRED.lock().clone();
     let mut bits = 0u32;
     let mut missing = Vec::new();
@@ -193,7 +153,25 @@ fn missing_bands() -> (u32, Vec<Band>) {
             missing.push(*band);
         }
     }
-    (bits, missing)
+    // It began meanwhile: what was read may be half of its work.
+    if busy() {
+        return;
+    }
+    let fresh = UNCONFIRMED.load(Ordering::SeqCst) & !bits;
+    if fresh != 0 {
+        UNCONFIRMED.fetch_and(!fresh, Ordering::SeqCst);
+        for (_, band) in desired.iter().enumerate().filter(|(i, _)| fresh & (1 << i) != 0) {
+            super::exit_log(&format!("reserved space in place on the screen at {},{}", band.monitor.left, band.monitor.top));
+        }
+    }
+    let mut state = MISSING.lock();
+    if state.step(&missing, Instant::now()) {
+        for b in &missing {
+            super::exit_log(&format!("reserved space missing on the screen at {},{}: asking for it again (try {})", b.monitor.left, b.monitor.top, state.tries));
+        }
+        LOST.fetch_or(bits, Ordering::SeqCst);
+        super::sentinel::post_appbar_sync();
+    }
 }
 
 /// The work area of the screen that is exactly `monitor`; None while there is no such screen.
@@ -244,6 +222,7 @@ fn appbar_data(hwnd: HWND) -> APPBARDATA {
 fn remove(hwnd: isize) {
     let mut abd = appbar_data(HWND(hwnd as *mut core::ffi::c_void));
     unsafe {
+        // Straight, on every exit path: Windows takes this one through the stand-in too (XPS, 2026-12-28).
         SHAppBarMessage(ABM_REMOVE, &mut abd);
     }
 }
@@ -345,9 +324,8 @@ fn create_window() -> Option<HWND> {
 /// Sentinel thread only: register / move / remove appbars until they match the wanted bands. Each rect is set only when
 /// it changes (every ABM_SETPOS makes Windows resize all maximized windows), so a re-check is cheap and loop-free.
 pub(crate) fn sync() {
-    // Everything is being given back (`release_all`), on another thread. Or the taskbars are still sliding out of the
-    // bands' place: `taskbars_settled` asks again when they have.
-    if super::taskbar::quitting() || super::taskbar::sliding() {
+    // Everything is being given back (`release_all`), on another thread.
+    if super::taskbar::quitting() {
         return;
     }
     SYNCING.store(true, Ordering::SeqCst);
@@ -355,21 +333,19 @@ pub(crate) fn sync() {
     SYNCING.store(false, Ordering::SeqCst);
 }
 
-/// What the shell made of a new band, or of one that something was in the way of. Not the same line twice in a row.
-fn log_band(band: &Band, allowed: RECT, asked: RECT, given: RECT) {
+/// What the shell made of a band. Not the same line twice in a row.
+fn log_band(band: &Band, allowed: RECT, given: RECT) {
     static LAST: Mutex<String> = Mutex::new(String::new());
     let side = |r: RECT| format!("{},{},{},{}", r.left, r.top, r.right, r.bottom);
     let bars: Vec<String> = super::taskbar::rects().into_iter().map(side).collect();
-    let work = work_area(band.monitor).map_or("none".into(), side);
     let line = format!(
-        "reserved space on the screen at {},{}: wanted {}, free {}, asked {}, given {}, work area {}, taskbars {}",
+        "reserved space on the screen at {},{}: wanted {}, free {}, given {}, work area {}, taskbars {}",
         band.monitor.left,
         band.monitor.top,
         side(band.proposed()),
         side(allowed),
-        side(asked),
         side(given),
-        work,
+        work_area(band.monitor).map_or("none".into(), side),
         bars.join(" | ")
     );
     let mut last = LAST.lock();
@@ -414,15 +390,11 @@ fn sync_bands() {
                 break;
             }
             let mut abd = appbar_data(slot.hwnd);
-            let mut first = false;
             if REGISTERED[i].load(Ordering::SeqCst) == 0 {
                 abd.uCallbackMessage = WM_APPBAR_NOTIFY;
-                unsafe {
-                    SHAppBarMessage(ABM_NEW, &mut abd);
-                }
+                appbar_message(ABM_NEW, &mut abd);
                 REGISTERED[i].store(slot.hwnd.0 as isize, Ordering::SeqCst);
                 slot.applied = None;
-                first = true;
                 // Quit in between: `release_all` may have passed this slot already.
                 if super::taskbar::quitting() {
                     let hwnd = REGISTERED[i].swap(0, Ordering::SeqCst);
@@ -434,31 +406,24 @@ fn sync_bands() {
             }
             abd.uEdge = band.edge;
             abd.rc = band.proposed();
-            unsafe {
-                SHAppBarMessage(ABM_QUERYPOS, &mut abd);
-            }
+            appbar_message(ABM_QUERYPOS, &mut abd);
             let allowed = abd.rc;
-            // Only asked for when something is in the way.
-            let unkept = allowed != band.proposed() && super::taskbar::hides_itself();
-            let rect = band_rect(band, allowed, unkept);
-            // A whole band stays: one pixel less would only resize every maximized window.
-            if slot.applied == Some(rect) || (unkept && slot.applied == Some(band.proposed())) {
+            let rect = band_rect(band, allowed);
+            if slot.applied == Some(rect) {
                 continue;
             }
             icons.get_or_init(super::desktop_icons::snapshot);
             abd.rc = rect;
+            appbar_message(ABM_SETPOS, &mut abd);
             unsafe {
-                SHAppBarMessage(ABM_SETPOS, &mut abd);
                 // Kept on its band's monitor: the shell may look up an appbar's monitor from its window.
                 crate::win32::dwm_guard::trace("appbar SetWindowPos", slot.hwnd.0 as isize);
                 let _ = SetWindowPos(slot.hwnd, None, rect.left, rect.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
             slot.applied = Some(rect);
             changed = true;
-            if first || allowed != band.proposed() {
-                log_band(band, allowed, rect, abd.rc);
-                UNCONFIRMED.fetch_or(1 << i, Ordering::SeqCst);
-            }
+            log_band(band, allowed, abd.rc);
+            UNCONFIRMED.fetch_or(1 << i, Ordering::SeqCst);
         }
     });
     if changed {
@@ -529,9 +494,9 @@ mod tests {
     #[test]
     fn alone_on_its_edge_the_band_is_what_was_proposed() {
         let b = Band::new(QHD, DockEdge::Bottom, 58.0, 1.0);
-        assert_eq!(band_rect(&b, b.proposed(), true), b.proposed());
+        assert_eq!(band_rect(&b, b.proposed()), b.proposed());
         let r = Band::new(QHD, DockEdge::Right, 70.0, 1.0);
-        assert_eq!(band_rect(&r, r.proposed(), true), RECT { left: 2490, top: 0, right: 2560, bottom: 1440 });
+        assert_eq!(band_rect(&r, r.proposed()), RECT { left: 2490, top: 0, right: 2560, bottom: 1440 });
     }
 
     #[test]
@@ -539,27 +504,10 @@ mod tests {
         let b = Band::new(QHD, DockEdge::Bottom, 58.0, 1.0);
         // The shell lifted the proposed band above a 48 px taskbar.
         let allowed = RECT { left: 0, top: 1334, right: 2560, bottom: 1392 };
-        assert_eq!(band_rect(&b, allowed, false), RECT { left: 0, top: 1382, right: 2560, bottom: 1392 }, "windows stop at the dock's top");
+        assert_eq!(band_rect(&b, allowed), RECT { left: 0, top: 1382, right: 2560, bottom: 1392 }, "windows stop at the dock's top");
         // A taskbar thicker than the dock already keeps windows above it: nothing left to reserve.
         let tall = RECT { left: 0, top: 1310, right: 2560, bottom: 1368 };
-        let rect = band_rect(&b, tall, false);
+        let rect = band_rect(&b, tall);
         assert_eq!(rect.bottom - rect.top, 0);
-    }
-
-    #[test]
-    fn a_hidden_taskbar_as_thick_as_the_dock_leaves_the_space_reserved() {
-        // Read on the XPS, 2026-12-28: the second screen's hidden taskbar still at 3440,2884,5600,2956, the dock's own band.
-        let vertical = Band::new(MonitorRect { x: 3440, y: -884, width: 2160, height: 3840 }, DockEdge::Bottom, 48.0, 1.5);
-        let lifted = RECT { left: 3440, top: 2812, right: 5600, bottom: 2884 };
-        assert_eq!(band_rect(&vertical, lifted, true), RECT { left: 3440, top: 2883, right: 5600, bottom: 2884 });
-        assert!(!reaches_into(&vertical, RECT { bottom: 2883, ..vertical.monitor }));
-        // The other edges, each with a taskbar of the dock's own thickness.
-        for (edge, free, rect) in [
-            (DockEdge::Top, RECT { left: 0, top: 58, right: 2560, bottom: 116 }, RECT { left: 0, top: 58, right: 2560, bottom: 59 }),
-            (DockEdge::Left, RECT { left: 58, top: 0, right: 116, bottom: 1440 }, RECT { left: 58, top: 0, right: 59, bottom: 1440 }),
-            (DockEdge::Right, RECT { left: 2444, top: 0, right: 2502, bottom: 1440 }, RECT { left: 2501, top: 0, right: 2502, bottom: 1440 }),
-        ] {
-            assert_eq!(band_rect(&Band::new(QHD, edge, 58.0, 1.0), free, true), rect);
-        }
     }
 }
