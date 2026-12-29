@@ -215,6 +215,9 @@ export interface Settings {
   /** « Contour », every theme: border, inner lip, tile rings and glass rim on the bar (on by default). */
   barOutline: boolean;
   barTimeline: boolean;
+  /** Kinds left off the timeline (`TimelineKind` in lib/timeline.ts), and tomorrow in an evening with nothing left. */
+  timelineHide?: string[];
+  timelineTomorrow?: boolean;
   edgeGlow: boolean;
   /** The bell at the end of the bar: Windows' notification panel (on by default). */
   barNotifications?: boolean;
@@ -525,6 +528,9 @@ export interface CalendarEvent {
   calendarId?: string;
   color?: string | null;
   free?: boolean;
+  /** Guests besides him; an invitation he has not answered. */
+  withOthers?: boolean;
+  unanswered?: boolean;
   source?: "google";
 }
 

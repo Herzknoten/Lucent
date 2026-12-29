@@ -13,8 +13,10 @@ import { useEffect, useRef, useState } from "react";
 import { useHitRegion } from "../lib/hitRegions";
 import { useNow, useProvider, useSettings } from "../lib/hooks";
 import { ipc } from "../lib/ipc";
+import { openSettings } from "./ui";
 import { usePresenting } from "../lib/presenting";
 import { useSessionsWaiting } from "../lib/sessionsSignal";
+import { TIMELINE_HIDE, timelineDay, type Slot } from "../lib/timeline";
 import type { CalendarData, CalendarEvent, DockPosition, TodoistData } from "../types/lucent";
 
 const MIN = 60_000;
@@ -36,6 +38,7 @@ export function BarEdge({ position }: { position: DockPosition }) {
 }
 
 function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom" | "top"; timelineOn: boolean; glowWanted: boolean }) {
+  const settings = useSettings();
   const presenting = usePresenting();
   const waiting = useSessionsWaiting();
   const nowMs = useNow(30_000);
@@ -47,21 +50,21 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
   // The live bar never shows sample meetings; the design preview page does.
   const events = calendar.isSample && !location.pathname.includes("__preview") ? [] : calendar.data?.events ?? [];
 
-  const now = new Date(nowMs);
-  const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const dayEnd = dayStart + 24 * HOUR;
-  const today = events
-    .filter((e) => !e.allDay)
-    .map((e) => ({ e, start: Date.parse(e.start), end: Date.parse(e.end) }))
-    .filter((x) => Number.isFinite(x.start) && x.end > dayStart && x.start < dayEnd)
-    .sort((a, b) => a.start - b.start);
-  // 7:00 to midnight, earlier when the day starts earlier.
-  const from = Math.min(dayStart + 7 * HOUR, today[0]?.start ?? Infinity, nowMs - HOUR);
-  const to = dayEnd;
-  // Free stretches from now on, between the events, until 23:00.
+  const hide = settings?.timelineHide ?? TIMELINE_HIDE;
+  const { slots: today, allDay, from, to, midnight } = timelineDay(events, hide, settings?.timelineTomorrow !== false, nowMs);
+  // Build 251: a bar without a calendar says so; it used to call every hour free (Richard's new laptop, 2026-12-29).
+  const blind = !calendar.isSample && !calendar.data && (calendar.status === "unconfigured" || calendar.status === "error");
+  const trouble = calendar.isSample
+    ? null
+    : calendar.status === "unconfigured"
+      ? "Sign in to Google in Settings › Calendar"
+      : calendar.data?.googleError ?? (calendar.status === "error" && (calendar.stale || blind) ? calendar.error : null);
+  // Free stretches from now on, between the events, until 23:00 (with tomorrow on the track: from 7:00 there).
   const gaps: [number, number][] = [];
   let cursor = nowMs;
-  for (const x of [...today, { start: dayStart + 23 * HOUR, end: dayEnd }]) {
+  const night = { start: to - HOUR, end: to };
+  const asleep = midnight ? [{ start: midnight - HOUR, end: midnight + 7 * HOUR }] : [];
+  for (const x of [...today, ...asleep, night].sort((a, b) => a.start - b.start)) {
     if (x.start - cursor >= DEEP_WORK) gaps.push([cursor, x.start]);
     cursor = Math.max(cursor, x.end);
   }
@@ -75,13 +78,13 @@ function BarEdgeLayers({ position, timelineOn, glowWanted }: { position: "bottom
       </div>
     )}
     {timelineOn && (
-      <DayTimeline edge={position === "bottom" ? "top" : "bottom"} today={today} gaps={gaps} from={from} to={to} nowMs={nowMs} presenting={presenting} dues={dueMarks(todoist.data?.tasks ?? [], from, to)} />
+      <DayTimeline edge={position === "bottom" ? "top" : "bottom"} today={today} gaps={blind ? [] : gaps} from={from} to={to} nowMs={nowMs} presenting={presenting} midnight={midnight} allDay={allDay}
+        dues={hide.includes("tasks") ? [] : dueMarks(todoist.data?.tasks ?? [], from, to)}
+        trouble={trouble} blind={blind} />
     )}
     </>
   );
 }
-
-type Slot = { e: CalendarEvent; start: number; end: number };
 
 function span(ms: number): string {
   const m = Math.round(Math.abs(ms) / MIN);
@@ -144,8 +147,9 @@ export function dueMarks(tasks: { id: string; content: string; due: string | nul
   return out.sort((a, b) => a.at - b.at).slice(0, 12);
 }
 
-function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [number, number][]; from: number; to: number; nowMs: number; presenting: boolean; dues?: { id: string; at: number; title: string }[] }) {
-  const { edge, today, gaps, from, to, nowMs, presenting } = props;
+function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [number, number][]; from: number; to: number; nowMs: number; presenting: boolean; dues?: { id: string; at: number; title: string }[]; midnight?: number | null; allDay?: Slot[]; trouble?: string | null; blind?: boolean }) {
+  const { edge, today, gaps, from, to, nowMs, presenting, trouble } = props;
+  const midnight = props.midnight ?? null;
   // Click to open, never hover (Richard, 2026-12-10: the mouse crosses the timeline on the way to every app, so a
   // hover card fired on each pass). Then scrub (Richard, 2026-12-10: « when i click on the timelien then hover and to
   // diff time it would follow … if i click on the wrong tim ei cannot do anything abt it »): the first click opens the
@@ -221,9 +225,14 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
   const next = today.find((x) => x.start > nowMs);
   const soon = next && next.start - nowMs <= HOUR ? next : null;
 
-  const info = scrub && !presenting ? describe(at, today, nowMs, to) : null;
+  const info = !scrub || presenting ? null : props.blind ? { title: "No calendar here yet", detail: "Your events cannot show", event: undefined } : describe(at, today, nowMs, to);
   const open = () => {
-    if (!info?.event || presenting) return;
+    if (presenting) return;
+    if (info && !info.event && trouble) {
+      openSettings("calendar");
+      return close();
+    }
+    if (!info?.event) return;
     void ipc.openTarget(info.event.url ?? "calendar-app").catch(() => undefined);
     close();
   };
@@ -235,6 +244,7 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
         data-testid="bar-timeline"
         data-pinned={scrub ? "" : undefined}
         data-follow={scrub?.follow ? "" : undefined}
+        data-trouble={trouble ? "" : undefined}
         onClick={click}
       >
         <div className="lb-timeline-track" ref={trackRef}>
@@ -257,9 +267,10 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
               />
             );
           })}
+          {(props.allDay ?? []).length > 0 && <div className="lb-timeline-allday" data-testid="timeline-allday" />}
           {ticks.map((t) => (
-            <div key={t} className="lb-timeline-tick" data-noon={new Date(t).getHours() === 12 ? "" : undefined} style={{ left: `${pct(t)}%` }}>
-              <span>{new Date(t).toLocaleTimeString([], { hour: "numeric" }).replace(/\s?([AP])M/i, (_, m: string) => m.toLowerCase())}</span>
+            <div key={t} className="lb-timeline-tick" data-noon={new Date(t).getHours() === 12 ? "" : undefined} data-midnight={t === midnight ? "" : undefined} style={{ left: `${pct(t)}%` }}>
+              <span>{t === midnight ? new Date(t).toLocaleDateString([], { weekday: "short" }) : new Date(t).toLocaleTimeString([], { hour: "numeric" }).replace(/\s?([AP])M/i, (_, m: string) => m.toLowerCase())}</span>
             </div>
           ))}
           {!presenting &&
@@ -287,16 +298,20 @@ function DayTimeline(props: { edge: "top" | "bottom"; today: Slot[]; gaps: [numb
           ref={cardRef}
           className="lb-timeline-card pointer-events-auto"
           data-edge={edge}
-          data-clickable={info.event ? "" : undefined}
+          data-clickable={info.event || trouble ? "" : undefined}
           data-testid="bar-timeline-card"
           onClick={open}
           onPointerEnter={stay}
           onPointerLeave={leave}
           style={{ left: `clamp(130px, calc(10px + ${scrub.frac} * (100% - 20px)), calc(100% - 130px))` }}
         >
-          <div className="lb-timeline-card-time">{timeOf(at)}{scrub.follow ? "" : " · pinned"}</div>
+          <div className="lb-timeline-card-time">{midnight && at >= midnight ? "Tomorrow, " : ""}{timeOf(at)}{scrub.follow ? "" : " · pinned"}</div>
           <div className="lb-timeline-card-title">{info.title}</div>
           <div className="lb-timeline-card-detail">{info.detail}</div>
+          {(props.allDay ?? []).filter((x) => x.start <= at && at < x.end).slice(0, 3).map((x) => (
+            <div key={x.e.uid} className="lb-timeline-card-detail">All day: {x.e.title || "Busy"}</div>
+          ))}
+          {trouble && !info.event && <div className="lb-timeline-card-trouble">{trouble}</div>}
         </div>
       )}
     </div>

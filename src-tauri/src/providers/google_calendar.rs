@@ -30,6 +30,9 @@ use crate::storage::secrets;
 pub const CLIENT_ID: &str = "google_client_id";
 pub const CLIENT_SECRET: &str = "google_client_secret";
 pub const REFRESH_TOKEN: &str = "google_refresh_token";
+/// Set when Google ends the sign-in, cleared when he signs in or out himself.
+const EXPIRED_KEY: &str = "google_calendar_expired";
+const EXPIRED: &str = "Google sign-in expired: sign in again in Settings › Calendar";
 const SCOPE: &str = "https://www.googleapis.com/auth/calendar.readonly";
 const SHOWN_KEY: &str = "google_calendars_shown";
 const LOGIN_WAIT: Duration = Duration::from_secs(300);
@@ -234,12 +237,14 @@ pub async fn login(db: &Db) -> R<()> {
         .map_err(|e| e.to_string())?;
     let refresh = token["refresh_token"].as_str().ok_or_else(|| google_error(&token, "Google did not return a sign-in token"))?;
     secrets::set(db, REFRESH_TOKEN, refresh)?;
+    let _ = db.kv_set(EXPIRED_KEY, "0");
     remember(&token);
     Ok(())
 }
 
 pub fn logout(db: &Db) -> R<()> {
     *TOKEN.lock() = None;
+    let _ = db.kv_set(EXPIRED_KEY, "0");
     secrets::set(db, REFRESH_TOKEN, "")
 }
 
@@ -259,7 +264,10 @@ async fn access_token(db: &Db) -> R<Option<String>> {
             return Ok(Some(token));
         }
     }
-    let Some(refresh) = secrets::get(db, REFRESH_TOKEN) else { return Ok(None) };
+    let Some(refresh) = secrets::get(db, REFRESH_TOKEN) else {
+        // Signed out by Google, not by him: say so at every look instead of an empty calendar (build 251).
+        return if db.kv_get(EXPIRED_KEY).as_deref() == Some("1") { Err(EXPIRED.into()) } else { Ok(None) };
+    };
     let id = secrets::get(db, CLIENT_ID).ok_or("The OAuth client ID is missing")?;
     let secret = secrets::get(db, CLIENT_SECRET).ok_or("The OAuth client secret is missing")?;
     let v: Value = CLIENT
@@ -274,7 +282,8 @@ async fn access_token(db: &Db) -> R<Option<String>> {
     if v["error"].as_str() == Some("invalid_grant") {
         // Revoked, or a « Testing » consent screen's 7-day token expired: sign in again.
         let _ = logout(db);
-        return Err("Google sign-in expired: sign in again in Settings › Calendar".into());
+        let _ = db.kv_set(EXPIRED_KEY, "1");
+        return Err(EXPIRED.into());
     }
     remember(&v).map(Some).ok_or_else(|| google_error(&v, "Google refused the token refresh"))
 }
@@ -356,6 +365,8 @@ pub fn parse_events(list: &Value, cal: &GoogleCalendar) -> Vec<Value> {
             let join = e["hangoutLink"].as_str().map(String::from).or_else(|| {
                 e["conferenceData"]["entryPoints"].as_array()?.iter().find(|p| p["entryPointType"].as_str() == Some("video"))?["uri"].as_str().map(String::from)
             });
+            let guests = e["attendees"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let me = |p: &&Value| p["self"].as_bool() == Some(true);
             Some(json!({
                 "uid": format!("g:{}", e["id"].as_str().unwrap_or("")),
                 "title": e["summary"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("(No title)"),
@@ -370,6 +381,8 @@ pub fn parse_events(list: &Value, cal: &GoogleCalendar) -> Vec<Value> {
                 "color": e["backgroundColor"].as_str().or(cal.color.as_deref()),
                 "recurring": e["recurringEventId"].is_string(),
                 "free": e["transparency"].as_str() == Some("transparent"),
+                "withOthers": guests.iter().any(|p| !me(&p) && p["resource"].as_bool() != Some(true)),
+                "unanswered": guests.iter().find(me).is_some_and(|p| p["responseStatus"].as_str() == Some("needsAction")),
                 "source": "google",
             }))
         })
@@ -447,5 +460,12 @@ mod tests {
         assert_eq!(out[1]["allDay"], true);
         assert_eq!(out[1]["recurring"], true);
         assert_eq!(out[0]["calendar"], "Mine");
+        let ev = json!({"items": [
+            {"id": "5", "start": {"dateTime": "2026-12-10T10:00:00Z"}, "attendees": [{"self": true, "responseStatus": "needsAction"}, {"email": "a@x"}]},
+            {"id": "6", "start": {"dateTime": "2026-12-10T10:00:00Z"}, "attendees": [{"self": true, "responseStatus": "accepted"}, {"email": "room@x", "resource": true}]},
+            {"id": "7", "start": {"dateTime": "2026-12-10T10:00:00Z"}}
+        ]});
+        let flags: Vec<_> = parse_events(&ev, &cals[0]).iter().map(|e| (e["withOthers"] == true, e["unanswered"] == true)).collect();
+        assert_eq!(flags, [(true, true), (false, false), (false, false)]);
     }
 }

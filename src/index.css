@@ -2548,6 +2548,13 @@ html[data-blink="1"] .lb-now-rec { opacity: 0.35; }
 .lb-timeline[data-pinned] .lb-timeline-tick > span { opacity: 0.85; }
 .lb-edge[data-edge="top"] .lb-timeline-tick > span { bottom: calc(100% + 5px); }
 .lb-edge[data-edge="bottom"] .lb-timeline-tick > span { top: calc(100% + 5px); }
+/* Tomorrow on the track: its midnight stands out. All-day events: a hairline under the hours. No calendar: dashes. */
+.lb-timeline-tick[data-midnight] { width: 2px; background: color-mix(in srgb, var(--lb-text) 70%, transparent); }
+.lb-timeline-allday { position: absolute; inset-inline: 0; bottom: 0; height: 1px; background: color-mix(in srgb, var(--lb-accent) 80%, transparent); }
+.lb-timeline[data-trouble] .lb-timeline-track {
+  background: repeating-linear-gradient(to right, color-mix(in srgb, var(--lb-text) 34%, transparent) 0 8px, transparent 8px 14px);
+}
+.lb-timeline-card-trouble { margin-top: 3px; font-size: 11px; color: var(--lb-amber); white-space: normal; }
 .lb-timeline-now {
   position: absolute; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 999px;
   background: var(--lb-text); box-shadow: 0 0 0 2px color-mix(in srgb, var(--lb-surface, #000) 70%, transparent), 0 0 6px color-mix(in srgb, var(--lb-text) 45%, transparent);

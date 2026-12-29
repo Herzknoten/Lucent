@@ -338,6 +338,10 @@ pub struct Settings {
     /// Full bar: the day as a hairline along its inner edge, calendar events as segments, a tick for now
     /// (Richard, 2026-12-09: on by default, switchable from the bar's menu).
     pub bar_timeline: bool,
+    /// Event kinds left off the timeline (`TimelineKind` in src/lib/timeline.ts), build 251.
+    pub timeline_hide: Vec<String>,
+    /// An evening with nothing left shows tomorrow on the timeline too.
+    pub timeline_tomorrow: bool,
     /// Full bar: one quiet coloured glow along the inner edge for the most urgent signal (meeting soon, a failed check,
     /// a focus session).
     pub edge_glow: bool,
@@ -452,6 +456,8 @@ impl Default for Settings {
             bar_islands: false,
             bar_outline: true,
             bar_timeline: true,
+            timeline_hide: vec!["allDay".into()],
+            timeline_tomorrow: true,
             edge_glow: true,
             bar_notifications: true,
             grow_widgets: true,

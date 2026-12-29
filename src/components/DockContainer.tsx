@@ -34,6 +34,7 @@ import { barTiers, rowPairs } from "../lib/usageRows";
 import { CPU_EXTRAS, cpuExtras } from "../widgets/SystemWidgets";
 import { BACK, fitBar, sameFit, type FitTile, type Size } from "../lib/barFit";
 import { BarEdge } from "./BarEdge";
+import { TIMELINE_HIDE, TIMELINE_KINDS, toggleKind } from "../lib/timeline";
 import { SENSITIVE_WIDGETS, usePresenting } from "../lib/presenting";
 import { setMeeting, useMeeting } from "../lib/meeting";
 import { setBarWidgets } from "../lib/barWidgets";
@@ -1152,6 +1153,25 @@ export function DockContainer() {
               icon: Sparkles,
               submenu: [
                 ...(islands ? [] : [{ id: "extra-timeline", label: "Day timeline", checked: settings?.barTimeline !== false, onSelect: () => void patchSettings((s) => ({ ...s, barTimeline: s.barTimeline === false })) }]),
+                ...(islands || settings?.barTimeline === false
+                  ? []
+                  : [
+                      {
+                        id: "extra-timeline-kinds",
+                        label: "Timeline shows",
+                        submenu: [
+                          ...TIMELINE_KINDS.map((k) => ({
+                            id: `timeline-${k.id}`,
+                            label: k.label,
+                            checked: !(settings?.timelineHide ?? TIMELINE_HIDE).includes(k.id),
+                            keepOpen: true,
+                            onSelect: () => void patchSettings((s) => ({ ...s, timelineHide: toggleKind(s.timelineHide, k.id) })),
+                          })),
+                          { id: "timeline-tomorrow", label: "Tomorrow, once today is over", separatorBefore: true, checked: settings?.timelineTomorrow !== false, keepOpen: true, onSelect: () => void patchSettings((s) => ({ ...s, timelineTomorrow: s.timelineTomorrow === false })) },
+                          { id: "timeline-calendars", label: "Choose calendars…", separatorBefore: true, onSelect: () => openSettings("calendar") },
+                        ],
+                      },
+                    ]),
                 { id: "extra-glow", label: "Edge glow", checked: settings?.edgeGlow !== false, onSelect: () => void patchSettings((s) => ({ ...s, edgeGlow: s.edgeGlow === false })) },
                 { id: "extra-notifications", label: "Notifications", checked: bell, onSelect: () => void patchSettings((s) => ({ ...s, barNotifications: s.barNotifications === false })) },
                 { id: "context-auto", label: `Context: automatic (now ${barContext === "desk" ? "desk" : "away"})`, separatorBefore: true, checked: (settings?.barContext ?? "auto") === "auto", onSelect: () => void patchSettings((s) => ({ ...s, barContext: "auto" })) },

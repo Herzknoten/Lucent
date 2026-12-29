@@ -41,7 +41,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { buildNumber, useUpdateState } from "../lib/updates";
 import { availableMonitors, primaryMonitor } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { BrandGlyph } from "./ui";
+import { BrandGlyph, openSettings } from "./ui";
 import { AppIcon } from "./AppIcon";
 import { LiquidGlassToggle } from "./LiquidGlassToggle";
 import { BAR_STYLES, barStyle, barStyleName, isIslands, withBarStyle } from "../lib/barStyle";
@@ -60,6 +60,7 @@ import { broadcast, errorMessage, ipc, subscribe, type AvEndpoint, type AvMixerS
 import { useAmbientColors } from "../lib/useAmbient";
 import { usePresenting } from "../lib/presenting";
 import { MUSIC_HIDE, useBarContext, withAlways } from "../lib/barContext";
+import { TIMELINE_HIDE, TIMELINE_KINDS, toggleKind } from "../lib/timeline";
 import { APP_VOLUME_STEPS, moveId, orderApps } from "../lib/dockApps";
 import { CitySearch } from "../widgets/WeatherWidget";
 import { PRAYER_METHODS, PrayerAlertControls, PrayerPlacePicker } from "../widgets/PrayerTimesWidget";
@@ -562,6 +563,7 @@ function BarFeaturesTab({ s }: { s: Settings }) {
         <Row label="Day timeline" hint={isIslands(s) ? "Not shown in the Islands bar style" : "Today's meetings as a hairline along the bar's inner edge, free stretches of 90 min or more lit faintly"}>
           <Toggle label="Day timeline" checked={s.barTimeline !== false} onChange={(v) => update((x) => ({ ...x, barTimeline: v }))} />
         </Row>
+        {s.barTimeline !== false && !isIslands(s) && <TimelineKinds s={s} update={update} />}
         <Row label="Edge glow" hint={isIslands(s) ? "Amber ring around the middle pill, only while a Claude session waits on your answer or approval" : "Amber only while a Claude session waits on your answer or approval"}>
           <Toggle label="Edge glow" checked={s.edgeGlow !== false} onChange={(v) => update((x) => ({ ...x, edgeGlow: v }))} />
         </Row>
@@ -1617,6 +1619,29 @@ function AccountsTab({ s }: { s: Settings }) {
   );
 }
 
+/** What the bar's day timeline shows: event kinds here, whole calendars in « Calendars to show » (build 251). */
+function TimelineKinds({ s, update }: { s: Settings; update: (f: (x: Settings) => Settings) => void }) {
+  const hide = s.timelineHide ?? TIMELINE_HIDE;
+  const box = (id: string, label: string, checked: boolean, onChange: () => void) => (
+    <label key={id} className="lb-row flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-[12px]">
+      <input type="checkbox" checked={checked} onChange={onChange} style={{ accentColor: "var(--lb-accent)" }} />
+      <span className="min-w-0 flex-1">{label}</span>
+    </label>
+  );
+  return (
+    <div className="flex flex-col gap-1" data-testid="timeline-kinds">
+      <div className="text-[12px] font-semibold">The timeline shows</div>
+      <div className="grid grid-cols-2 gap-x-2">
+        {TIMELINE_KINDS.map((k) => box(k.id, k.label, !hide.includes(k.id), () => update((x) => ({ ...x, timelineHide: toggleKind(x.timelineHide, k.id) }))))}
+        {box("tomorrow", "Tomorrow, once today is over", s.timelineTomorrow !== false, () => update((x) => ({ ...x, timelineTomorrow: x.timelineTomorrow === false })))}
+      </div>
+      <button type="button" className="lgs-btn lb-focus self-start rounded-lg border-none px-3 py-1.5 text-[12px]" onClick={() => openSettings("calendar")}>
+        Choose calendars
+      </button>
+    </div>
+  );
+}
+
 /** Google Calendar: Richard's own « Desktop app » OAuth client, the browser sign-in, then which calendars show. */
 function GoogleCalendarSection() {
   const [status, setStatus] = useState<{ hasClient: boolean; signedIn: boolean } | null>(null);
@@ -2306,6 +2331,8 @@ const APPEARANCE_DEFAULTS: Partial<Settings> = {
   captureVisible: false,
   barOutline: true,
   barTimeline: true,
+  timelineHide: TIMELINE_HIDE,
+  timelineTomorrow: true,
   edgeGlow: true,
   barNotifications: true,
   barContext: "auto",
