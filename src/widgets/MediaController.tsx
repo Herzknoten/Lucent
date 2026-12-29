@@ -22,6 +22,7 @@ import { Spectrum } from "../components/Spectrum";
 import type { AppAudio, MediaState, WidgetProps } from "../types/lucent";
 import { wheelStep } from "./VolumeWidget";
 import { exeKey } from "../lib/dockApps";
+import { sourceName } from "../lib/mediaSource";
 
 // Detached state + floating window position, shared by the dock and the mini-player window (same origin).
 // Pre-rename localStorage keys, kept so the mini player keeps its place after the Herzbar rename.
@@ -239,17 +240,11 @@ export function MiniPlayer() {
   );
 }
 
-function sourceName(aumid: string): string {
-  const base = aumid.split("!").pop() ?? aumid;
-  const name = base.replace(/\.exe$/i, "").split(/[._]/).filter(Boolean).pop() ?? "";
-  return name ? name.charAt(0).toUpperCase() + name.slice(1) : "";
-}
-
-/** "Spotify.exe" / "chrome" / "MSEdge" -> "spotify" / "chrome" / "msedge". */
 /** The mixer entry of the app behind the SMTC session (packaged players may not match). */
 function sourceSession(apps: AppAudio[], sourceApp: string): AppAudio | undefined {
-  const key = exeKey(sourceApp);
-  return key ? apps.find((a) => !a.isSystem && exeKey(a.exe) === key) : undefined;
+  // « Vivaldi.<install hash> » and web apps play through the browser's own process: its name finds it.
+  const keys = [exeKey(sourceApp), sourceName(sourceApp).toLowerCase()].filter(Boolean);
+  return keys.map((key) => apps.find((a) => !a.isSystem && exeKey(a.exe) === key)).find(Boolean);
 }
 
 /** Position now: the player's last report advanced by the time spent playing since. */
