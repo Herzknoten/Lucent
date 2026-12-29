@@ -256,6 +256,8 @@ pub struct Settings {
     /// The live spectrum of what is playing in the music tile, its flyout and the floating player
     /// (win32/audio_viz.rs). Richard, 2026-12-12; on by default.
     pub music_visualizer: bool,
+    /// Minutes the music tile stays once nothing plays, unless a music app is open (build 250, Richard); 0 = always.
+    pub music_hide_minutes: u32,
     /// Live DWM thumbnails in the hover previews (off: the still PNG only). A kill switch for bisecting dwm.exe
     /// crashes in udwm.dll on Richard's laptop (2026-12-10); on by default.
     pub live_thumbnails: bool,
@@ -412,6 +414,7 @@ impl Default for Settings {
             highlight_after_jump: true,
             sync_pause_toasts: true,
             music_visualizer: true,
+            music_hide_minutes: 5,
             acrylic_backdrop: true,
             window_animation_style: "genie".into(),
             window_animation_speed: "normal".into(),

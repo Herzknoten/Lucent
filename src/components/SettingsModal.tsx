@@ -59,7 +59,7 @@ import { clamp, formatPercent } from "../lib/format";
 import { broadcast, errorMessage, ipc, subscribe, type AvEndpoint, type AvMixerState, type SetupLayout } from "../lib/ipc";
 import { useAmbientColors } from "../lib/useAmbient";
 import { usePresenting } from "../lib/presenting";
-import { useBarContext, withAlways } from "../lib/barContext";
+import { MUSIC_HIDE, useBarContext, withAlways } from "../lib/barContext";
 import { APP_VOLUME_STEPS, moveId, orderApps } from "../lib/dockApps";
 import { CitySearch } from "../widgets/WeatherWidget";
 import { PRAYER_METHODS, PrayerAlertControls, PrayerPlacePicker } from "../widgets/PrayerTimesWidget";
@@ -705,6 +705,9 @@ function GeneralTab({ s }: { s: Settings }) {
         </Row>
         <Row label="Music visualizer" hint="Live bars from what is playing in the music tile, its flyout and the floating player, and a pulse with the bass. Off in Mode économie.">
           <Toggle label="Music visualizer" checked={s.musicVisualizer !== false} onChange={(v) => update((x) => ({ ...x, musicVisualizer: v }))} />
+        </Row>
+        <Row label="Hide the music tile when paused" hint="It comes back as soon as something plays. While a music app such as Spotify is open with a song, it stays.">
+          <Segmented value={String(s.musicHideMinutes ?? 5)} options={MUSIC_HIDE.map((m) => ({ value: String(m), label: m ? `${m} min` : "Never" }))} onChange={(v) => update((x) => ({ ...x, musicHideMinutes: Number(v) }))} />
         </Row>
         <Row label="Live window previews" hint="Hover previews show the window live (a DWM thumbnail). Off: a still picture.">
           <Toggle label="Live window previews" checked={s.liveThumbnails !== false} onChange={(v) => update((x) => ({ ...x, liveThumbnails: v }))} />

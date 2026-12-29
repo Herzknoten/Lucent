@@ -21,13 +21,14 @@ import {
   Trash2,
   Zap,
   EyeOff,
+  Clock,
   Gauge,
   Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DropVerbs } from "./DropVerbs";
-import { shownIn, spanIn, useBarContext, withAlways } from "../lib/barContext";
+import { MUSIC_HIDE, shownIn, spanIn, useBarContext, withAlways } from "../lib/barContext";
 import { CODEX } from "../widgets/AiUsageWidgets";
 import { barTiers, rowPairs } from "../lib/usageRows";
 import { CPU_EXTRAS, cpuExtras } from "../widgets/SystemWidgets";
@@ -275,6 +276,14 @@ export function DockContainer() {
     return () => window.clearTimeout(timer);
   }, [barContext]);
   // Full bar: the tiles whose size `fitBar` decides, in bar order. The left zone (apps, search) keeps its sizes.
+  // Nothing has played for a while (and no music app is open): the music tile steps aside, and what is beside it glides over.
+  const restingNow = useHub((s) => !!s.media.resting) && settings?.musicHideMinutes !== 0;
+  const [musicRests, setMusicRests] = useState(restingNow);
+  useEffect(() => {
+    if (restingNow === musicRests) return;
+    rememberPlaces();
+    setMusicRests(restingNow);
+  }, [restingNow, musicRests]);
   const fitTiles = useMemo<FitTile[]>(
     () => [
       // First of the middle: the last to give room.
@@ -1040,6 +1049,21 @@ export function DockContainer() {
           })),
         });
       }
+      if (inst.widgetId === "media") {
+        const now = settings?.musicHideMinutes ?? 5;
+        items.push({
+          id: "music-hide",
+          label: "Hide when paused",
+          icon: Clock,
+          submenu: MUSIC_HIDE.map((m) => ({
+            id: `music-hide-${m}`,
+            label: m ? `After ${m} minute${m === 1 ? "" : "s"}, unless a music app is open` : "Never",
+            checked: now === m,
+            separatorBefore: m === 0,
+            onSelect: () => void patchSettings((s) => ({ ...s, musicHideMinutes: m })),
+          })),
+        });
+      }
       const showIn = (only: LayoutItem["only"]) => persist(layout.map((l) => (l.instanceId === inst.instanceId ? { ...l, only } : l)));
       items.push({
         id: "context",
@@ -1360,7 +1384,7 @@ export function DockContainer() {
   const onBar = (item: LayoutItem) => {
     const def = getWidget(item.widgetId);
     if (!def || settings?.disabledModules?.includes(def.id)) return false;
-    if (!shownIn(item, barContext)) return false;
+    if (!shownIn(item, barContext) || (musicRests && item.widgetId === "media")) return false;
     // Crowded full bar: the session dots are the one right-zone widget that steps aside.
     if (full && compact && item.widgetId === "claude-sessions") return false;
     // Islands: the pill in the middle is the Now tile.

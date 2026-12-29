@@ -15,6 +15,7 @@
 //!   unsupported) are re-sent as hardware media keys through `SendInput`;
 //! * a player with no SMTC session at all is still shown from its window title.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use once_cell::sync::OnceCell;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
@@ -125,6 +126,8 @@ pub struct MediaState {
     pub position_ms: i64,
     pub position_at: i64,
     pub can_seek: bool,
+    /// Nothing has played for the time set in the settings and no music app is open: the bar's music tile steps aside.
+    pub resting: bool,
 }
 
 struct Request {
@@ -173,6 +176,38 @@ pub fn send(command: MediaCommand) -> Result<(), String> {
 // Pure decision logic (unit tested)
 // ---------------------------------------------------------------------------------------------
 
+/// Players made for music, by a word of their app id that begins like this. Not browsers or video players: a paused video
+/// is not music waiting to go on. Anything with « music » in its id counts too (Apple Music, YouTube Music, QQMusic…).
+const MUSIC_APPS: [&str; 26] = [
+    "spotify", "itunes", "tidal", "deezer", "qobuz", "soundcloud", "ytmdesktop", "foobar2000", "winamp", "aimp", "plexamp", "cider", "roon", "dopamine", "strawberry",
+    "clementine", "mediamonkey", "audirvana", "feishin", "pandora", "kugou", "kuwo", "kwmusic", "napster", "lxmusic", "nuclear",
+];
+/// YouTube Music and Spotify installed from Chrome or Edge: only the web app's id says so.
+const MUSIC_WEB_APPS: [&str; 2] = ["cinhimbnkkaeohfgghhklpknlkffjgod", "pjibgclleladliembfgfagdaldikeohf"];
+
+pub fn is_music_app(aumid: &str) -> bool {
+    let id = aumid.to_ascii_lowercase();
+    liner::is_liner_aumid(aumid)
+        || id.contains("music")
+        || MUSIC_WEB_APPS.iter().any(|w| id.contains(w))
+        || id.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| MUSIC_APPS.iter().any(|m| word.starts_with(m)))
+}
+
+/// Since when each open session has not been playing, and which of them that has been too long for (`limit`, None: never).
+/// A music app never rests.
+fn rest(quiet: &mut HashMap<String, Instant>, sessions: &[(String, Status)], now: Instant, limit: Option<Duration>) -> HashSet<String> {
+    let playing = |app: &str| sessions.iter().any(|(a, s)| a == app && *s == Status::Playing);
+    quiet.retain(|app, _| sessions.iter().any(|(a, _)| a == app) && !playing(app));
+    for (app, _) in sessions.iter().filter(|(a, _)| !playing(a)) {
+        quiet.entry(app.clone()).or_insert(now);
+    }
+    let Some(limit) = limit else { return HashSet::new() };
+    quiet.iter().filter(|(app, since)| now.duration_since(**since) >= limit && !is_music_app(app)).map(|(app, _)| app.clone()).collect()
+}
+
+/// What `rest` said at the last look: the commands go to the session that is shown.
+static RESTED: parking_lot::Mutex<Option<HashSet<String>>> = parking_lot::Mutex::new(None);
+
 /// Lower is better. Liner playing, Liner paused, then every other player.
 pub fn session_rank(aumid: &str, status: Status) -> u8 {
     match (liner::is_liner_aumid(aumid), status) {
@@ -191,6 +226,8 @@ pub struct Candidate {
     pub status: Status,
     /// This is the session Windows itself reports as current (tie-breaker within a rank).
     pub is_current: bool,
+    /// Paused for too long (`rest`): after every other one, so a paused music app shows instead.
+    pub rested: bool,
 }
 
 /// Index of the session to present, or `None` when there are no sessions.
@@ -198,7 +235,7 @@ pub fn pick_session(candidates: &[Candidate]) -> Option<usize> {
     candidates
         .iter()
         .enumerate()
-        .min_by_key(|(index, c)| (session_rank(&c.aumid, c.status), !c.is_current, *index))
+        .min_by_key(|(index, c)| (c.rested, session_rank(&c.aumid, c.status), !c.is_current, *index))
         .map(|(index, _)| index)
 }
 
@@ -444,7 +481,10 @@ fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager) ->
         .map(|s| {
             let aumid = session_aumid(s);
             let is_current = current.as_deref() == Some(aumid.as_str());
-            Candidate { status: session_status(s), is_current, aumid }
+            let status = session_status(s);
+            // Just started again: shown at once, before `rest` hears of it.
+            let rested = status != Status::Playing && RESTED.lock().as_ref().is_some_and(|r| r.contains(&aumid));
+            Candidate { status, is_current, aumid, rested }
         })
         .collect();
     let index = pick_session(&candidates)?;
@@ -544,6 +584,11 @@ struct Poller {
     liner_running: bool,
     pids: liner::KnownPids,
     windowed: Option<MediaState>,
+    quiet: HashMap<String, Instant>,
+    /// Something played, or this began.
+    played: Option<Instant>,
+    /// The last look put a session to rest: what it shows changed with no event to announce it.
+    turned: bool,
 }
 
 impl Poller {
@@ -615,6 +660,27 @@ impl Poller {
             }
         }
         cover.data.clone().or_else(|| cover.carried.as_ref().filter(|(_, until)| *until > now).map(|(data, _)| data.clone()))
+    }
+
+    /// Before the look: which sessions rest now.
+    fn look_for_rest(&mut self, manager: &GlobalSystemMediaTransportControlsSessionManager, limit: Option<Duration>) {
+        let sessions: Vec<(String, Status)> = list_sessions(manager).unwrap_or_default().iter().map(|s| (session_aumid(s), session_status(s))).collect();
+        let now = Instant::now();
+        if self.played.is_none() || sessions.iter().any(|(_, s)| *s == Status::Playing) {
+            self.played = Some(now);
+        }
+        let rested = Some(rest(&mut self.quiet, &sessions, now, limit));
+        let mut last = RESTED.lock();
+        self.turned = *last != rested;
+        *last = rested;
+    }
+
+    /// Whether the tile steps aside for what the look found.
+    fn rests(&self, state: &MediaState, limit: Option<Duration>) -> bool {
+        if self.session {
+            return state.status != Status::Playing.name() && RESTED.lock().as_ref().is_some_and(|r| r.contains(&state.source_app));
+        }
+        !state.available && !self.liner_running && limit.is_some_and(|l| self.played.is_some_and(|t| t.elapsed() >= l))
     }
 
     fn snapshot(&mut self, manager: &GlobalSystemMediaTransportControlsSessionManager) -> MediaState {
@@ -839,12 +905,17 @@ fn run(app: AppHandle, tx: Sender<Message>, rx: Receiver<Message>) {
                     }
                     Err(_) => dead = true,
                 }
-                poller.snapshot(m)
+                // The setting as minutes; 0: the tile always stays.
+                let limit = app.try_state::<crate::AppState>().map(|s| s.settings.read().music_hide_minutes).filter(|m| *m > 0).map(|m| Duration::from_secs(u64::from(m) * 60));
+                poller.look_for_rest(m, limit);
+                let mut state = poller.snapshot(m);
+                state.resting = poller.rests(&state, limit);
+                state
             }
             None => MediaState::default(),
         };
         // Nobody can promise that every player's events arrive: a change only the slow poll found counts against them.
-        let slow = wait >= SLOW_POLL && !announced;
+        let slow = wait >= SLOW_POLL && !announced && !poller.turned;
         let same = |l: &MediaState| (&l.source_app, &l.status, &l.title, &l.artist) == (&state.source_app, &state.status, &state.title, &state.artist);
         if slow && missed < MISSED_LIMIT && (had_session || poller.session) && last_sent.as_ref().is_some_and(|l| !same(l)) {
             missed += 1;
@@ -964,7 +1035,56 @@ mod tests {
     }
 
     fn cand(aumid: &str, status: Status, is_current: bool) -> Candidate {
-        Candidate { aumid: aumid.into(), status, is_current }
+        Candidate { aumid: aumid.into(), status, is_current, rested: false }
+    }
+
+    #[test]
+    fn a_music_app_is_told_from_a_browser() {
+        for id in [
+            "Spotify.exe",
+            "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+            "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App",
+            "com.squirrel.TIDAL.TIDAL",
+            "cloudmusic.exe",
+            "Liner.exe",
+            "Chrome._crx_cinhimbnkkaeohfgghhklpknlkffjgod",
+            "music.youtube.com-5929E5C0_8wekyb3d8bbwe!App",
+        ] {
+            assert!(is_music_app(id), "{id}");
+        }
+        for id in ["Chrome", "MSEdge", "Vivaldi.exe", "308046B0AF4A39CB", "vlc.exe", "www.youtube.com-54E21B02_pd8mbgmqs65xy!App", "Cartoon.exe", ""] {
+            assert!(!is_music_app(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_paused_video_rests_after_a_while_and_a_music_app_never() {
+        let t0 = Instant::now();
+        let at = |min: u64| t0 + Duration::from_secs(min * 60);
+        let five = Some(Duration::from_secs(300));
+        let (video, music) = ("Chrome".to_string(), "Spotify.exe".to_string());
+        let open = |v: Status| [(video.clone(), v), (music.clone(), Status::Paused)];
+        let mut quiet = HashMap::new();
+        assert!(rest(&mut quiet, &open(Status::Paused), at(0), five).is_empty());
+        assert!(rest(&mut quiet, &open(Status::Paused), at(4), five).is_empty());
+        assert_eq!(rest(&mut quiet, &open(Status::Paused), at(5), five), HashSet::from([video.clone()]));
+        assert!(rest(&mut quiet, &open(Status::Paused), at(60), None).is_empty(), "set to never");
+        // Played again: the time starts over.
+        assert!(rest(&mut quiet, &open(Status::Playing), at(61), five).is_empty());
+        assert!(rest(&mut quiet, &open(Status::Paused), at(62), five).is_empty());
+        assert!(rest(&mut quiet, &open(Status::Paused), at(66), five).is_empty());
+        assert!(!rest(&mut quiet, &open(Status::Paused), at(67), five).is_empty());
+        // Closed: nothing is kept about it.
+        assert!(rest(&mut quiet, &[], at(68), five).is_empty() && quiet.is_empty());
+    }
+
+    #[test]
+    fn a_video_at_rest_gives_way_to_a_paused_music_app() {
+        let mut sessions = [cand("Chrome", Status::Paused, true), cand("Spotify.exe", Status::Paused, false)];
+        assert_eq!(pick_session(&sessions), Some(0), "just paused: still the one to go on with");
+        sessions[0].rested = true;
+        assert_eq!(pick_session(&sessions), Some(1));
+        assert_eq!(pick_session(&sessions[..1]), Some(0));
     }
 
     #[test]

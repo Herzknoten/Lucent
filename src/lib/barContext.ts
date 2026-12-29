@@ -59,6 +59,9 @@ export function withAlways(item: LayoutItem, always: Span | undefined): LayoutIt
   return always ? { ...rest, always } : rest;
 }
 
+/** Minutes the music tile can stay once nothing plays; 0 = always. */
+export const MUSIC_HIDE = [1, 5, 15, 30, 0];
+
 export function shownIn(item: LayoutItem, context: BarContext): boolean {
   return !item.only || item.only === context;
 }

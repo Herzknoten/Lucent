@@ -154,6 +154,8 @@ export interface Settings {
   barMotionSpeed: MotionSpeed;
   /** Live spectrum of what is playing (music tile, flyout, floating player). */
   musicVisualizer: boolean;
+  /** Minutes the music tile stays once nothing plays, unless a music app is open; 0 = always (absent: 5). */
+  musicHideMinutes?: number;
   acrylicBackdrop: boolean;
   windowAnimationStyle: WindowAnimationStyle;
   windowAnimationSpeed: WindowAnimationSpeed;
@@ -720,6 +722,8 @@ export interface MediaState {
   positionMs: number;
   positionAt: number;
   canSeek: boolean;
+  /** Nothing has played for `musicHideMinutes` and no music app is open. */
+  resting?: boolean;
 }
 
 /** Clipboard history item (`clipboard:changed`). */
