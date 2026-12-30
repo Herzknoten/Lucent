@@ -492,7 +492,7 @@ fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager) ->
     Some((sessions.swap_remove(index), aumid))
 }
 
-fn read_thumbnail(session: &GlobalSystemMediaTransportControlsSession) -> Option<String> {
+fn read_thumbnail(session: &GlobalSystemMediaTransportControlsSession, browser: bool) -> Option<String> {
     let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
     let reference = props.Thumbnail().ok()?;
     let stream = reference.OpenReadAsync().ok()?.join().ok()?;
@@ -529,6 +529,9 @@ fn read_thumbnail(session: &GlobalSystemMediaTransportControlsSession) -> Option
     if bytes.is_empty() {
         return None;
     }
+    if browser && is_logo(&bytes) {
+        return None;
+    }
     // Unknown bytes keep the old default: WebView2 sniffs the real type of an <img> data URL anyway.
     let mime = image_mime(&bytes)
         .map(str::to_string)
@@ -539,6 +542,33 @@ fn read_thumbnail(session: &GlobalSystemMediaTransportControlsSession) -> Option
 
 /// Largest cover read from a media session.
 const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
+
+/// Browsers, by a word of their app id that begins like this. Firefox's id is only the hash of its install folder.
+const BROWSERS: [&str; 15] = [
+    "vivaldi", "chrome", "chromium", "msedge", "firefox", "308046b0af4a39cb", "brave", "opera", "thorium", "waterfox", "librewolf", "floorp", "zen", "arc", "whale",
+];
+
+pub fn is_browser(aumid: &str) -> bool {
+    !is_music_app(aumid) && aumid.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|word| BROWSERS.iter().any(|b| word.starts_with(b)))
+}
+
+/// Icons a browser sends are no wider than this; the pictures pages give are larger.
+const ICON_PX: u32 = 128;
+
+/// A page without a picture of its own makes the browser send its logo or the site's icon, which filled the tile as a
+/// cropped cut-out (build 253, Richard). Those are small and square, or see-through around the shape; a cover is neither.
+fn is_logo(bytes: &[u8]) -> bool {
+    if image_mime(bytes) != Some("image/png") {
+        return false;
+    }
+    let Ok(img) = image::load_from_memory_with_format(bytes, image::ImageFormat::Png) else { return false };
+    let (w, h) = (img.width(), img.height());
+    if w == h && w <= ICON_PX {
+        return true;
+    }
+    let clear = img.to_rgba8().pixels().filter(|p| p[3] < 128).count();
+    clear * 20 >= (w * h) as usize
+}
 
 /// Image type from the first bytes: players often leave the stream's content type empty or wrong.
 pub fn image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -650,7 +680,7 @@ impl Poller {
         let missing = cover.data.is_none() && (now < cover.retry_until || now.duration_since(cover.asked_at) >= SLOW_POLL);
         if missing || now < cover.refresh_until {
             cover.asked_at = now;
-            if let Some(fresh) = read_thumbnail(session) {
+            if let Some(fresh) = read_thumbnail(session, is_browser(&state.source_app)) {
                 // A cover identical to the carried one is the outgoing track's: not "arrived" yet.
                 let stale = cover.carried.as_ref().is_some_and(|(old, _)| *old == fresh) && now < cover.refresh_until;
                 if !stale {
@@ -1032,6 +1062,31 @@ mod tests {
         // Right after the last look.
         assert_eq!(due_after_change(at(100), last, due), at(1_000));
         assert_eq!(due_after_change(at(950), last, at(1_000)), at(1_000));
+    }
+
+    #[test]
+    fn a_browsers_logo_is_not_a_cover() {
+        let png = |w: u32, h: u32, clear: fn(u32, u32) -> bool| {
+            let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([200, 30, 30, if clear(x, y) { 0 } else { 255 }]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        // A see-through logo of any size, and a small solid site icon.
+        assert!(is_logo(&png(256, 256, |x, y| x < 40 || y < 40)));
+        assert!(is_logo(&png(64, 64, |_, _| false)));
+        // A video still, a square cover, and one with only its corners rounded off.
+        assert!(!is_logo(&png(320, 180, |_, _| false)));
+        assert!(!is_logo(&png(300, 300, |_, _| false)));
+        assert!(!is_logo(&png(300, 300, |x, y| x + y < 12)));
+        assert!(!is_logo(&[0xFF, 0xD8, 0xFF, 0xE0]));
+
+        for id in ["Vivaldi.IPYFNCZ6UM", "Chrome", "MSEdge", "308046B0AF4A39CB", "Chrome._crx_abcdefghijklmnop"] {
+            assert!(is_browser(id), "{id}");
+        }
+        for id in ["Spotify.exe", "Liner.exe", "Chrome._crx_cinhimbnkkaeohfgghhklpknlkffjgod", "VideoLAN.VLC"] {
+            assert!(!is_browser(id), "{id}");
+        }
     }
 
     fn cand(aumid: &str, status: Status, is_current: bool) -> Candidate {

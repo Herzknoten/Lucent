@@ -22,7 +22,7 @@ import { Spectrum } from "../components/Spectrum";
 import type { AppAudio, MediaState, WidgetProps } from "../types/lucent";
 import { wheelStep } from "./VolumeWidget";
 import { exeKey } from "../lib/dockApps";
-import { sourceName } from "../lib/mediaSource";
+import { isBrowser, sourceName } from "../lib/mediaSource";
 
 // Detached state + floating window position, shared by the dock and the mini-player window (same origin).
 // Pre-rename localStorage keys, kept so the mini player keeps its place after the Herzbar rename.
@@ -197,9 +197,11 @@ export function MiniPlayer() {
       )}
       {/* Keeps white text readable over any cover. */}
       <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: "linear-gradient(90deg, rgb(10 10 14 / 0.25), rgb(10 10 14 / 0.55))" }} />
-      <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-[8px]" style={{ background: "rgb(255 255 255 / 0.08)" }}>
-        {media.thumbnail ? <img src={media.thumbnail} alt="" className="h-full w-full object-cover" draggable={false} /> : <Music size={18} opacity={0.6} />}
-      </div>
+      {(media.thumbnail || !isBrowser(media.sourceApp)) && (
+        <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-[8px]" style={{ background: "rgb(255 255 255 / 0.08)" }}>
+          {media.thumbnail ? <img src={media.thumbnail} alt="" className="h-full w-full object-cover" draggable={false} /> : <Music size={18} opacity={0.6} />}
+        </div>
+      )}
       <div className="relative min-w-0 flex-1 leading-tight" style={{ textShadow: "0 1px 2px rgb(0 0 0 / 0.5)" }}>
         <div className="truncate text-[13px] font-semibold">{media.title || t("media.notPlaying")}</div>
         <div className="truncate text-[11.5px]" style={{ color: "rgb(255 255 255 / 0.6)" }}>{media.artist}</div>
@@ -446,6 +448,8 @@ export function MediaController({ span }: WidgetProps) {
     ipc.mediaOpenSource().catch((e) => media.isLiner && setError(errorMessage(e)));
   };
 
+  // A page without a picture: a plain tile, no logo and no note (build 253, Richard).
+  const plain = !media.thumbnail && !idle && isBrowser(media.sourceApp);
   const artInner = media.thumbnail ? (
     <img src={media.thumbnail} alt="" className="h-full w-full object-cover" draggable={false} />
   ) : (
@@ -570,9 +574,11 @@ export function MediaController({ span }: WidgetProps) {
 
   const flyout = (
     <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={280} testId="media-flyout">
-      <div className={`${viz ? "mb-2" : "mb-3"} flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px]`} style={{ background: "var(--lb-card-hover)" }}>
-        {media.thumbnail ? <img src={media.thumbnail} alt="" className="h-full w-full object-cover" draggable={false} /> : <Music size={48} className="lb-muted" />}
-      </div>
+      {!plain && (
+        <div className={`${viz ? "mb-2" : "mb-3"} flex aspect-square w-full items-center justify-center overflow-hidden rounded-[12px]`} style={{ background: "var(--lb-card-hover)" }}>
+          {media.thumbnail ? <img src={media.thumbnail} alt="" className="h-full w-full object-cover" draggable={false} /> : <Music size={48} className="lb-muted" />}
+        </div>
+      )}
       {viz && open && <Spectrum bars={28} gap={3} className="mb-2 h-10 w-full" style={{ color: "var(--lb-accent)" }} />}
       <div className="truncate font-semibold">{media.title}</div>
       <div className="mb-3 truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>{secondLine}</div>
@@ -631,11 +637,11 @@ export function MediaController({ span }: WidgetProps) {
 
   return (
     <>
-    <WidgetCard span={span} title={title} onWheel={onWheel} onClick={toggle} cardRef={cardRef} padded={false} className={`cursor-pointer pe-2 ${span === "1x1" ? "ps-2" : "ps-1"}`}>
+    <WidgetCard span={span} title={title} onWheel={onWheel} onClick={toggle} cardRef={cardRef} padded={false} className={`cursor-pointer pe-2 ${plain && span !== "1x1" ? "ps-3" : span === "1x1" ? "ps-2" : "ps-1"}`}>
       {viz && <Spectrum bars={28} className="absolute inset-x-2 bottom-0 h-[70%]" style={{ color: "var(--lb-accent)", opacity: 0.2 }} />}
       <div className={`relative flex h-full w-full items-center gap-2${aboveSeek}`}>
         {/* The smallest tile has room for the name or the picture, not both: without a cover, the name. */}
-        {span !== "1x1" && art}
+        {span !== "1x1" && !plain && art}
         {meta}
         {transport}
       </div>

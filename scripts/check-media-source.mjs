@@ -1,6 +1,6 @@
 // Self-check for src/lib/mediaSource.ts: node scripts/check-media-source.mjs
 import assert from "node:assert/strict";
-import { sourceName } from "../src/lib/mediaSource.ts";
+import { isBrowser, sourceName } from "../src/lib/mediaSource.ts";
 
 const cases = {
   "Vivaldi.IPYFNCZ6UMABCDEFGHIJ234567": "Vivaldi",
@@ -19,4 +19,6 @@ const cases = {
   "0123456789ABCDEF": "",
 };
 for (const [id, name] of Object.entries(cases)) assert.equal(sourceName(id), name, id);
+for (const id of ["Vivaldi.IPYFNCZ6UMABCDEFGHIJ234567", "MSEdge", "308046B0AF4A39CB", "Chrome._crx_abcdefghijklmnopabcdefghijklmnop"]) assert.ok(isBrowser(id), id);
+for (const id of ["Spotify.exe", "Liner.exe", ""]) assert.ok(!isBrowser(id), id);
 console.log("media source: ok");
