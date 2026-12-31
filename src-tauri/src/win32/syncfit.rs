@@ -256,7 +256,28 @@ pub fn parse_status(text: Option<&str>, last_send: Option<&str>, local_app_data:
 
 /// The result line a send printed: the last line of stdout that parses as a JSON object.
 pub fn result_line(stdout: &str) -> Option<Send> {
-    stdout.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()).find(Value::is_object).and_then(|v| send_of(&v))
+    let v = stdout.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()).find(Value::is_object)?;
+    let mut send = send_of(&v)?;
+    send.items.iter_mut().for_each(printed_item);
+    Some(send)
+}
+
+/// The printed line has no "reason": its "state" is the sentence the copy window shows ("Queued for rec-dev", or why the
+/// file was refused), where last-send.json has a word and a reason. Both read the same from here on.
+fn printed_item(item: &mut Item) {
+    if item.reason.is_some() || matches!(item.state.as_str(), "" | "queued" | "preview" | "refused" | "cancelled" | "uncertain" | "skipped") {
+        return;
+    }
+    let text = std::mem::take(&mut item.state);
+    let (state, reason) = match text.as_str() {
+        "Queued for rec-dev" => ("queued", None),
+        "Preview complete" => ("preview", None),
+        t if t.starts_with("Cancelled;") => ("cancelled", None),
+        t if t.starts_with("Publication uncertain") || t.starts_with("Timed out while copying") => ("uncertain", Some(text)),
+        _ => ("refused", Some(text)),
+    };
+    item.state = state.into();
+    item.reason = reason;
 }
 
 /// What a send's outcome says to the person: Ok when anything was queued, else the most useful reason.
@@ -760,10 +781,28 @@ mod tests {
 
     #[test]
     fn a_send_counts_as_sent_only_when_something_was_queued() {
-        let out = "starting\n{\"v\":1,\"exit\":3,\"queued\":1,\"items\":[{\"path\":\"C:\\\\a\",\"state\":\"queued\"}],\"error\":null}\n";
-        assert_eq!(outcome(result_line(out).unwrap()).unwrap().queued, 1);
-        let refused = r#"{"v":1,"exit":1,"queued":0,"items":[{"path":"C:\\dir\\big.iso","state":"refused","reason":"send-folder-over-limit"}],"error":null}"#;
-        assert_eq!(outcome(result_line(refused).unwrap()), Err("syncfit: big.iso: send-folder-over-limit".into()));
+        // The lines syncfit really prints: no "reason", the sentence is in "state".
+        let out = concat!(
+            "starting\n",
+            r#"{"v":1,"exit":0,"queued":1,"items":[{"path":"C:\\f\\model.xlsx","state":"Queued for rec-dev","note":"sent as last saved at 05:07; it is open in Excel"}],"error":null}"#,
+            "\n"
+        );
+        let sent = outcome(result_line(out).unwrap()).unwrap();
+        assert_eq!((sent.queued, sent.items[0].state.as_str(), sent.items[0].reason.as_deref()), (1, "queued", None));
+        assert_eq!(sent.items[0].note.as_deref(), Some("sent as last saved at 05:07; it is open in Excel"));
+        let refused = r#"{"v":1,"exit":1,"queued":0,"items":[{"path":"C:\\f\\old.xls","state":"it is open in Excel; save and close it, then send it again"}],"error":null}"#;
+        assert_eq!(outcome(result_line(refused).unwrap()), Err("syncfit: old.xls: it is open in Excel; save and close it, then send it again".into()));
+        let code = r#"{"v":1,"exit":1,"queued":0,"items":[{"path":"C:\\dir\\big.iso","state":"send-folder-over-limit"}],"error":null}"#;
+        assert_eq!(outcome(result_line(code).unwrap()), Err("syncfit: big.iso: send-folder-over-limit".into()));
+        // Some sent, some not: each file keeps its own outcome.
+        let mixed = r#"{"v":1,"exit":4,"queued":1,"items":[{"path":"C:\\a","state":"Queued for rec-dev"},{"path":"C:\\b","state":"busy"},{"path":"C:\\c","state":"Publication uncertain; retained for reconciliation."}],"error":null}"#;
+        let items = outcome(result_line(mixed).unwrap()).unwrap().items;
+        assert_eq!(items.iter().map(|i| i.state.as_str()).collect::<Vec<_>>(), ["queued", "refused", "uncertain"]);
+        assert_eq!(items[1].reason.as_deref(), Some("busy"));
+        // An item in last-send.json's own shape stays as it is.
+        let word = r#"{"v":1,"exit":1,"queued":0,"items":[{"path":"C:\\a","state":"refused","reason":"busy"}],"error":null}"#;
+        let item = result_line(word).unwrap().items.remove(0);
+        assert_eq!((item.state.as_str(), item.reason.as_deref()), ("refused", Some("busy")));
         // Exit 0 with nothing queued is still not a send.
         assert!(outcome(result_line(r#"{"v":1,"exit":0,"queued":0,"items":[],"error":null}"#).unwrap()).is_err());
         assert_eq!(result_line("no json here"), None);
