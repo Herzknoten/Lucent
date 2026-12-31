@@ -77,8 +77,31 @@ fn apply_accent(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    use windows::Win32::UI::WindowsAndMessaging::{MA_NOACTIVATE, WM_MOUSEACTIVATE, WM_SETTINGCHANGE};
+    use windows::Win32::Graphics::Gdi::{BLACKNESS, GetClipBox, HDC, InvalidateRect, PatBlt};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MA_NOACTIVATE, SC_MINIMIZE, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCPAINT, WM_SETTINGCHANGE, WM_SYSCOMMAND,
+    };
+    // Undocumented: the caption and the frame, asked for by themselves.
+    const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
+    const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
     match msg {
+        // Minimized for a moment (something did that during a game), Windows drew its classic stub into this window, a
+        // white label with the title, and it stayed on the bar (build 254, Richard). There is no frame to draw here.
+        WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => LRESULT(0),
+        WM_NCACTIVATE => LRESULT(1),
+        WM_SYSCOMMAND if wp.0 as u32 & 0xFFF0 == SC_MINIMIZE => LRESULT(0),
+        // Empty pixels are what lets the acrylic through: anything drawn here is wiped.
+        WM_ERASEBKGND => unsafe {
+            let dc = HDC(wp.0 as *mut core::ffi::c_void);
+            let mut r = Default::default();
+            GetClipBox(dc, &mut r);
+            let _ = PatBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, BLACKNESS);
+            LRESULT(1)
+        },
+        WM_DISPLAYCHANGE => unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, true);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        },
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         // Transparency effects toggled in Windows: follow it.
         WM_SETTINGCHANGE => {
@@ -101,7 +124,7 @@ fn create_window() -> Option<HWND> {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             w!("LucentBarBackdrop"),
-            w!("Herzbar bar backdrop"),
+            w!(""),
             WS_POPUP,
             0,
             0,
@@ -218,12 +241,30 @@ fn region_of(at: &Placement) -> Option<windows::Win32::Graphics::Gdi::HRGN> {
     }
 }
 
+/// Back from a minimize that nobody asked for: `SetWindowPos` alone would show it minimized still.
+fn restore(hwnd: HWND) {
+    use windows::Win32::Graphics::Gdi::InvalidateRect;
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_SHOWNOACTIVATE};
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            super::exit_log("the bar's acrylic was minimized: put back");
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = InvalidateRect(Some(hwnd), None, true);
+        }
+    }
+}
+
+fn iconic(slot: &Slot) -> bool {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd_of(slot.window)).as_bool() }
+}
+
 /// Place the acrylic under the bar, just below its dock (both topmost): the dock's tiles draw over it, every other
 /// window stays under it. Rounded like the bar when it floats, cut into capsules for islands.
 fn place(slot: &mut Slot, dock: isize, at: Placement) {
     use windows::Win32::Graphics::Gdi::SetWindowRgn;
     let hwnd = hwnd_of(slot.window);
     let [x, y, w, h] = at.bounds;
+    restore(hwnd);
     unsafe {
         let same_shape = slot.placed.as_ref().is_some_and(|p| p.bounds[2..] == at.bounds[2..] && p.diameter == at.diameter && p.cuts == at.cuts);
         if !same_shape {
@@ -327,10 +368,10 @@ pub fn held() -> bool {
     HELD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Showing, but no longer where the bar is.
+/// Showing, but no longer where the bar is, or minimized.
 fn stranded(dock: isize, slot: &Slot) -> bool {
     let visible = unsafe { IsWindowVisible(hwnd_of(slot.window)).as_bool() };
-    visible && target(dock, slot).is_some_and(|at| slot.placed.as_ref() != Some(&at))
+    visible && target(dock, slot).is_some_and(|at| iconic(slot) || slot.placed.as_ref() != Some(&at))
 }
 
 /// What `slot` should be now: hidden (`None`) or at this screen rect.
@@ -348,7 +389,7 @@ fn needs_update(dock: isize, slot: &Slot) -> bool {
         None => visible,
         Some(at) => {
             let stacked = unsafe { GetWindow(hwnd_of(slot.window), GW_HWNDPREV) }.ok().map(|w| w.0) == Some(hwnd_of(dock).0);
-            !visible || !stacked || slot.placed.as_ref() != Some(&at)
+            !visible || iconic(slot) || !stacked || slot.placed.as_ref() != Some(&at)
         }
     }
 }
@@ -409,7 +450,67 @@ pub fn set(app: &AppHandle, dock: &WebviewWindow, rects: Vec<[f64; 4]>, css_widt
 
 #[cfg(test)]
 mod tests {
-    use super::{Placement, placement};
+    use super::{Placement, create_window, placement, restore};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+
+    /// Pixels drawn in the corner where Windows puts a minimized window's stub, after a minimize and a restore.
+    unsafe fn stub_pixels(hwnd: HWND) -> usize {
+        use windows::Win32::Graphics::Gdi::{CLR_INVALID, GetPixel, GetWindowDC, ReleaseDC};
+        let pump = || {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(150);
+            let mut msg = MSG::default();
+            while std::time::Instant::now() < until {
+                while unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe { DispatchMessageW(&msg) };
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        unsafe {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 400, 60, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            pump();
+            let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+            // As Windows did on his bar: placed and painted while minimized.
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 400, 60, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            SendMessageW(hwnd, WM_NCPAINT, Some(WPARAM(1)), Some(LPARAM(0)));
+            pump();
+            restore(hwnd);
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 400, 60, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            pump();
+            assert!(!IsIconic(hwnd).as_bool());
+            let dc = GetWindowDC(Some(hwnd));
+            let drawn = (0..160).step_by(4).flat_map(|x| (0..28).step_by(2).map(move |y| (x, y))).filter(|&(x, y)| !matches!(GetPixel(dc, x, y).0, 0 | CLR_INVALID)).count();
+            ReleaseDC(Some(hwnd), dc);
+            drawn
+        }
+    }
+
+    /// Live, shows a strip in the main screen's top-left corner for about a second. Also says what a window that leaves its frame to Windows
+    /// keeps after the same steps.
+    #[test]
+    #[ignore]
+    fn live_a_minimized_acrylic_keeps_no_label() {
+        unsafe extern "system" fn plain(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        unsafe {
+            let module = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap();
+            let class = WNDCLASSW { lpfnWndProc: Some(plain), hInstance: module.into(), lpszClassName: w!("HerzbarStubTest"), ..Default::default() };
+            RegisterClassW(&class);
+            let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+            let old = CreateWindowExW(ex, w!("HerzbarStubTest"), w!("Herzbar bar backdrop"), WS_POPUP, 0, 0, 1, 1, None, None, Some(module.into()), None).unwrap();
+            let _ = SetLayeredWindowAttributes(old, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
+            println!("a window with Windows' own frame keeps {} drawn pixels", stub_pixels(old));
+            let _ = DestroyWindow(old);
+            let ours = create_window().unwrap();
+            let drawn = stub_pixels(ours);
+            let _ = DestroyWindow(ours);
+            println!("the acrylic keeps {drawn}");
+            assert_eq!(drawn, 0);
+        }
+    }
 
     #[test]
     fn one_bar_is_a_single_shape_grown_outward() {
