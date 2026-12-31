@@ -51,6 +51,8 @@ pub struct Item {
     pub path: String,
     pub state: String,
     pub reason: Option<String>,
+    /// A sentence about a file that was sent: as last saved, because it is open (kit 7).
+    pub note: Option<String>,
 }
 
 /// One send's outcome: widget.json's `lastSend`, or the JSON line a send printed.
@@ -152,7 +154,7 @@ fn items_of(v: &Value) -> Vec<Item> {
         .and_then(Value::as_array)
         .map(|a| {
             a.iter()
-                .filter_map(|i| Some(Item { path: s(i, "path")?, state: s(i, "state").unwrap_or_default(), reason: s(i, "reason") }))
+                .filter_map(|i| Some(Item { path: s(i, "path")?, state: s(i, "state").unwrap_or_default(), reason: s(i, "reason"), note: s(i, "note") }))
                 // The file itself is capped at 200 KB; a shorter list here would miscount what was not sent.
                 .take(2000)
                 .collect()
@@ -664,7 +666,7 @@ mod tests {
             "sendCommand":{}}}"#,
             serde_json::to_string(&cmd(&exe("r37"))).unwrap()
         );
-        let last = r#"{"v":1,"seq":7,"id":"s1","source":"explorer","at":"t","deadlineAt":"d","finishedAt":"f","files":2,"exit":3,"queued":1,"items":[{"path":"C:\\a.txt","state":"queued","reason":null},{"path":"C:\\b","state":"refused","reason":"send-folder-over-limit"}],"itemsOmitted":0,"error":null}"#;
+        let last = r#"{"v":1,"seq":7,"id":"s1","source":"explorer","at":"t","deadlineAt":"d","finishedAt":"f","files":2,"exit":3,"queued":1,"items":[{"path":"C:\\a.txt","state":"queued","reason":null,"note":"sent as last saved at 14:02; it is open in Excel"},{"path":"C:\\b","state":"refused","reason":"send-folder-over-limit"}],"itemsOmitted":0,"error":null}"#;
         let s = parse_status(Some(&text), Some(last), local, |_| true);
         assert!(s.found && s.supported && s.can_send && s.peer_connected == Some(true));
         assert_eq!(s.queue, None);
@@ -672,6 +674,8 @@ mod tests {
         let last = s.last_send.unwrap();
         assert_eq!((last.seq, last.queued, last.items.len(), last.id.as_deref()), (Some(7), 1, 2, Some("s1")));
         assert_eq!(last.items[1].reason.as_deref(), Some("send-folder-over-limit"));
+        assert_eq!(last.items[0].note.as_deref(), Some("sent as last saved at 14:02; it is open in Excel"));
+        assert_eq!(last.items[1].note, None);
 
         let off = parse_status(Some(r#"{"v":1,"sendCommand":null,"lastError":{"at":"x","message":"transfer-folders-unresolved"}}"#), None, local, |_| true);
         assert!(!off.can_send);

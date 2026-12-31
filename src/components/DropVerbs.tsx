@@ -8,7 +8,9 @@ import { ClipboardCopy, FolderInput, FolderSync, Inbox, ListTodo, Send, Smartpho
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useNow, useSettings } from "../lib/hooks";
-import { plainError, syncfitRunning, useSyncfit } from "../lib/syncfit";
+import { syncfitRunning, useSyncfit } from "../lib/syncfit";
+import { plainError, sendNotes } from "../lib/syncfitWords";
+import type { SyncfitSend } from "../types/lucent";
 
 type VerbId = "shelf" | "path" | "todoist" | "folder" | "syncfit" | `taildrop:${string}`;
 
@@ -112,9 +114,10 @@ export function DropVerbs() {
         case "syncfit":
           say("Handing to syncfit…");
           return done(ipc.syncfitSend(paths).catch((e) => Promise.reject(`Not sent: ${plainError(errorMessage(e))}`)), (r) => {
-            const s = r as { queued: number; files: number | null };
+            const s = r as SyncfitSend;
+            const saved = sendNotes(s, Date.now()).length;
             const left = (s.files ?? n) - s.queued;
-            return `Sending ${plural(s.queued, "file")} to rec-dev${left > 0 ? `, ${left} not sent (see its tile)` : ""}`;
+            return `Sending ${plural(s.queued, "file")} to rec-dev${left > 0 ? `, ${left} not sent (see its tile)` : ""}${saved > 0 ? `, ${saved === s.queued ? "" : `${saved} `}as last saved` : ""}`;
           });
       }
     };

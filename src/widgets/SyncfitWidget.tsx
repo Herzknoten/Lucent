@@ -17,8 +17,9 @@ import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, useNow, usePreview, useTelemetryDemand } from "../lib/hooks";
 import { NOT_RUNNING, syncHeadline, type SyncHeadline } from "../lib/health";
 import { lookNow, useHealth, useShowsSync } from "../lib/syncHealth";
-import { CONFIRM_LATE_MS, clockOf, conflictKey, conflictName, plainError, sendPhase, sendTrouble, syncfitRunning, useIsSyncfitTile, useSyncfit, type SendTrouble } from "../lib/syncfit";
+import { CONFIRM_LATE_MS, clockOf, conflictKey, conflictName, sendPhase, sendTrouble, syncfitRunning, useIsSyncfitTile, useSyncfit, type SendTrouble } from "../lib/syncfit";
 import { newConflicts, seenAtFirst } from "../lib/syncConflicts";
+import { plainError, sendNotes, upper } from "../lib/syncfitWords";
 import type { SyncfitSend, SyncfitStatus, WidgetProps } from "../types/lucent";
 
 const SAMPLE: SyncfitStatus = {
@@ -54,8 +55,6 @@ function ago(iso: string | null, nowMs: number): string {
 }
 
 const files = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
-
-const upper = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
 /** One send, by syncfit's own id. */
 const sendKey = (x: SyncfitSend) => x.id ?? `${x.seq ?? ""}@${x.at ?? ""}`;
@@ -118,11 +117,14 @@ function glance(s: SyncfitStatus | null, shown: SyncfitSend | null, own: boolean
   if (s.queue?.sending) return { state: "sending", icon: ArrowUp, color: SENT_BLUE, title: waiting ? `Sending ${files(waiting)}` : "Sending…", detail: waiting ? bytes(s.queue.bytes) : "" };
   const sent = s.queue?.oldestAt ? `sent ${ago(s.queue.oldestAt, nowMs)}` : "";
   const gone = away ? "rec-dev is offline" : "";
+  // Sent while open in its program: the words are in the flyout.
+  const asSaved = sendNotes(shown, nowMs).length;
+  const saved = asSaved > 0 && asSaved >= (shown?.queued ?? 0) && waiting <= asSaved ? "as last saved" : "";
   if (late) return { state: "late", icon: Clock, color: amber, title: `${files(waiting)} not confirmed yet`, detail: [gone, sent].filter(Boolean).join(" · ") };
-  if (waiting) return { state: "moving", icon: ArrowUp, color: SENT_BLUE, title: onWay, detail: [bytes(s.queue!.bytes), gone, sent].filter(Boolean).join(" · ") };
+  if (waiting) return { state: "moving", icon: ArrowUp, color: SENT_BLUE, title: onWay, detail: [saved, bytes(s.queue!.bytes), gone, sent].filter(Boolean).join(" · ") };
   // Sent from here a moment ago; syncfit's own count follows.
   if (own && shown && !(s.lastReceiptAt && s.lastReceiptAt >= (shown.finishedAt ?? shown.at ?? "")) && nowMs - Date.parse(shown.at ?? "") < 60_000)
-    return { state: "moving", icon: ArrowUp, color: SENT_BLUE, title: `${files(shown.queued)} on the way`, detail: "" };
+    return { state: "moving", icon: ArrowUp, color: SENT_BLUE, title: `${files(shown.queued)} on the way`, detail: saved };
   if (conflicts) return { state: "conflict", icon: Copy, color: amber, title: `${conflicts} file conflict${conflicts === 1 ? "" : "s"}`, detail: "Changed in two places, so both copies were kept" };
   if (away) return { state: "idle", icon: Clock, color: grey, title: "rec-dev is offline", detail: "Files you send go out when it is back" };
   if (s.lastReceiptAt) return { state: "idle", icon: Check, color: "var(--lb-green)", title: "Everything arrived", detail: `Last file ${ago(s.lastReceiptAt, nowMs)}` };
@@ -294,6 +296,7 @@ export function SyncfitWidget({ span }: WidgetProps) {
   const short = (e: (typeof edits)[number]) =>
     e.phase === "syncing" ? `⇅ Syncing ${e.file}…` : e.phase === "saving" ? `⇅ OneDrive saving ${e.file}…` : e.phase === "closed" ? `✎ Waiting on ${e.file}` : `✎ Editing ${e.file}`;
   const list = g.trouble?.items ?? [];
+  const notes = busy ? [] : sendNotes(shown, nowMs);
   // One reason for all of them is said once, under the names.
   const reasons = [...new Set(list.map((i) => i.why))];
   const said = [reasons.length === 1 ? reasons[0] : null, g.trouble?.note].filter((x): x is string => !!x);
@@ -376,6 +379,17 @@ export function SyncfitWidget({ span }: WidgetProps) {
             {said.map((x) => (
               <div key={x} className="text-[10.5px] leading-[14px] lb-muted">{upper(x)}</div>
             ))}
+          </div>
+        )}
+        {notes.length > 0 && (
+          <div className="mx-1.5 mb-3 flex flex-col gap-2 rounded-lg px-3 py-2.5" style={{ background: "var(--lb-card)" }} data-testid="syncfit-notes">
+            {notes.slice(0, 4).map((i) => (
+              <div key={i.path} className="min-w-0" title={i.path}>
+                <div className="truncate text-[12px] leading-[16px]">{i.name}</div>
+                <div className="break-words text-[10.5px] leading-[14px] lb-muted">{upper(i.note)}</div>
+              </div>
+            ))}
+            {notes.length > 4 && <div className="text-[10.5px] lb-muted">and {notes.length - 4} more</div>}
           </div>
         )}
         {conflicts.length > 0 && (

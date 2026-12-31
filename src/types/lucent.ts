@@ -771,6 +771,8 @@ export interface SyncfitItem {
   path: string;
   state: string;
   reason: string | null;
+  /** A finished sentence about a file that was sent (SyncFit kit 7), e.g. as last saved because it is open. */
+  note?: string | null;
 }
 export interface SyncfitSend {
   seq: number | null;
