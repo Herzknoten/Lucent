@@ -16,7 +16,7 @@ let actionWindowStart = 0;
 let actionsSent = 0;
 
 /**
- * One Lucent action for the bug report's « what happened before » trail (backend memory only, last 50). Code names
+ * One Herzbar action for the bug report's « what happened before » trail (backend memory only, last 50). Code names
  * only (widget ids, menu ids, test ids, exe names): never typed text or window titles.
  */
 export function noteAction(what: string): void {

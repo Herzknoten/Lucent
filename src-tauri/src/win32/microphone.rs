@@ -1,7 +1,7 @@
 //! « Micro » widget: the default communications microphone, its mute switch, its live level, and
 //! which apps are using it right now.
 //!
-//! * Level: `IAudioMeterInformation` peak, non-zero only while some app is capturing (Lucent never
+//! * Level: `IAudioMeterInformation` peak, non-zero only while some app is capturing (Herzbar never
 //!   opens a capture stream itself, so it never lights Windows' "microphone in use" indicator).
 //! * In use: the registry Windows' own privacy indicator reads,
 //!   `HKCU\…\CapabilityAccessManager\ConsentStore\microphone` (packaged apps by family name, desktop apps
@@ -20,7 +20,7 @@ use windows::core::{GUID, PCWSTR, PWSTR};
 use super::{from_wide, wide};
 
 /// Event context so our own mute changes are recognisable in endpoint callbacks.
-const LUCENT_MIC_CONTEXT: GUID = GUID::from_u128(0x4c554d41_4241_5200_0000_6d6963726f70);
+pub(crate) const LUCENT_MIC_CONTEXT: GUID = GUID::from_u128(0x4c554d41_4241_5200_0000_6d6963726f70);
 const CONSENT_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone";
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -35,6 +35,8 @@ pub struct MicState {
     pub level: f32,
     /// Apps capturing right now ("Discord", "WindowsSoundRecorder").
     pub in_use: Vec<String>,
+    /// Apps holding the camera right now (build 149).
+    pub camera: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -111,10 +113,20 @@ fn scan(path: &str, packaged: bool, out: &mut Vec<String>) {
     }
 }
 
+fn apps_on_camera() -> Vec<String> {
+    super::calls::cam_holders().into_iter().map(|h| h.app).collect()
+}
+
 fn apps_in_use() -> Vec<String> {
     let mut out = Vec::new();
     scan(CONSENT_KEY, true, &mut out);
     scan(&format!("{CONSENT_KEY}\\NonPackaged"), false, &mut out);
+    // The consent store went stale on the Dell (2026-10-21): live capture sessions are the real answer.
+    for h in super::calls::capture_holders() {
+        if !out.iter().any(|a| a.eq_ignore_ascii_case(&h.app)) {
+            out.push(h.app);
+        }
+    }
     out
 }
 
@@ -141,6 +153,7 @@ fn read(device: &IMMDevice) -> MicState {
             volume: endpoint.as_ref().and_then(|e| e.GetMasterVolumeLevelScalar().ok()).map_or(0, |v| (v.clamp(0.0, 1.0) * 100.0).round() as u32),
             level: meter.and_then(|m| m.GetPeakValue().ok()).unwrap_or(0.0).clamp(0.0, 1.0),
             in_use: apps_in_use(),
+            camera: apps_on_camera(),
         }
     }
 }
@@ -149,7 +162,7 @@ fn read(device: &IMMDevice) -> MicState {
 pub fn state() -> MicState {
     match default_mic() {
         Some(device) => read(&device),
-        None => MicState { in_use: apps_in_use(), ..Default::default() },
+        None => MicState { in_use: apps_in_use(), camera: apps_on_camera(), ..Default::default() },
     }
 }
 

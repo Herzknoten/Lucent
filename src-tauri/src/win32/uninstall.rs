@@ -215,7 +215,7 @@ mod tests {
     fn live_uninstall_matches() {
         let all = entries();
         println!("{} uninstall entries", all.len());
-        for name in ["Discord", "Google Chrome", "Steam", "Visual Studio Code", "Lucent", "7-Zip"] {
+        for name in ["Discord", "Google Chrome", "Steam", "Visual Studio Code", "Herzbar", "7-Zip"] {
             let best = all.iter().map(|e| (score(e, None, name), e)).filter(|(s, _)| *s > 0).max_by_key(|(s, _)| *s);
             println!("{name:>20} -> {:?}", best.map(|(s, e)| (s, &e.name, split_command(&e.command), e.machine)));
         }

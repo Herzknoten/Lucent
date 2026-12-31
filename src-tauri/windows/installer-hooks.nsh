@@ -49,10 +49,30 @@ Var LegacyDesktopLnk
   ${LoopUntil} $R7 >= 20
 !macroend
 
+!macro WAIT_FOR_NAMED_EXIT EXENAME
+  StrCpy $R7 0
+  ${Do}
+    nsExec::Exec 'cmd /c tasklist /FI "IMAGENAME eq ${EXENAME}.exe" /NH | find /I "${EXENAME}.exe"'
+    Pop $R6
+    ${If} $R6 != 0
+      ${Break}
+    ${EndIf}
+    ${If} $R7 = 0
+      nsExec::Exec 'taskkill /IM "${EXENAME}.exe"'
+      Pop $R6
+    ${EndIf}
+    Sleep 500
+    IntOp $R7 $R7 + 1
+  ${LoopUntil} $R7 >= 20
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro WAIT_FOR_LUCENT_EXIT
   StrCpy $LegacyStartMenuLnk 0
   StrCpy $LegacyDesktopLnk 0
+  ; Lucent -> Herzbar (2.1.5-143): a Lucent still running is closed the same graceful way before its uninstaller runs.
+  !insertmacro WAIT_FOR_NAMED_EXIT "lucent"
+  !insertmacro RETIRE_LEGACY_INSTALL "Lucent"
   !insertmacro RETIRE_LEGACY_INSTALL "WinGloss"
   !insertmacro RETIRE_LEGACY_INSTALL "WinGlass"
 !macroend

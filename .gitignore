@@ -45,3 +45,6 @@ _promo_assets/
 _promo_video/
 exports/
 .dev-data/
+.codex-runs/
+CODEX_RESULT.md
+CODEX_PROGRESS.md

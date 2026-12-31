@@ -196,6 +196,67 @@ fn ddc_set(id: &str, percent: u32) -> Result<Display, String> {
     Ok(Display { id: id.to_string(), name: description, internal: false, percent: after })
 }
 
+/// Runs `f` on the physical monitor behind a `ddc:` id, under the bus lock (build 104: contrast, input).
+pub fn with_ddc<T>(id: &str, f: impl FnOnce(&PHYSICAL_MONITOR) -> Result<T, String>) -> Result<T, String> {
+    let _bus = BUS.lock();
+    let rest = id.strip_prefix("ddc:").ok_or("not an external monitor")?;
+    let (device, index) = rest.rsplit_once(':').ok_or("unknown display")?;
+    let index: usize = index.parse().map_err(|_| "unknown display")?;
+    let all = physical_monitors();
+    let p = all.iter().find(|p| p.device == device).ok_or("this monitor is no longer connected")?;
+    let m = p.monitors.get(index).ok_or("this monitor is no longer connected")?;
+    f(m)
+}
+
+/// One VCP feature: (current, maximum), retried like brightness reads.
+pub fn vcp_get(m: &PHYSICAL_MONITOR, code: u8) -> Option<(u32, u32)> {
+    use windows::Win32::Devices::Display::GetVCPFeatureAndVCPFeatureReply;
+    for attempt in 0..DDC_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(DDC_GAP);
+        }
+        let (mut cur, mut max) = (0u32, 0u32);
+        if unsafe { GetVCPFeatureAndVCPFeatureReply(m.hPhysicalMonitor, code, None, &mut cur, Some(&mut max)) } != 0 {
+            return Some((cur, max));
+        }
+    }
+    None
+}
+
+pub fn vcp_set(m: &PHYSICAL_MONITOR, code: u8, value: u32) -> Result<(), String> {
+    use windows::Win32::Devices::Display::SetVCPFeature;
+    for attempt in 0..DDC_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(DDC_GAP);
+        }
+        if unsafe { SetVCPFeature(m.hPhysicalMonitor, code, value) } != 0 {
+            std::thread::sleep(DDC_GAP);
+            return Ok(());
+        }
+    }
+    Err("the monitor refused the change".into())
+}
+
+/// The monitor's MCCS capabilities string (slow: a second or two on the bus).
+pub fn capabilities(m: &PHYSICAL_MONITOR) -> Option<String> {
+    use windows::Win32::Devices::Display::{CapabilitiesRequestAndCapabilitiesReply, GetCapabilitiesStringLength};
+    for attempt in 0..DDC_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(DDC_GAP);
+        }
+        let mut len = 0u32;
+        if unsafe { GetCapabilitiesStringLength(m.hPhysicalMonitor, &mut len) } == 0 || len == 0 || len > 64 * 1024 {
+            continue;
+        }
+        let mut buf = vec![0u8; len as usize];
+        if unsafe { CapabilitiesRequestAndCapabilitiesReply(m.hPhysicalMonitor, &mut buf) } != 0 {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            return Some(String::from_utf8_lossy(&buf[..end]).into_owned());
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------------------------
 // WMI (internal panel)
 // ---------------------------------------------------------------------------------------------

@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -75,9 +76,19 @@ pub struct LinerWindow {
     pub exe: String,
 }
 
+/// What the last walks learned about each process, so a repeated walk opens only new ones. Forgotten every minute: a
+/// process id can be reused.
+#[derive(Default)]
+pub struct KnownPids {
+    pids: HashMap<u32, Option<String>>,
+    since: Option<Instant>,
+}
+
 struct EnumState {
     /// pid -> image path when the process is Liner, `None` otherwise (one OpenProcess per pid).
     pids: HashMap<u32, Option<String>>,
+    /// The same from earlier walks.
+    known: HashMap<u32, Option<String>>,
     found: Vec<LinerWindow>,
 }
 
@@ -87,9 +98,12 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if pid == 0 {
         return BOOL(1);
     }
+    let known = &mut state.known;
     let exe = state.pids.entry(pid).or_insert_with(|| {
-        apps_enum::process_image_path(pid).filter(|path| {
-            Path::new(path).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(EXE_NAME))
+        known.remove(&pid).unwrap_or_else(|| {
+            apps_enum::process_image_path(pid).filter(|path| {
+                Path::new(path).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(EXE_NAME))
+            })
         })
     });
     let Some(exe) = exe.clone() else { return BOOL(1) };
@@ -113,10 +127,20 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
 /// Every unowned top-level window that belongs to a `Liner.exe` process.
 pub fn windows() -> Vec<LinerWindow> {
-    let mut state = EnumState { pids: HashMap::new(), found: Vec::new() };
+    windows_known(&mut KnownPids::default())
+}
+
+/// `windows` for a caller that asks again and again.
+pub fn windows_known(known: &mut KnownPids) -> Vec<LinerWindow> {
+    if known.since.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+        *known = KnownPids { pids: HashMap::new(), since: Some(Instant::now()) };
+    }
+    let mut state = EnumState { pids: HashMap::new(), known: std::mem::take(&mut known.pids), found: Vec::new() };
     unsafe {
         let _ = EnumWindows(Some(enum_proc), LPARAM(&mut state as *mut EnumState as isize));
     }
+    // Only the processes of this walk: one that is gone is forgotten.
+    known.pids = state.pids;
     state.found
 }
 
@@ -126,10 +150,9 @@ pub fn main_window(windows: &[LinerWindow]) -> Option<&LinerWindow> {
 }
 
 /// `(track, artist)` from the running player's window title, if it shows one.
-pub fn window_metadata() -> Option<(String, String)> {
-    let all = windows();
+pub fn window_metadata(all: &[LinerWindow]) -> Option<(String, String)> {
     // Prefer the main window; a tray-hidden player still keeps its title up to date.
-    main_window(&all)
+    main_window(all)
         .and_then(|w| parse_window_title(&w.title))
         // A tray-hidden player keeps its title current, but hidden helper windows ("Default IME")
         // must not pass for a track: require an artist there.

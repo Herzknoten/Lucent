@@ -16,14 +16,17 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::{accounts, ical_parser, prayer_times};
+use super::{accounts, google_calendar, ical_parser, prayer_times, stack};
 use crate::AppState;
 use crate::storage::secrets;
 use crate::storage::settings::Settings;
+use crate::win32::presence;
 
 pub const PROVIDERS: &[&str] = &[
-    "claude", "chatgpt", "gemini", "grok", "deepseek", "glm", "stripe", "polar", "dodo", "datafast", "gmail", "x",
-    "youtube", "instagram", "tiktok", "github", "leetcode", "api_counter", "weather", "calendar", "prayer",
+    // Build 140 (Richard, 2026-12-13): the creator and revenue providers (Stripe, Polar, Dodo, DataFast, X, YouTube,
+    // Instagram, TikTok, LeetCode, API counter) are gone from the app; nothing polls them any more.
+    "claude", "chatgpt", "gemini", "grok", "deepseek", "glm", "gmail", "github", "weather", "calendar", "prayer",
+    "todoist", "github_prs", "ntfy", "stack_feeds",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,11 +37,15 @@ pub struct ProviderResult {
     pub data: Option<Value>,
     pub error: Option<String>,
     pub fetched_at: i64,
+    /// When `data` was fetched: older than `fetched_at` while the service fails and the last good data is still shown.
+    pub data_at: Option<i64>,
 }
 
 impl ProviderResult {
     fn new(id: &str, status: &str, data: Option<Value>, error: Option<String>) -> Self {
-        Self { id: id.into(), status: status.into(), data, error, fetched_at: Utc::now().timestamp_millis() }
+        let now = Utc::now().timestamp_millis();
+        let data_at = data.is_some().then_some(now);
+        Self { id: id.into(), status: status.into(), data, error, fetched_at: now, data_at }
     }
 }
 
@@ -47,13 +54,13 @@ enum Outcome {
     Data(Value),
 }
 
-type R<T> = Result<T, String>;
+pub(crate) type R<T> = Result<T, String>;
 
 static CACHE: Lazy<Mutex<HashMap<String, ProviderResult>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 pub(crate) static CLIENT: Lazy<Client> = Lazy::new(|| {
     Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent(concat!("Lucent/", env!("CARGO_PKG_VERSION"), " (Windows)"))
+        .user_agent(concat!("Herzbar/", env!("CARGO_PKG_VERSION"), " (Windows)"))
         .build()
         .expect("build HTTP client")
 });
@@ -83,8 +90,41 @@ impl Ctx {
 // HTTP helpers
 // ---------------------------------------------------------------------------------------------
 
-async fn send_json(req: RequestBuilder) -> R<Value> {
-    let resp = req.send().await.map_err(|e| format!("network error: {e}"))?;
+/// The same client over IPv4 only (bound to 0.0.0.0, so IPv6 addresses are never tried).
+static CLIENT_V4: Lazy<Client> = Lazy::new(|| {
+    Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(concat!("Herzbar/", env!("CARGO_PKG_VERSION"), " (Windows)"))
+        .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+        .build()
+        .expect("build IPv4 HTTP client")
+});
+
+/// Sends `req`; when the connection itself cannot be made (refused, reset, a TLS handshake cut off), once more over
+/// IPv4 only. On the XPS, 2026-12-20, api.todoist.com reset every IPv6 TLS handshake while IPv4 answered, and the
+/// Todoist tile showed « network error » for as long as that lasted. Nothing has been sent when a connection fails,
+/// so a POST is not repeated.
+pub(crate) async fn send(req: RequestBuilder) -> Result<reqwest::Response, reqwest::Error> {
+    let again = req.try_clone().and_then(|r| r.build().ok());
+    match req.send().await {
+        Err(e) if e.is_connect() => match again {
+            Some(r) => {
+                static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                let host = r.url().host_str().unwrap_or("?").to_string();
+                let out = CLIENT_V4.execute(r).await;
+                if out.is_ok() && !TOLD.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    crate::win32::exit_log(&format!("network: {host} answered over IPv4 after the first connection failed (told once per run)"));
+                }
+                out
+            }
+            None => Err(e),
+        },
+        other => other,
+    }
+}
+
+pub(crate) async fn send_json(req: RequestBuilder) -> R<Value> {
+    let resp = send(req).await.map_err(|e| format!("network error: {e}"))?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
@@ -138,19 +178,89 @@ fn epoch_to_iso(secs: f64) -> Option<String> {
 // AI usage
 // ---------------------------------------------------------------------------------------------
 
+/// Every limit the usage endpoint reports for this plan, session and weekly first: the per-model
+/// weekly limits (`seven_day_<model>`, e.g. Fable) are whatever the account has, so they are read
+/// from the response, not hard-coded. A limit that comes back null (a model turned off for the
+/// plan, like Opus) is not shown.
 fn parse_claude_usage(v: &Value) -> Value {
-    let mut tiers = Vec::new();
-    for (key, label) in [("five_hour", "Session"), ("seven_day", "Weekly"), ("seven_day_opus", "Opus")] {
-        if let Some(t) = v.get(key).filter(|t| !t.is_null()) {
-            let pct = t.get("utilization").and_then(num).unwrap_or(0.0);
-            let resets = t.get("resets_at").and_then(|r| r.as_str()).map(String::from);
-            let window = if key == "five_hour" { 5.0 * 3600.0 } else { 7.0 * 86400.0 };
-            tiers.push(tier(key, label, pct, resets, Some(window)));
-        } else if key == "seven_day_opus" {
-            tiers.push(tier(key, label, 0.0, None, Some(7.0 * 86400.0)));
+    // (rank, name, tier): the bar tile shows the first two rows, so the session comes first, then a
+    // model's own weekly limit (Fable: the one that runs out), then the overall weekly limit.
+    let mut rows: Vec<(u8, String, Value)> = v
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .filter(|(_, t)| t.get("utilization").and_then(num).is_some() && t.get("resets_at").is_some())
+                .map(|(key, t)| {
+                    let rank = match key.as_str() {
+                        "five_hour" => 0,
+                        FABLE_KEY => 1,
+                        "seven_day" => 2,
+                        k if k.starts_with("five_hour") => 3,
+                        _ => 4,
+                    };
+                    let pct = t.get("utilization").and_then(num).unwrap_or(0.0);
+                    let resets = t.get("resets_at").and_then(|r| r.as_str()).map(String::from);
+                    let window = if key.starts_with("five_hour") { 5.0 * 3600.0 } else { 7.0 * 86400.0 };
+                    (rank, key.clone(), tier(key, &claude_tier_label(key), pct, resets, Some(window)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Newer accounts list per-model limits in `limits` instead: { kind: "weekly_scoped",
+    // scope: { model: { display_name: "Fable", id } }, percent, percent_precise, resets_at }.
+    let has_weekly = rows.iter().any(|(_, k, _)| k == "seven_day");
+    for limit in v.get("limits").and_then(|l| l.as_array()).into_iter().flatten() {
+        let kind = limit.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+        let Some(pct) = scoped_percent(limit) else { continue };
+        let resets = limit.get("resets_at").and_then(|r| r.as_str()).map(String::from);
+        let window = if kind.starts_with("weekly") { Some(7.0 * 86400.0) } else { None };
+        let model = limit.pointer("/scope/model");
+        let name = model.and_then(|m| m.get("display_name")).and_then(|n| n.as_str());
+        match (kind, name) {
+            ("weekly_all", _) if !has_weekly => rows.push((2, "seven_day".into(), tier("seven_day", "Weekly", pct, resets, window))),
+            (_, Some(name)) => {
+                let id = model.and_then(|m| m.get("id")).and_then(|i| i.as_str()).unwrap_or(name).to_lowercase();
+                let key = format!("{kind}_{id}");
+                // A model the old top-level keys already reported is not listed twice.
+                if !rows.iter().any(|(_, _, t)| t["label"] == name) {
+                    rows.push((1, key.clone(), tier(&key, name, pct, resets, window)));
+                }
+            }
+            _ => {}
         }
     }
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let tiers: Vec<Value> = rows.into_iter().map(|(_, _, t)| t).collect();
     json!({ "provider": "Claude", "plan": Value::Null, "tiers": tiers })
+}
+
+/// A `limits` entry's percentage: `percent_precise` when it agrees with the rounded `percent` (so a
+/// 0-1 fraction is never read as a percentage), otherwise `percent`.
+fn scoped_percent(limit: &Value) -> Option<f64> {
+    let rounded = limit.get("percent").and_then(num);
+    let precise = limit.get("percent_precise").and_then(num);
+    match (precise, rounded) {
+        (Some(p), Some(r)) if (p - r).abs() <= 1.0 => Some(p),
+        (_, Some(r)) => Some(r),
+        (Some(p), None) => Some(p),
+        (None, None) => None,
+    }
+}
+
+/// The usage API's key for the Fable weekly limit (Claude Code labels it "Fable limit").
+const FABLE_KEY: &str = "seven_day_overage_included";
+
+/// "five_hour" → Session, "seven_day" → Weekly, FABLE_KEY → Fable, "seven_day_sonnet" → Sonnet.
+fn claude_tier_label(key: &str) -> String {
+    match key {
+        "five_hour" => "Session".into(),
+        "seven_day" => "Weekly".into(),
+        FABLE_KEY => "Fable".into(),
+        _ => {
+            let rest = key.trim_start_matches("seven_day_").trim_start_matches("five_hour_");
+            rest.split('_').filter(|w| !w.is_empty()).map(|w| w[..1].to_uppercase() + &w[1..]).collect::<Vec<_>>().join(" ")
+        }
+    }
 }
 
 async fn claude_oauth_usage(token: &str) -> R<Value> {
@@ -163,9 +273,89 @@ async fn claude_oauth_usage(token: &str) -> R<Value> {
     .await
 }
 
+/// Fields whose short string values name an entry (which model, which scope) rather than measure
+/// anything: the shape log shows these so a per-model row can be found. Every other value is hidden.
+const LABEL_FIELDS: [&str; 12] = ["display_name", "id", "key", "kind", "label", "model", "name", "scope", "tier", "title", "type", "window"];
+
+/// One value's shape: `num`/`str`/`bool`/`null`, an object's fields (recursing a few levels), or a
+/// list as `[count×shape-of-first-item]`. Label fields show their value as `field="value"`.
+fn value_shape(v: &Value, depth: usize) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(_) => "bool".into(),
+        Value::Number(_) => "num".into(),
+        Value::String(_) => "str".into(),
+        Value::Array(items) => match items.first() {
+            Some(first) if depth > 0 => format!("[{}×{}]", items.len(), value_shape(first, depth - 1)),
+            _ => format!("[{}]", items.len()),
+        },
+        Value::Object(o) if depth > 0 => {
+            let mut names: Vec<String> = o
+                .iter()
+                .map(|(k, x)| match x {
+                    Value::String(text) if LABEL_FIELDS.contains(&k.as_str()) && text.len() <= 40 => format!("{k}=\"{text}\""),
+                    Value::Object(_) | Value::Array(_) => format!("{k}:{}", value_shape(x, depth - 1)),
+                    // An empty field is worth telling apart from a filled one (a limit with no percent yet).
+                    Value::Null => format!("{k}=null"),
+                    _ => k.clone(),
+                })
+                .collect();
+            names.sort();
+            format!("{{{}}}", names.join(","))
+        }
+        Value::Object(_) => "{…}".into(),
+    }
+}
+
+/// The usage response's shape with no measured values: top-level keys, each marked `num` (a limit
+/// with a numeric utilization), `null`, or its value's shape (lists show every item's shape, so the
+/// per-model rows of `limits` can be told apart). Logged so a missing row can be diagnosed from
+/// `%APPDATA%\lucent\exit.log` without the response (or any token) leaving the machine.
+fn claude_usage_shape(v: &Value) -> String {
+    let Some(o) = v.as_object() else { return format!("not an object ({})", value_shape(v, 1)) };
+    let mut parts: Vec<String> = o
+        .iter()
+        .map(|(k, t)| {
+            let kind = if t.get("utilization").and_then(num).is_some() {
+                "num".to_string()
+            } else if let Value::Array(items) = t {
+                let each: Vec<String> = items.iter().take(12).map(|x| value_shape(x, 3)).collect();
+                format!("[{}]", each.join(";"))
+            } else {
+                value_shape(t, 3)
+            };
+            format!("{k}={kind}")
+        })
+        .collect();
+    parts.sort();
+    parts.join(" ")
+}
+
+static CLAUDE_SHAPE: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+/// Parse, logging the response's shape whenever it differs from the last one seen.
+fn claude_usage(v: &Value) -> Value {
+    let shape = claude_usage_shape(v);
+    let mut last = CLAUDE_SHAPE.lock();
+    if *last != shape {
+        #[cfg(windows)]
+        crate::win32::exit_log(&format!("claude usage shape: {shape}"));
+        *last = shape;
+    }
+    drop(last);
+    let parsed = parse_claude_usage(v);
+    // Each limit's percent over time, for the usage popup's ranges (1 hour .. 1 month).
+    for tier in parsed["tiers"].as_array().into_iter().flatten() {
+        if let (Some(key), Some(pct)) = (tier["key"].as_str(), tier["percent"].as_f64()) {
+            crate::history::record(&format!("usage.claude.{key}"), pct);
+        }
+    }
+    parsed
+}
+
 async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {
     if let Some(token) = ctx.secret("claude_oauth_token") {
-        return Ok(Outcome::Data(parse_claude_usage(&claude_oauth_usage(&token).await?)));
+        return Ok(Outcome::Data(claude_usage(&claude_oauth_usage(&token).await?)));
     }
     if ctx.settings.providers.use_local_cli_credentials {
         // Claude Code's own sign-in (~/.claude/.credentials.json), refreshed when expired.
@@ -178,7 +368,7 @@ async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {
                 }
                 other => other?,
             };
-            return Ok(Outcome::Data(parse_claude_usage(&usage)));
+            return Ok(Outcome::Data(claude_usage(&usage)));
         }
     }
     let Some(session) = ctx.secret("claude_session_key") else {
@@ -203,7 +393,37 @@ async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {
         CLIENT.get(format!("https://claude.ai/api/organizations/{org}/usage")).header("Cookie", &cookie),
     )
     .await?;
-    Ok(Outcome::Data(parse_claude_usage(&usage)))
+    Ok(Outcome::Data(claude_usage(&usage)))
+}
+
+/// claude-status `/usage` as the usage tile's data: one tier per window of each signed-in Codex account (monthly
+/// credits, or the 5-hour and weekly windows). `None` with no such account.
+fn codex_host_usage(v: &Value) -> Option<Value> {
+    let accounts: Vec<&Value> = v.get("accounts")?.as_array()?.iter().filter(|a| a.get("kind").and_then(|k| k.as_str()) == Some("codex")).collect();
+    let mut tiers = Vec::new();
+    for a in &accounts {
+        let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("codex");
+        let short = name.strip_prefix("codex-").unwrap_or(name);
+        for w in a.get("windows").and_then(|w| w.as_array()).into_iter().flatten() {
+            let Some(pct) = w.get("usedPercent").and_then(num) else { continue };
+            let window = w.get("window").and_then(|x| x.as_str()).unwrap_or("");
+            let minutes = w.get("minutes").and_then(num);
+            let (what, seconds) = match (window, minutes) {
+                ("member-credits", _) => ("Credits", Some(30.0 * 86400.0)),
+                (_, Some(m)) if m >= 6.0 * 1440.0 => ("Weekly", Some(m * 60.0)),
+                (_, Some(m)) => ("5h", Some(m * 60.0)),
+                ("secondary", None) => ("Weekly", None),
+                _ => ("5h", None),
+            };
+            let label = if accounts.len() > 1 { format!("{what} · {short}") } else { what.to_string() };
+            tiers.push(tier(&format!("{name}:{window}"), &label, pct, w.get("resetsAt").and_then(num).and_then(epoch_to_iso), seconds));
+        }
+    }
+    if tiers.is_empty() {
+        return None;
+    }
+    let plan = accounts.iter().find_map(|a| a.get("plan").and_then(|p| p.as_str()));
+    Some(json!({ "provider": "Codex", "plan": plan, "tiers": tiers }))
 }
 
 async fn fetch_chatgpt(ctx: &Ctx) -> R<Outcome> {
@@ -213,6 +433,21 @@ async fn fetch_chatgpt(ctx: &Ctx) -> R<Outcome> {
         if let Some(auth) = home_file(".codex\\auth.json") {
             token = path(&auth, "tokens.access_token").and_then(|v| v.as_str()).map(String::from);
             account = account.or_else(|| path(&auth, "tokens.account_id").and_then(|v| v.as_str()).map(String::from));
+        }
+    }
+    // Codex runs on the dev host (Richard, 2026-12-16: « include codex usage in the bar »): its accounts' limits come
+    // from claude-status there, unless a token was entered here by hand.
+    if ctx.secret("chatgpt_access_token").is_none() {
+        if let Some(url) = super::stack::usage_url(&ctx.settings.providers.claude_sessions_url) {
+            match send_json(CLIENT.get(url).timeout(std::time::Duration::from_secs(8))).await {
+                Ok(v) => {
+                    if let Some(data) = codex_host_usage(&v) {
+                        return Ok(Outcome::Data(data));
+                    }
+                }
+                Err(e) if token.is_none() => return Err(format!("Codex usage from the dev host: {e}")),
+                Err(_) => {}
+            }
         }
     }
     let Some(token) = token else {
@@ -941,15 +1176,109 @@ async fn fetch_api_counter(ctx: &Ctx) -> R<Outcome> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// My stack: Todoist, GitHub pull requests, ntfy alerts, Stack feeds (parsers in `stack.rs`)
+// ---------------------------------------------------------------------------------------------
+
+async fn fetch_todoist(ctx: &Ctx) -> R<Outcome> {
+    let Some(token) = ctx.secret("todoist_token") else {
+        return Ok(Outcome::Unconfigured("Add a Todoist API token (Todoist › Settings › Integrations › Developer)".into()));
+    };
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    Ok(Outcome::Data(stack::fetch_todoist(&token, &ctx.settings.providers.todoist_filter, &today).await?))
+}
+
+async fn fetch_github_prs(ctx: &Ctx) -> R<Outcome> {
+    let Some(token) = ctx.secret("github_token") else {
+        return Ok(Outcome::Unconfigured("Add a GitHub token (repo scope for private repositories)".into()));
+    };
+    Ok(Outcome::Data(stack::fetch_github_prs(&token).await?))
+}
+
+async fn fetch_ntfy(ctx: &Ctx) -> R<Outcome> {
+    let Some(topics) = ctx.secret("ntfy_topic") else {
+        return Ok(Outcome::Unconfigured("Add one or more ntfy topics".into()));
+    };
+    let token = ctx.secret("ntfy_token");
+    Ok(Outcome::Data(stack::fetch_ntfy(&ctx.settings.providers.ntfy_server, &topics, token.as_deref(), "24h").await?))
+}
+
+async fn fetch_stack_feeds(ctx: &Ctx) -> R<Outcome> {
+    let feeds = &ctx.settings.providers.stack_feeds;
+    if feeds.iter().all(|f| f.url.trim().is_empty()) {
+        return Ok(Outcome::Unconfigured("Add a Stack feed URL".into()));
+    }
+    let headers = ctx.secret("stack_feed_headers");
+    Ok(Outcome::Data(stack::fetch_feeds(feeds, headers.as_deref()).await))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Weather (Open-Meteo, no key) & calendar
 // ---------------------------------------------------------------------------------------------
 
+/// Where the weather is for: the approximate place of this PC's internet connection when « Use my approximate location »
+/// is on, else the city chosen in Settings. Only the weather asks for it; no Windows location permission is involved
+/// (Richard, 2026-12-09: location stays limited to this widget).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeatherPlace {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub city: String,
+    /// True when the place came from the connection's location.
+    pub located: bool,
+    /// Why it did not (the lookup failed): shown under the city.
+    pub note: Option<String>,
+}
+
+/// The last located place: when it was read, the position and its name.
+static LOCATED: Lazy<Mutex<Option<(std::time::Instant, f64, f64, String)>>> = Lazy::new(|| Mutex::new(None));
+/// A lookup this recent is reused: the weather refreshes every 30 min, so does the place.
+const LOCATE_EVERY: Duration = Duration::from_secs(30 * 60);
+
+/// The place in a BigDataCloud answer: position, then the city, else the locality.
+pub fn located_place(v: &Value) -> Option<(f64, f64, String)> {
+    let lat = v["latitude"].as_f64()?;
+    let lon = v["longitude"].as_f64()?;
+    let name = ["city", "locality"].iter().filter_map(|k| v[*k].as_str()).map(str::trim).find(|s| !s.is_empty())?;
+    Some((lat, lon, name.to_string()))
+}
+
+/// BigDataCloud's client endpoint, asked without coordinates, places the caller by its IP address (city level, no
+/// key). It sees the same address the forecast request already shows Open-Meteo, and nothing else.
+async fn locate_by_ip() -> R<(f64, f64, String)> {
+    let v = send_json(CLIENT.get("https://api.bigdatacloud.net/data/reverse-geocode-client").query(&[("localityLanguage", "en")])).await?;
+    located_place(&v).ok_or_else(|| "no place in the answer".to_string())
+}
+
+pub async fn weather_place(p: &crate::storage::settings::ProviderConfig) -> WeatherPlace {
+    let chosen = |note: Option<String>| WeatherPlace { latitude: p.weather_latitude, longitude: p.weather_longitude, city: p.weather_city.clone(), located: false, note };
+    if !p.weather_auto_location {
+        return chosen(None);
+    }
+    if let Some((at, lat, lon, city)) = LOCATED.lock().clone() {
+        if at.elapsed() < LOCATE_EVERY {
+            return WeatherPlace { latitude: lat, longitude: lon, city, located: true, note: None };
+        }
+    }
+    match locate_by_ip().await {
+        Ok((lat, lon, city)) => {
+            *LOCATED.lock() = Some((std::time::Instant::now(), lat, lon, city.clone()));
+            WeatherPlace { latitude: lat, longitude: lon, city, located: true, note: None }
+        }
+        // The last good place beats the Settings city while a lookup fails (offline, a blocked request).
+        Err(e) => match LOCATED.lock().clone() {
+            Some((_, lat, lon, city)) => WeatherPlace { latitude: lat, longitude: lon, city, located: true, note: None },
+            None => chosen(Some(e)),
+        },
+    }
+}
+
 async fn fetch_weather(ctx: &Ctx) -> R<Outcome> {
     let p = &ctx.settings.providers;
+    let place = weather_place(p).await;
     let unit = if p.weather_fahrenheit { "fahrenheit" } else { "celsius" };
     let v = send_json(CLIENT.get("https://api.open-meteo.com/v1/forecast").query(&[
-        ("latitude", p.weather_latitude.to_string()),
-        ("longitude", p.weather_longitude.to_string()),
+        ("latitude", place.latitude.to_string()),
+        ("longitude", place.longitude.to_string()),
         ("hourly", "temperature_2m,weather_code,precipitation_probability".to_string()),
         ("current", "temperature_2m,weather_code,is_day".to_string()),
         ("daily", "weather_code,temperature_2m_max,temperature_2m_min".to_string()),
@@ -989,7 +1318,9 @@ async fn fetch_weather(ctx: &Ctx) -> R<Outcome> {
         })
         .collect();
     Ok(Outcome::Data(json!({
-        "city": p.weather_city,
+        "city": place.city,
+        "located": place.located,
+        "locationNote": place.note,
         "unit": if p.weather_fahrenheit { "F" } else { "C" },
         "current": path(&v, "current.temperature_2m").and_then(num),
         "code": path(&v, "current.weather_code").and_then(num),
@@ -1044,19 +1375,34 @@ pub fn save_local_events(db: &crate::storage::db::Db, events: &[Value]) -> R<()>
 }
 
 async fn fetch_calendar(ctx: &Ctx) -> R<Outcome> {
-    let local = local_events(&ctx.app.state::<AppState>().db);
-    let Some(urls) = ctx.secret("ics_urls") else {
+    let db = &ctx.app.state::<AppState>().db;
+    let local = local_events(db);
+    let urls = ctx.secret("ics_urls");
+    // Google (signed in) and ICS feeds merge; a Google failure alone keeps the other sources and says why.
+    let google = google_calendar::events(db).await;
+    if urls.is_none() && matches!(google, Ok(None)) {
         if !local.is_empty() {
             return Ok(Outcome::Data(json!({ "events": local })));
         }
-        return Ok(Outcome::Unconfigured("Add a private ICS / iCal feed URL in Settings › Calendar".into()));
-    };
-    let events = ical_parser::fetch_all(&CLIENT, &urls).await?;
-    let mut events = serde_json::to_value(events).map_err(|e| e.to_string())?;
-    if let Some(list) = events.as_array_mut() {
-        list.extend(local);
+        return Ok(Outcome::Unconfigured("Sign in to Google or add an ICS / iCal feed URL in Settings › Calendar".into()));
     }
-    Ok(Outcome::Data(json!({ "events": events })))
+    let mut events: Vec<Value> = match &urls {
+        Some(urls) => match serde_json::to_value(ical_parser::fetch_all(&CLIENT, urls).await?).map_err(|e| e.to_string())? {
+            Value::Array(list) => list,
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    let google_error = match google {
+        Ok(list) => {
+            events.extend(list.unwrap_or_default());
+            None
+        }
+        Err(e) if urls.is_none() && local.is_empty() => return Err(e),
+        Err(e) => Some(e),
+    };
+    events.extend(local);
+    Ok(Outcome::Data(json!({ "events": events, "googleError": google_error })))
 }
 
 async fn fetch_prayer(ctx: &Ctx) -> R<Outcome> {
@@ -1105,8 +1451,8 @@ fn simulate(id: &str, settings: &Settings) -> Option<Value> {
     Some(match id {
         "claude" => json!({ "provider": "Claude", "plan": "Max", "tiers": [
             tier("five_hour", "Session", 46.0 + 20.0 * wave(3600.0, 0.3), sim_reset(2), Some(18000.0)),
+            tier(FABLE_KEY, "Fable", 31.0 + 6.0 * wave(5400.0, 2.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
             tier("seven_day", "Weekly", 86.0 + 3.0 * wave(7200.0, 1.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
-            tier("seven_day_opus", "Opus", 31.0 + 6.0 * wave(5400.0, 2.0), Some((Utc::now() + ChronoDuration::days(2)).to_rfc3339()), Some(604800.0)),
         ]}),
         "chatgpt" => json!({ "provider": "ChatGPT", "plan": "plus", "tiers": [
             tier("primary_window", "5h", 38.0 + 15.0 * wave(2400.0, 0.0), sim_reset(3), Some(18000.0)),
@@ -1172,7 +1518,7 @@ fn simulate(id: &str, settings: &Settings) -> Option<Value> {
             ]})
         }
         "prayer" => prayer_times::simulate(&settings.prayer),
-        _ => return None,
+        other => return stack::simulate(other),
     })
 }
 
@@ -1203,11 +1549,16 @@ async fn fetch_one(ctx: &Ctx, id: &str) -> R<Outcome> {
         "weather" => fetch_weather(ctx).await,
         "calendar" => fetch_calendar(ctx).await,
         "prayer" => fetch_prayer(ctx).await,
+        "todoist" => fetch_todoist(ctx).await,
+        "github_prs" => fetch_github_prs(ctx).await,
+        "ntfy" => fetch_ntfy(ctx).await,
+        "stack_feeds" => fetch_stack_feeds(ctx).await,
         other => Err(format!("unknown provider '{other}'")),
     }
 }
 
 const WEATHER_CACHE_KEY: &str = "weather_cache";
+const WEATHER_CACHE_AT_KEY: &str = "weather_cache_at";
 
 pub async fn refresh(app: &AppHandle, id: &str) -> ProviderResult {
     let settings = app.state::<AppState>().settings.read().clone();
@@ -1230,16 +1581,20 @@ pub async fn refresh(app: &AppHandle, id: &str) -> ProviderResult {
             Err(err) => {
                 // Keep showing the last good data alongside the error (weather: even after a
                 // restart while offline, from SQLite).
-                let previous = CACHE.lock().get(id).and_then(|p| p.data.clone()).or_else(|| {
-                    (id == "weather").then(|| ctx.kv_get(WEATHER_CACHE_KEY)).flatten().and_then(|s| serde_json::from_str(&s).ok())
+                let previous = CACHE.lock().get(id).and_then(|p| p.data.clone().map(|d| (d, p.data_at))).or_else(|| {
+                    let kept = (id == "weather").then(|| ctx.kv_get(WEATHER_CACHE_KEY)).flatten().and_then(|s| serde_json::from_str(&s).ok())?;
+                    Some((kept, ctx.kv_get(WEATHER_CACHE_AT_KEY).and_then(|s| s.parse().ok())))
                 });
-                ProviderResult::new(id, "error", previous, Some(err))
+                let (data, data_at) = previous.map_or((None, None), |(d, at)| (Some(d), at));
+                ProviderResult { data_at, ..ProviderResult::new(id, "error", data, Some(err)) }
             }
         }
     };
     if id == "weather" && result.status == "ok" {
         if let Some(data) = result.data.as_ref().and_then(|d| serde_json::to_string(d).ok()) {
-            let _ = app.state::<AppState>().db.kv_set(WEATHER_CACHE_KEY, &data);
+            let db = &app.state::<AppState>().db;
+            let _ = db.kv_set(WEATHER_CACHE_KEY, &data);
+            let _ = db.kv_set(WEATHER_CACHE_AT_KEY, &result.fetched_at.to_string());
         }
     }
     CACHE.lock().insert(id.to_string(), result.clone());
@@ -1255,22 +1610,79 @@ pub async fn refresh_all(app: &AppHandle) {
     }
 }
 
+/// Minutes between looks while the session is locked or its display is off. Not « no input »: he may be reading.
+const AWAY_MINUTES: u64 = 30;
+
+/// Everything, back at the screen: what he is about to need first. Returns what failed.
+async fn refresh_on_return(app: &AppHandle) -> Vec<&'static str> {
+    const FIRST: [&str; 2] = ["calendar", "ntfy"];
+    let mut failed = Vec::new();
+    for id in FIRST.into_iter().chain(PROVIDERS.iter().copied().filter(|p| !FIRST.contains(p))) {
+        if refresh(app, id).await.status == "error" {
+            failed.push(id);
+        }
+    }
+    failed
+}
+
+/// A minute, or while away until somebody is back: at once when he came back since the loop last looked (`skipped`).
+async fn next_minute(skipped: bool) {
+    if skipped || presence::away() {
+        let _ = tauri::async_runtime::spawn_blocking(|| presence::pause(Duration::ZERO, Duration::from_secs(60))).await;
+    } else {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut minute: u64 = 0;
+        let mut skipped = false;
+        let mut failed: Vec<&str> = Vec::new();
         refresh_all(&app).await;
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            next_minute(skipped).await;
             minute += 1;
             let (poll, simulation) = {
                 let s = app.state::<AppState>().settings.read().clone();
                 (s.providers.poll_minutes.max(1) as u64, s.simulation)
             };
+            if presence::away() && !simulation {
+                skipped = true;
+                if minute % poll.max(AWAY_MINUTES) == 0 {
+                    for id in PROVIDERS {
+                        // Back in the middle of it (offline this can take minutes): his own refresh comes first.
+                        if !presence::away() {
+                            break;
+                        }
+                        refresh(&app, id).await;
+                    }
+                }
+                continue;
+            }
+            if std::mem::take(&mut skipped) {
+                failed = refresh_on_return(&app).await;
+                continue;
+            }
+            // After a wake he can be back before the network is: what failed then is asked once more.
+            for id in std::mem::take(&mut failed) {
+                refresh(&app, id).await;
+            }
             // Simulation refreshes every minute so drifting values exercise the automations.
             if simulation || minute % poll == 0 {
                 refresh_all(&app).await;
-            } else if minute % 30 == 0 {
-                refresh(&app, "weather").await;
+            } else {
+                if minute % 30 == 0 {
+                    refresh(&app, "weather").await;
+                }
+                // A signed-in Google calendar stays within 5 minutes of changes (the clock flyout also refreshes on open).
+                if minute % 5 == 0 && secrets::get(&app.state::<AppState>().db, google_calendar::REFRESH_TOKEN).is_some() {
+                    refresh(&app, "calendar").await;
+                }
+                // Alerts should not wait for the slow roster: ntfy is one cheap request a minute.
+                if secrets::get(&app.state::<AppState>().db, "ntfy_topic").is_some() {
+                    refresh(&app, "ntfy").await;
+                }
             }
         }
     });
@@ -1307,5 +1719,116 @@ mod gemini_tests {
         assert_eq!(gemini_error(raw), GEMINI_NO_PROJECT);
         assert!(gemini_error("HTTP 401: x".into()).contains("Sign in"));
         assert_eq!(gemini_error("network error: x".into()), "network error: x");
+    }
+}
+
+#[cfg(test)]
+mod claude_usage_tests {
+    use super::*;
+
+    /// The Fable weekly limit arrives as `seven_day_overage_included`: Claude Code 2.1.322 labels that
+    /// key "Fable limit" (its A_e table: five_hour 5-hour, seven_day weekly, seven_day_opus Opus,
+    /// seven_day_sonnet Sonnet, seven_day_overage_included Fable). There is no `seven_day_fable` key.
+    /// The bar tile shows two rows, so Fable ranks right after the session.
+    #[test]
+    fn claude_usage_shows_the_fable_limit_second() {
+        let v = json!({
+            "five_hour": { "utilization": 12.0, "resets_at": "2026-12-08T15:00:00Z" },
+            "seven_day": { "utilization": 40.0, "resets_at": "2026-12-12T00:00:00Z" },
+            "seven_day_opus": null,
+            "seven_day_sonnet": { "utilization": 3.0, "resets_at": "2026-12-12T00:00:00Z" },
+            "seven_day_overage_included": { "utilization": 55.5, "resets_at": "2026-12-12T00:00:00Z" },
+            "extra_usage": { "is_enabled": false, "utilization": null },
+        });
+        let out = parse_claude_usage(&v);
+        let tiers = out["tiers"].as_array().unwrap();
+        let labels: Vec<&str> = tiers.iter().map(|t| t["label"].as_str().unwrap()).collect();
+        assert_eq!(labels, ["Session", "Fable", "Weekly", "Sonnet"]);
+        assert_eq!(tiers[1]["key"], "seven_day_overage_included");
+        assert_eq!(tiers[1]["percent"], 55.5);
+    }
+
+    /// Shape logged from Richard's account by 2.1.5-5 (2026-12-08): the top-level per-model keys are
+    /// all null, five_hour is null, and the Fable weekly limit is a `limits` entry of kind
+    /// "weekly_scoped" whose scope names the model. Values below are made up; the field names are real.
+    #[test]
+    fn claude_usage_reads_model_scoped_limits() {
+        let v = json!({
+            "five_hour": null,
+            "seven_day": { "utilization": 61.0, "resets_at": "2026-12-12T00:00:00Z" },
+            "seven_day_opus": null,
+            "limits": [
+                { "group": "weekly", "is_active": true, "kind": "weekly_all", "percent": 61, "percent_precise": 61.2,
+                  "resets_at": "2026-12-12T00:00:00Z", "scope": null, "severity": "normal" },
+                { "group": "weekly", "is_active": true, "kind": "weekly_scoped", "percent": 47, "percent_precise": 46.8,
+                  "resets_at": "2026-12-12T00:00:00Z", "scope": { "model": { "display_name": "Fable", "id": "fable" }, "surface": null },
+                  "severity": "normal" },
+            ],
+        });
+        let out = parse_claude_usage(&v);
+        let tiers = out["tiers"].as_array().unwrap();
+        let labels: Vec<&str> = tiers.iter().map(|t| t["label"].as_str().unwrap()).collect();
+        // The overall weekly limit is not listed twice (weekly_all repeats seven_day).
+        assert_eq!(labels, ["Fable", "Weekly"]);
+        assert_eq!(tiers[0]["percent"], 46.8);
+        assert_eq!(tiers[0]["resetsAt"], "2026-12-12T00:00:00Z");
+        assert_eq!(tiers[0]["windowSeconds"], 604800.0);
+    }
+
+    #[test]
+    fn a_located_place_is_named_by_city_then_locality() {
+        let place = located_place(&json!({"latitude": 39.95, "longitude": -75.16, "city": "Philadelphia", "locality": "Center City"}));
+        assert_eq!(place, Some((39.95, -75.16, "Philadelphia".to_string())));
+        let town = located_place(&json!({"latitude": 40.0, "longitude": -75.3, "city": "", "locality": "Haverford"}));
+        assert_eq!(town.map(|p| p.2).as_deref(), Some("Haverford"));
+        assert_eq!(located_place(&json!({"latitude": 40.0, "longitude": -75.3, "city": " ", "locality": ""})), None);
+        assert_eq!(located_place(&json!({"city": "Philadelphia"})), None, "no position, no place");
+    }
+
+    #[test]
+    fn codex_limits_from_the_dev_host_become_tiers() {
+        let v = json!({ "accounts": [
+            { "name": "codex-business", "kind": "codex", "plan": "business", "windows": [{ "window": "member-credits", "minutes": null, "usedPercent": 4.27, "resetsAt": 1798761601 }] },
+            { "name": "other", "kind": "gemini", "windows": [{ "window": "primary", "usedPercent": 50.0 }] },
+        ] });
+        let d = codex_host_usage(&v).unwrap();
+        assert_eq!(d["provider"], "Codex");
+        assert_eq!(d["plan"], "business");
+        assert_eq!(d["tiers"].as_array().unwrap().len(), 1);
+        assert_eq!(d["tiers"][0]["label"], "Credits");
+        assert_eq!(d["tiers"][0]["percent"], 4.27);
+        assert_eq!(d["tiers"][0]["resetsAt"], "2027-01-01T00:00:01+00:00");
+        // Two accounts: each tier says whose it is; a plan with windows gets 5h and Weekly.
+        let two = json!({ "accounts": [
+            { "name": "codex-business", "kind": "codex", "windows": [{ "window": "member-credits", "usedPercent": 1.0 }] },
+            { "name": "codex-personal", "kind": "codex", "windows": [{ "window": "primary", "minutes": 300, "usedPercent": 10.0 }, { "window": "secondary", "minutes": 10080, "usedPercent": 20.0 }] },
+        ] });
+        let labels: Vec<String> = codex_host_usage(&two).unwrap()["tiers"].as_array().unwrap().iter().map(|t| t["label"].as_str().unwrap().to_string()).collect();
+        assert_eq!(labels, ["Credits · business", "5h · personal", "Weekly · personal"]);
+        assert!(codex_host_usage(&json!({ "accounts": [] })).is_none());
+    }
+
+    #[test]
+    fn usage_shape_names_keys_never_values() {
+        let v = json!({
+            "five_hour": { "utilization": 12.0, "resets_at": "2026-12-08T15:00:00Z" },
+            "seven_day_opus": null,
+            "extra_usage": { "is_enabled": false, "utilization": null, "monthly_limit": 5000 },
+        });
+        assert_eq!(claude_usage_shape(&v), "extra_usage={is_enabled,monthly_limit,utilization=null} five_hour=num seven_day_opus=null");
+        // Lists show each item; label fields show their text, measured values never do.
+        let v = json!({
+            "limits": [
+                { "model": "fable", "utilization": 55.5, "resets_at": "2026-12-12T00:00:00Z", "window": { "kind": "seven_day", "seconds": 604800 } },
+                { "scope": "all", "percent": 40 },
+            ],
+            "seven_day_breakdown": { "as_of": "2026-12-08T00:00:00Z", "rows": [{ "name": "Fable", "share": 0.7 }] },
+            "token_hint": "sk-ant-secret-looking-value",
+        });
+        assert_eq!(
+            claude_usage_shape(&v),
+            "limits=[{model=\"fable\",resets_at,utilization,window:{kind=\"seven_day\",seconds}};{percent,scope=\"all\"}] \
+             seven_day_breakdown={as_of,rows:[1×{name=\"Fable\",share}]} token_hint=str"
+        );
     }
 }

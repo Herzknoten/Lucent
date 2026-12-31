@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::UI::Shell::{
-    ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
+    ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    FindWindowExW, GetWindowRect, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
 };
 use windows::core::w;
 
@@ -55,7 +55,7 @@ static CURRENT_MODE: AtomicI64 = AtomicI64::new(0);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 fn state_file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("lucent").join("taskbar_state.json"))
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(crate::storage::db::APP_DIR).join("taskbar_state.json"))
 }
 
 fn persist_original(state: u32) {
@@ -81,15 +81,24 @@ fn read_persisted() -> Option<u32> {
     serde_json::from_str::<PersistedState>(&text).ok().map(|p| p.original_state)
 }
 
+/// Explorer's `Shell_TrayWnd`: Herzbar's own short-lived stand-in (`tray_learn`) is passed over.
+pub fn explorer_tray() -> Option<HWND> {
+    let mut after: Option<HWND> = None;
+    for _ in 0..8 {
+        let hwnd = unsafe { FindWindowExW(None, after, w!("Shell_TrayWnd"), None) }.ok().filter(|h| !h.is_invalid())?;
+        if super::apps_enum::window_pid(hwnd) != std::process::id() {
+            return Some(hwnd);
+        }
+        after = Some(hwnd);
+    }
+    None
+}
+
 /// Primary `Shell_TrayWnd` followed by every `Shell_SecondaryTrayWnd`.
 pub fn find_taskbars() -> Vec<HWND> {
     let mut out = Vec::new();
     unsafe {
-        if let Ok(primary) = FindWindowW(w!("Shell_TrayWnd"), None) {
-            if !primary.is_invalid() {
-                out.push(primary);
-            }
-        }
+        out.extend(explorer_tray());
         let mut after: Option<HWND> = None;
         // Bounded loop: no machine has more than a few dozen monitors.
         for _ in 0..64 {
@@ -106,7 +115,7 @@ pub fn find_taskbars() -> Vec<HWND> {
 }
 
 fn appbar_data() -> APPBARDATA {
-    let primary = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
+    let primary = explorer_tray().unwrap_or_default();
     APPBARDATA {
         cbSize: std::mem::size_of::<APPBARDATA>() as u32,
         hWnd: primary,
@@ -119,15 +128,24 @@ fn appbar_data() -> APPBARDATA {
 
 pub fn get_state() -> u32 {
     let mut abd = appbar_data();
-    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) as u32 }
+    super::tray_learn::appbar_message(ABM_GETSTATE, &mut abd) as u32
+}
+
+/// Where each taskbar window is now, hidden or not.
+pub fn rects() -> Vec<RECT> {
+    find_taskbars()
+        .into_iter()
+        .filter_map(|hwnd| {
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(hwnd, &mut r) }.is_ok().then_some(r)
+        })
+        .collect()
 }
 
 fn set_state(state: u32) {
     let mut abd = appbar_data();
     abd.lParam = LPARAM(state as isize);
-    unsafe {
-        SHAppBarMessage(ABM_SETSTATE, &mut abd);
-    }
+    super::tray_learn::appbar_message(ABM_SETSTATE, &mut abd);
 }
 
 /// Auto-hide on / off as asked, sent only when it really changes: each ABM_SETSTATE resizes the work area and
@@ -209,7 +227,8 @@ pub fn apply(mode: TaskbarMode) {
     match mode {
         TaskbarMode::Native => {
             restore();
-            CURRENT_MODE.store(0, Ordering::SeqCst);
+            // `restore` gave the reserved bands back too; the ones still wanted are asked for again.
+            super::sentinel::post_appbar_sync();
         }
         TaskbarMode::AutoHide => {
             let original = capture_original_once();
@@ -256,18 +275,23 @@ pub fn enforce_hidden() {
 /// Restore for good: the process is exiting.
 pub fn restore_for_exit() {
     QUITTING.store(true, Ordering::SeqCst);
+    // Step marks: the 178 quit (2026-12-18) stalled somewhere in here for 8 s until the watchdog ended it.
     if MODIFIED.load(Ordering::SeqCst) {
         // A normal quit has time to keep the desktop icons in place; restore() below stays the plain, instant path.
         show_all();
+        super::exit_log("quit: taskbars shown");
         let original = ORIGINAL_STATE.load(Ordering::SeqCst);
         if original != u32::MAX {
             change_state(original, true);
         }
+        super::exit_log("quit: taskbar state and desktop icons settled");
     }
+    super::appbar::release_all();
+    super::exit_log("quit: reserved space released");
     restore();
 }
 
-/// Lucent is exiting: nothing may hide the taskbar or reserve screen space again.
+/// Herzbar is exiting: nothing may hide the taskbar or reserve screen space again.
 pub fn quitting() -> bool {
     QUITTING.load(Ordering::SeqCst)
 }
@@ -279,6 +303,8 @@ pub fn cancel_quit() {
 
 /// Unconditional, idempotent restoration of the native taskbar (and of the full work area: « Réserver l'espace »).
 pub fn restore() {
+    // First: nothing hides the taskbars again once they are shown below.
+    CURRENT_MODE.store(0, Ordering::SeqCst);
     super::appbar::release_all();
     show_all();
     let mut applied = true;
@@ -293,7 +319,6 @@ pub fn restore() {
         // on after every restart (#19). The file stays and the next launch's `init` restores the real original.
         applied = shell_running();
     }
-    CURRENT_MODE.store(0, Ordering::SeqCst);
     if applied {
         clear_persisted();
     }

@@ -21,6 +21,8 @@ export function uninstallItem(path: string, name: string, onError: (message: str
     separatorBefore: true,
     // Internet shortcuts have no uninstaller.
     disabled: /\.url$/i.test(path),
+    // Kept as a confirmation (not flattened): a Store app is removed at once, with no prompt of its own.
+    confirm: true,
     submenu: [{ id: "uninstall-confirm", label: t("apps.uninstallConfirm", { name }), icon: Trash2, danger: true, onSelect: run }],
   };
 }

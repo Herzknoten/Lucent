@@ -31,8 +31,15 @@ const ITEM_PAD = 6;
 const LIFT = MAG_HEADROOM + 6;
 const REFRESH_MS = 1500;
 
-/** Last previews per app, so reopening / sliding back shows thumbnails at once. */
+/** Last previews of the apps looked at last, so reopening / sliding back shows thumbnails at once. Only a few: every
+ *  picture is a PNG string in the page's small heap. */
 const cache = new Map<string, WindowPreview[]>();
+const CACHED_APPS = 6;
+function remember(appId: string, list: WindowPreview[]): void {
+  cache.delete(appId); // re-inserted last, so the first key is the app not seen for longest
+  cache.set(appId, list);
+  if (cache.size > CACHED_APPS) cache.delete(cache.keys().next().value as string);
+}
 
 export function WindowPreviewCard(props: {
   app: AppEntry;
@@ -59,8 +66,7 @@ export function WindowPreviewCard(props: {
         .getAppWindowPreviews(app.id)
         .then((list) => {
           if (!alive) return;
-          cache.set(app.id, list);
-          if (cache.size > 24) cache.delete(cache.keys().next().value as string);
+          remember(app.id, list);
           setItems(list);
           if (list.length === 0) onDone();
         })
@@ -108,7 +114,7 @@ export function WindowPreviewCard(props: {
   const close = (hwnd: number) => {
     const rest = items.filter((w) => w.hwnd !== hwnd);
     setItems(rest);
-    cache.set(app.id, rest);
+    remember(app.id, rest);
     if (rest.length === 0) onDone();
     void ipc.closeAppWindow(hwnd).catch(() => undefined);
   };

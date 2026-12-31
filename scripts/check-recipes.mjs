@@ -55,4 +55,7 @@ for (const r of STARTER_RECIPES) {
   assert.equal(again.layout.length, r.layout.length, r.id);
   assert.deepEqual(again.settings, r.settings, r.id);
 }
+// A size pinned with « Always » survives export and import; an unknown one is dropped (build 238).
+const pinned = parseRecipe(JSON.stringify(recipeFrom("p", "", {}, [{ instanceId: "a", widgetId: "cpu", span: "1x1", always: "3x1" }, { instanceId: "b", widgetId: "clock", span: "1x1", always: "3x1" }])), sizesOf);
+assert.deepEqual(pinned.layout, [{ widgetId: "cpu", span: "1x1", always: "3x1" }, { widgetId: "clock", span: "1x1" }]);
 console.log("recipes: ok");

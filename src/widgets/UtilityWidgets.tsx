@@ -18,12 +18,13 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Popover, WidgetCard } from "../components/ui";
+import { Popover, useBarZone, WidgetCard } from "../components/ui";
 import { bus } from "../engine/EventBus";
 import { useI18n, type TranslationKey } from "../i18n";
 import { clamp, formatClock, formatDateTime, formatFullDate, formatMediumDate, formatNumericDate, formatTime, formatTimeSeconds } from "../lib/format";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, useNow, useSettings } from "../lib/hooks";
+import { ClockSchedule } from "./ClockSchedule";
 import type { Todo, WidgetProps } from "../types/lucent";
 
 // ---------------------------------------------------------------- Pomodoro
@@ -152,7 +153,7 @@ export function StopwatchWidget({ span, instance, preview }: WidgetProps) {
 
 const SAMPLE_TODO_KEYS: TranslationKey[] = ["todos.sample1", "todos.sample2", "todos.sample3"];
 const SAMPLE_TODOS: Todo[] = [
-  { id: 1, listId: "", text: "Ship Lucent", done: false, position: 0, createdAt: 0 },
+  { id: 1, listId: "", text: "Ship Herzbar", done: false, position: 0, createdAt: 0 },
   { id: 2, listId: "", text: "Reply to design feedback", done: false, position: 1, createdAt: 0 },
   { id: 3, listId: "", text: "Book flights", done: true, position: 2, createdAt: 0 },
 ];
@@ -262,6 +263,7 @@ export function TodosWidget({ span, instance, preview }: WidgetProps) {
 
 export function QuickNotesWidget({ span, instance, preview }: WidgetProps) {
   const { t } = useI18n();
+  const zone = useBarZone();
   const id = instance.instanceId;
   const [text, setText] = useState("");
   const [open, setOpen] = useState(false);
@@ -309,12 +311,15 @@ export function QuickNotesWidget({ span, instance, preview }: WidgetProps) {
       <WidgetCard span={span} cardRef={ref} onClick={() => !preview && (open ? close() : setOpen(true))}>
         <div className="flex w-full min-w-0 items-center gap-2">
           <StickyNote size={17} className="shrink-0" style={{ color: "var(--lb-amber)" }} />
-          <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate font-semibold">{t("notes.title")}</div>
-            <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>
-              {firstLine || t("notes.hint")}
+          {/* On the full bar 1x1 is the icon alone, as its style means it: with the text it came out wider than 2x1. */}
+          {(span !== "1x1" || zone === null) && (
+            <div className="min-w-0 flex-1 leading-tight">
+              <div className="truncate font-semibold">{t("notes.title")}</div>
+              <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>
+                {firstLine || t("notes.hint")}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </WidgetCard>
       <Popover anchor={ref} open={open} onClose={close} width={340}>
@@ -414,7 +419,7 @@ export function QuickFoldersWidget({ span, preview }: WidgetProps) {
       {shown.map(({ id, label, short, icon: Icon }) => (
         <button
           key={id}
-          className="lb-icon-btn flex h-full min-w-0 flex-1 flex-col gap-0.5 rounded-[10px]"
+          className="lb-icon-btn flex h-full min-w-0 flex-1 flex-col gap-0.5 rounded-[var(--lb-control-radius)]"
           title={t(label)}
           onClick={(e) => {
             e.stopPropagation();
@@ -475,7 +480,7 @@ export function ClockWidget({ span, instance, preview }: WidgetProps) {
           </span>
         </button>
       </WidgetCard>
-      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={316}>
+      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={348}>
         <ClockFlyout timer={timer} setTimer={setTimer} />
       </Popover>
     </>
@@ -508,14 +513,14 @@ function ClockFlyout({ timer, setTimer }: { timer: QuickTimer; setTimer: (timer:
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1 leading-tight">
-          <div className="font-semibold tabular-nums" style={{ fontSize: 30, letterSpacing: "-0.01em" }}>
+          <div className="font-semibold tabular-nums" style={{ fontSize: 26, letterSpacing: "-0.01em" }}>
             {formatTimeSeconds(date)}
           </div>
           <div className="mt-1 truncate lb-muted first-letter:uppercase" style={{ fontSize: "var(--lb-small)" }}>
             {formatFullDate(date)}
           </div>
         </div>
-        <svg width={84} height={84} viewBox="0 0 84 84" aria-hidden="true" className="shrink-0">
+        <svg width={64} height={64} viewBox="0 0 84 84" aria-hidden="true" className="shrink-0">
           <circle cx={42} cy={42} r={40.5} fill="currentColor" fillOpacity={0.06} stroke="currentColor" strokeOpacity={0.22} />
           <circle cx={42} cy={42} r={37} fill="none" stroke="currentColor" strokeOpacity={0.08} />
           {Array.from({ length: 12 }, (_, i) => (
@@ -540,6 +545,8 @@ function ClockFlyout({ timer, setTimer }: { timer: QuickTimer; setTimer: (timer:
           <circle cx={42} cy={42} r={2.4} fill="var(--lb-red)" />
         </svg>
       </div>
+
+      <ClockSchedule />
 
       <div className="flex gap-1.5">
         {zones.map((z) => {

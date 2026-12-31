@@ -12,7 +12,7 @@ export const RECIPE_VERSION = 1;
 const MAX_ITEMS = 60;
 const MAX_BYTES = 256 * 1024;
 
-const THEME_IDS: ThemeId[] = ["liquid-glass", "matte-glass", "white", "beige", "black", "obsidian", "cobalt", "purple", "teal", "frost", "rose", "orange", "cerulean", "transparent"];
+const THEME_IDS: ThemeId[] = ["liquid-glass", "matte-glass", "white", "beige", "black", "obsidian", "cobalt", "purple", "teal", "frost", "rose", "orange", "cerulean", "transparent", "windows-dark"];
 const SIZE_IDS: SizePreset[] = ["xs", "compact", "medium", "large"];
 const POSITIONS: DockPosition[] = ["bottom", "top", "left", "right"];
 const TINTS: GlassTint[] = ["clear", "azure", "violet", "mint", "smoke", "rose", "amber", "ocean"];
@@ -28,7 +28,7 @@ export interface Recipe {
   name: string;
   description: string;
   settings: RecipeSettings;
-  layout: { widgetId: string; span: Span }[];
+  layout: { widgetId: string; span: Span; /** Pinned to this size (build 238). */ always?: Span }[];
 }
 
 const oneOf =
@@ -82,7 +82,7 @@ export function parseRecipe(raw: string, sizesOf: (widgetId: string) => Span[] |
   let apps = false;
   for (const item of Array.isArray(obj.layout) ? obj.layout.slice(0, MAX_ITEMS) : []) {
     if (!item || typeof item !== "object") continue;
-    const { widgetId, span } = item as Record<string, unknown>;
+    const { widgetId, span, always } = item as Record<string, unknown>;
     if (typeof widgetId !== "string") continue;
     const sizes = sizesOf(widgetId);
     if (!sizes) continue;
@@ -91,7 +91,8 @@ export function parseRecipe(raw: string, sizesOf: (widgetId: string) => Span[] |
       if (apps) continue;
       apps = true;
     }
-    layout.push({ widgetId, span: typeof span === "string" && (sizes as string[]).includes(span) ? (span as Span) : sizes[0] });
+    const known = (v: unknown): v is Span => typeof v === "string" && (sizes as string[]).includes(v);
+    layout.push({ widgetId, span: known(span) ? span : sizes[0], ...(known(always) ? { always } : {}) });
   }
   if (layout.length === 0 && Object.keys(settings).length === 0) throw new Error("empty");
   return { format: RECIPE_FORMAT, version: RECIPE_VERSION, name: text(obj.name, 60), description: text(obj.description, 200), settings, layout };
@@ -103,7 +104,7 @@ export function recipeFrom(name: string, description: string, settings: Settings
   for (const key of Object.keys(SETTING_RULES) as (keyof RecipeSettings)[]) {
     if (SETTING_RULES[key](settings[key])) (picked as Record<string, unknown>)[key] = settings[key];
   }
-  return { format: RECIPE_FORMAT, version: RECIPE_VERSION, name, description, settings: picked, layout: layout.map(({ widgetId, span }) => ({ widgetId, span })) };
+  return { format: RECIPE_FORMAT, version: RECIPE_VERSION, name, description, settings: picked, layout: layout.map(({ widgetId, span, always }) => ({ widgetId, span, ...(always ? { always } : {}) })) };
 }
 
 /** Settings with the recipe's appearance applied (everything else kept). */

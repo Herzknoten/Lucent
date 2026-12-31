@@ -7,7 +7,9 @@ import { useI18n } from "../i18n";
 import { formatDuration } from "../lib/format";
 import { ipc } from "../lib/ipc";
 import { usePolled, usePreview } from "../lib/hooks";
-import type { ScreenTimeDay, WidgetProps } from "../types/lucent";
+import type { FocusView, ScreenTimeDay, WidgetProps } from "../types/lucent";
+
+const SAMPLE_FOCUS: FocusView = { score: 64, switchesPerHour: 22, longestS: 2_340, deepS: 14_000, activeS: 21_900, interrupter: "Slack", interrupterGlances: 17 };
 
 const SAMPLE: ScreenTimeDay = {
   day: "",
@@ -26,14 +28,18 @@ export function ScreenTimeWidget({ span }: WidgetProps) {
   // Paused while the dock is slid away or behind a fullscreen app (it polled on regardless).
   const [live] = usePolled(ipc.getScreenTime, 30_000, true);
   const data = preview && (!live || live.totalSeconds === 0) ? SAMPLE : live;
+  // Build 150: the focus score (share of screen time in stays of two minutes or more in one app).
+  const [liveFocus] = usePolled(ipc.getFocusDay, 30_000, true);
+  const focus = preview && (!liveFocus || liveFocus.score == null) ? SAMPLE_FOCUS : liveFocus;
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
 
   const hourly = data?.hourly ?? new Array<number>(24).fill(0);
   const currentHour = new Date().getHours();
-  // 3x1 shows the whole day; smaller spans show the 12 hours leading up to now.
-  const offset = span === "3x1" ? 0 : Math.max(0, currentHour - 11);
-  const visible = span === "3x1" ? hourly : hourly.slice(offset, offset + 12);
+  // The 12 hours leading up to now; 3x1 adds the app used most today (the whole day was mostly empty hours).
+  const offset = Math.max(0, currentHour - 11);
+  const visible = hourly.slice(offset, offset + 12);
+  const most = span === "3x1" ? data?.topApps[0] : undefined;
   const max = Math.max(3600, ...visible);
   const hourSuffix = lang === "fr" ? " h" : ":00";
 
@@ -41,10 +47,10 @@ export function ScreenTimeWidget({ span }: WidgetProps) {
     <>
       <WidgetCard span={span} cardRef={ref} title={t("widget.screen-time.name")} onClick={() => !preview && setOpen((o) => !o)}>
         <div className="flex h-full w-full items-center gap-2">
-          <Hourglass size={18} className="shrink-0" style={{ color: "var(--lb-accent)" }} />
+          <Hourglass size={16} className="shrink-0" style={{ color: "var(--lb-accent)" }} />
           <div className="min-w-0 shrink-0 leading-tight">
             <div className="whitespace-nowrap lb-muted" style={{ fontSize: "var(--lb-small)" }}>
-              {span === "1x1" ? t("screenTime.short") : t("screenTime.label")}
+              {focus?.score != null ? `Focus ${focus.score}` : span === "1x1" ? t("screenTime.short") : t("screenTime.label")}
             </div>
             <div className="font-semibold tabular-nums" style={{ fontSize: "var(--lb-large)" }}>
               {data ? formatDuration(data.totalSeconds) : "–"}
@@ -66,6 +72,12 @@ export function ScreenTimeWidget({ span }: WidgetProps) {
               ))}
             </div>
           )}
+          {most && (
+            <div className="w-[34%] shrink-0 border-l ps-2 leading-tight" style={{ borderColor: "rgba(128,128,128,0.35)" }} data-testid="screen-time-most">
+              <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>{most.domain ?? most.app}</div>
+              <div className="font-semibold tabular-nums">{formatDuration(most.seconds)}</div>
+            </div>
+          )}
         </div>
       </WidgetCard>
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={280}>
@@ -73,6 +85,25 @@ export function ScreenTimeWidget({ span }: WidgetProps) {
           <span className="font-semibold">{t("common.today")}</span>
           <span className="tabular-nums lb-muted">{data ? formatDuration(data.totalSeconds) : "–"}</span>
         </div>
+        {focus && (
+          <div data-testid="focus-score" className="mb-2 rounded-md px-2 py-1.5" style={{ background: "var(--lb-track)" }}>
+            <div className="flex items-baseline justify-between">
+              <span className="font-semibold">Focus</span>
+              <span className="tabular-nums font-semibold" style={{ color: "var(--lb-accent)" }}>{focus.score != null ? `${focus.score} / 100` : "after 10 min"}</span>
+            </div>
+            <div className="lb-muted" style={{ fontSize: "var(--lb-small)" }}>
+              {focus.score != null
+                ? `${formatDuration(focus.deepS)} of ${formatDuration(focus.activeS)} in stretches of 2+ min in one app`
+                : "The share of screen time spent in stretches of 2+ min in one app"}
+            </div>
+            {focus.score != null && (
+              <div className="mt-1 lb-muted tabular-nums" style={{ fontSize: "var(--lb-small)" }}>
+                {focus.switchesPerHour} app changes an hour · longest stretch {formatDuration(focus.longestS)}
+                {focus.interrupter ? ` · most glanced at: ${focus.interrupter} (${focus.interrupterGlances})` : ""}
+              </div>
+            )}
+          </div>
+        )}
         {/* Whole day, hour by hour. */}
         <div data-testid="screen-time-hours" className="mb-1 flex h-[44px] items-end gap-[2px]">
           {hourly.map((v, h) => (

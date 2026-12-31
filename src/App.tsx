@@ -1,15 +1,17 @@
-// Window router: ?window=dock | toast | picker | settings | setup
+// Window router: ?window=dock | toast | picker | settings | setup | arrange
 // `dock` lives for the whole session; `toast` (first toast .. last fade), `picker`, `settings` and `setup` are created on demand
 // by the backend and destroyed when closed (see window_manager::open_modal).
 
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect } from "react";
 import { AutomationEngine } from "./engine/AutomationEngine";
 import { startHub } from "./engine/DataHub";
 import { applyTheme } from "./engine/ThemeEngine";
 import { I18nProvider, normalizeLang } from "./i18n";
 import { isMiniPlayerDetached, MiniPlayer } from "./widgets/MediaController";
 import { useSettings } from "./lib/hooks";
-import { broadcast, ipc, subscribe } from "./lib/ipc";
+import { broadcast, ipc, isExtraDock, subscribe } from "./lib/ipc";
+import { installBloom } from "./lib/bloom";
+import { applyMotion } from "./lib/motion";
 import { installTooltips } from "./lib/tooltips";
 import { installActivityTrail, installErrorReporter } from "./lib/reportErrors";
 
@@ -20,14 +22,16 @@ const MotionVideoStudio = lazy(() => import("./components/MotionVideoStudio").th
 const SettingsModal = lazy(() => import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })));
 const SetupWizard = lazy(() => import("./components/SetupWizard").then((m) => ({ default: m.SetupWizard })));
 const ToastOverlay = lazy(() => import("./components/ToastOverlay").then((m) => ({ default: m.ToastOverlay })));
+const StickyWindow = lazy(() => import("./components/StickyWindow").then((m) => ({ default: m.StickyWindow })));
+const ArrangeModal = lazy(() => import("./components/ArrangeModal").then((m) => ({ default: m.ArrangeModal })));
 const WidgetPickerModal = lazy(() => import("./components/WidgetPickerModal").then((m) => ({ default: m.WidgetPickerModal })));
 
-export type WindowKind = "dock" | "toast" | "picker" | "settings" | "setup" | "mini-player" | "motion";
+export type WindowKind = "dock" | "toast" | "picker" | "settings" | "setup" | "mini-player" | "arrange" | "motion" | "sticky";
 
 export function currentWindow(): WindowKind {
   const w = new URLSearchParams(window.location.search).get("window");
   if (w?.startsWith("motio")) return "motion";
-  if (w === "toast" || w === "picker" || w === "settings" || w === "setup" || w === "mini-player" || w === "motion") return w;
+  if (w === "toast" || w === "picker" || w === "settings" || w === "setup" || w === "mini-player" || w === "arrange" || w === "motion" || w === "sticky") return w;
   const isTauri = typeof window !== "undefined" && ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
   if (!isTauri && w !== "dock") return "motion";
   return "dock";
@@ -64,8 +68,13 @@ function DockWindow() {
   // The music player was left detached last session: bring its floating window back.
   useEffect(() => {
     if (isMiniPlayerDetached()) void ipc.openWindow("mini-player").catch(() => undefined);
+    // Sticky notes left on the desktop come back (main dock only; the backend skips notes already open).
+    if (!new URLSearchParams(window.location.search).get("extra")) void ipc.stickyRestore().catch(() => undefined);
   }, []);
   useEffect(() => {
+    // The rules run in the main dock only (it always exists and ticks while hidden): one per monitor sent every
+    // toast and music pause once per screen.
+    if (isExtraDock) return startHub();
     const stopHub = startHub({ calendarTicks: true });
     const stopEngine = AutomationEngine.start();
     const offTest = subscribe("automation:test", ({ rule }) => {
@@ -120,8 +129,17 @@ function WindowContent({ kind }: { kind: WindowKind }) {
           <MiniPlayer />
         </PlainWindow>
       );
+    case "arrange":
+      return (
+        <PlainWindow>
+          <ArrangeModal />
+        </PlainWindow>
+      );
     case "motion":
       return <MotionVideoStudio />;
+    // No data hub: a note on the desktop only needs its own text (stickies:changed).
+    case "sticky":
+      return <StickyWindow />;
     default:
       return <DockWindow />;
   }
@@ -131,6 +149,7 @@ export default function App() {
   useThemeSync();
   const settings = useSettings();
   const kind = currentWindow();
+  useLayoutEffect(() => applyMotion(settings?.barMotion, settings?.barMotionSpeed), [settings?.barMotion, settings?.barMotionSpeed]);
   useEffect(() => {
     document.documentElement.dataset.window = kind;
     // The backend keeps dock/toast hidden until the page is up (a cold WebView2 at boot would show
@@ -141,14 +160,16 @@ export default function App() {
       if (!(e.target as HTMLElement).closest("input, textarea")) e.preventDefault();
     };
     window.addEventListener("contextmenu", block);
-    // Overlays: Lucent's own hover label instead of WebView2's tooltip window (#32).
+    // Overlays: Herzbar's own hover label instead of WebView2's tooltip window (#32).
     const stopTips = kind === "dock" || kind === "toast" ? installTooltips() : undefined;
     const stopErrors = installErrorReporter();
+    const stopBloom = kind === "motion" || kind === "sticky" ? undefined : installBloom();
     const stopTrail = kind === "dock" ? installActivityTrail() : undefined;
     return () => {
       window.removeEventListener("contextmenu", block);
       stopTips?.();
       stopErrors();
+      stopBloom?.();
       stopTrail?.();
     };
   }, [kind]);

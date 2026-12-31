@@ -1,5 +1,5 @@
 // First-launch Setup Wizard (`?window=setup`, created on demand like Settings, destroyed on close).
-// One floating card, four slides: language, Lucent colour (the card, the dock, its menus and Settings
+// One floating card, four slides: language, Herzbar colour (the card, the dock, its menus and Settings
 // take it), dock size + fullscreen auto-hide + Windows key, window motion.
 // Every pick is saved at once, so the real dock behind the card previews it live. The copy is English
 // until a language is picked, then follows it (French fully; the other languages fall back to English
@@ -64,7 +64,7 @@ function Wizard({ s, onLanguage }: { s: Settings; onLanguage: (id: Language) => 
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // A Lucent colour theme: the card is the theme tile with its ink. The glass themes keep the obsidian slab.
+  // A Herzbar colour theme: the card is the theme tile with its ink. The glass themes keep the obsidian slab.
   const matte = APP_ICON_THEMES.includes(s.theme);
   const cardStyle = (
     matte
@@ -80,7 +80,7 @@ function Wizard({ s, onLanguage }: { s: Settings; onLanguage: (id: Language) => 
         <header data-tauri-drag-region className="flex items-center gap-2">
           <img src={appIconUrl(s.theme)} alt="" width={24} height={24} className="rounded-[7px]" draggable={false} />
           <span data-tauri-drag-region className="flex-1 text-[14px] font-bold tracking-tight">
-            Lucent
+            Herzbar
           </span>
           <span className="text-[11.5px] font-semibold tabular-nums lb-muted">
             {step + 1} / {STEPS}
@@ -161,7 +161,7 @@ export function TintDrop({ colors, size = 32 }: { colors: string[]; size?: numbe
   );
 }
 
-/** The Lucent colour themes (the app icon tiles): the card, the dock, its menus, Settings and the app icon take the pick. */
+/** The Herzbar colour themes (the app icon tiles): the card, the dock, its menus, Settings and the app icon take the pick. */
 function StyleSlide({ s }: { s: Settings }) {
   const { t } = useI18n();
   return (
